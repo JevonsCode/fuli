@@ -2,7 +2,9 @@
 
 mod concierge;
 mod graph;
+mod intake;
 mod memory;
+mod report;
 mod runlog;
 mod state;
 
@@ -14,18 +16,18 @@ use fuli_domain::{
 };
 use fuli_ipc::{IpcRequest, resolve_ipc_name, send_request};
 use fuli_ui_kit::{
-    AvatarPresence, AvatarSize, BadgeTone, ControlSize, FuliAssets, InputEvent, InputState,
-    LoadingSize, Locale, ToastPlacement, TourAnchor, apple_stagger_card, apple_view_transition,
-    apply_fuli_theme, colors, conflict_split_card, copy_button, danger_button, detail_drawer,
-    divider, empty_state, floating_toast_overlay, form_field, fuli_app_icon, fuli_avatar,
-    fuli_brand_lockup, fuli_loading, fuli_loading_mark, fuli_shell, fuli_window_options,
-    fuli_wordmark_en, fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill,
-    inset_list_row, inset_panel, kbd_chip, kv_row, layout, modal_overlay, notice_banner,
-    orb_mini_indicator, primary_button, progress_bar_animated, scroll_area, search_bar,
-    secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
-    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_floating_dock, spring_segment_slot,
-    spring_segmented_control, stat_tile, status_badge, status_pill_button, tag_chip, text_input,
-    toggle_switch, top_icon_button, typography,
+    AvatarPresence, AvatarSize, BadgeTone, CheckState, ControlSize, FuliAssets, InputEvent,
+    InputState, LoadingSize, Locale, ToastPlacement, TourAnchor, apple_stagger_card,
+    apple_view_transition, apply_fuli_theme, colors, conflict_split_card, copy_button,
+    danger_button, detail_drawer, divider, empty_state, floating_toast_overlay, form_field,
+    fuli_app_icon, fuli_avatar, fuli_brand_lockup, fuli_checkbox, fuli_icon, fuli_loading,
+    fuli_loading_mark, fuli_shell, fuli_window_options, fuli_wordmark_en, fuli_wordmark_zh,
+    ghost_button, guided_tour_popover, hover_fill, inset_list_row, inset_panel, kbd_chip, kv_row,
+    layout, modal_overlay, notice_banner, orb_mini_indicator, primary_button,
+    progress_bar_animated, scroll_area, search_bar, secondary_button, section_card, section_header,
+    segmented_tab, setting_toggle_row, sidebar_nav_item, sparkline_line, spring_dock_slot,
+    spring_floating_dock, spring_segment_slot, spring_segmented_control, stat_tile, status_badge,
+    status_pill_button, tag_chip, text_input, toggle_switch, top_icon_button, typography,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -94,6 +96,7 @@ enum KbFilter {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveModal {
+    ReportIssue,
     None,
     NewAgent,
     NewKnowledge,
@@ -137,6 +140,15 @@ struct FuliAppView {
     pub(crate) concierge_correcting_task_id: Option<String>,
     detail_item: Option<ItemDetailData>,
     active_modal: ActiveModal,
+    /// Files, folders and links dropped or pasted into the open "new" dialog.
+    intake: Vec<intake::Intake>,
+    /// Fetched page titles, by URL (filled in the background; may stay empty).
+    intake_titles: std::collections::HashMap<String, String>,
+    /// Settings: fetch a page title when a link is pasted (on by default).
+    fetch_link_titles: bool,
+    report_attach_version: bool,
+    report_attach_os: bool,
+    report_attach_log: bool,
     form_title: Entity<InputState>,
     form_body: Entity<InputState>,
     form_extra: Entity<InputState>,
@@ -226,6 +238,12 @@ impl FuliAppView {
             concierge_correcting_task_id: None,
             detail_item: None,
             active_modal: ActiveModal::None,
+            intake: Vec::new(),
+            intake_titles: std::collections::HashMap::new(),
+            fetch_link_titles: true,
+            report_attach_version: true,
+            report_attach_os: true,
+            report_attach_log: false,
             form_title,
             form_body,
             form_extra,
@@ -389,6 +407,11 @@ impl FuliAppView {
                 l.s("modal.knowledge_body_hint"),
                 l.s("modal.knowledge_aliases_hint"),
             )),
+            ActiveModal::ReportIssue => Some((
+                l.s("report.title_hint"),
+                l.s("report.summary_hint"),
+                l.s("report.log_hint"),
+            )),
             ActiveModal::NewRule => Some((
                 l.s("modal.rule_key_hint"),
                 l.s("modal.rule_content_hint"),
@@ -404,8 +427,219 @@ impl FuliAppView {
             self.form_extra
                 .update(cx, |s, cx| s.set_placeholder(c, window, cx));
         }
+        self.intake.clear();
         self.active_modal = modal;
         cx.notify();
+    }
+
+    /// Add dropped or pasted items to the open dialog and fetch link titles in the
+    /// background. Never blocks: a failed fetch just leaves the local label.
+    fn add_intake(&mut self, items: Vec<intake::Intake>, cx: &mut Context<Self>) {
+        for item in items {
+            if self.intake.contains(&item) {
+                continue;
+            }
+            if let (intake::Intake::Link(info), true) = (&item, self.fetch_link_titles) {
+                let url = info.url.clone();
+                cx.spawn(async move |this, cx| {
+                    let fetch_url = url.clone();
+                    let title = cx
+                        .background_executor()
+                        .spawn(
+                            async move { intake::fetch_title(&fetch_url, Duration::from_secs(3)) },
+                        )
+                        .await;
+                    if let Some(title) = title {
+                        let _ = this.update(cx, |view, cx| {
+                            view.intake_titles.insert(url, title);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+            self.intake.push(item);
+        }
+        cx.notify();
+    }
+
+    /// Files or folders dropped anywhere on the window: open the right dialog with
+    /// them already filled in. A single folder on the Bots page starts a new Bot.
+    fn handle_dropped_paths(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = intake::from_paths(paths.iter().map(|p| p.as_path()));
+        if items.is_empty() {
+            return;
+        }
+        let single_folder = items.len() == 1 && matches!(items[0], intake::Intake::Folder(_));
+        if self.active_modal == ActiveModal::None {
+            let target = if single_folder && self.tab == NavTab::Agents {
+                ActiveModal::NewAgent
+            } else {
+                ActiveModal::NewKnowledge
+            };
+            self.open_modal(target, window, cx);
+        }
+        if self.active_modal == ActiveModal::NewAgent
+            && let Some(intake::Intake::Folder(dir)) = items.first()
+        {
+            let dir = dir.display().to_string();
+            let name = items[0].label();
+            self.form_extra
+                .update(cx, |s, cx| s.set_value(dir, window, cx));
+            if self.form_title.read(cx).value().trim().is_empty() {
+                self.form_title
+                    .update(cx, |s, cx| s.set_value(name, window, cx));
+            }
+        }
+        self.add_intake(items, cx);
+    }
+
+    /// Body text for a knowledge entry built from the dropped/pasted items.
+    fn intake_body(&self) -> String {
+        self.intake
+            .iter()
+            .map(|it| match it {
+                intake::Intake::Link(l) => match self.intake_titles.get(&l.url) {
+                    Some(t) => format!("{t}\n{}", l.url),
+                    None => l.url.clone(),
+                },
+                intake::Intake::File(p) | intake::Intake::Folder(p) => p.display().to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    fn intake_title(&self) -> Option<String> {
+        let first = self.intake.first()?;
+        Some(match first {
+            intake::Intake::Link(l) => self
+                .intake_titles
+                .get(&l.url)
+                .cloned()
+                .unwrap_or_else(|| l.label()),
+            other => other.label(),
+        })
+    }
+
+    /// Drop zone + chips shown at the top of the "new" dialogs.
+    fn render_intake_zone(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.locale();
+        let mut chips = div().flex().flex_wrap().gap(px(6.0));
+        for (i, it) in self.intake.iter().enumerate() {
+            let label = match it {
+                intake::Intake::Link(link) => self
+                    .intake_titles
+                    .get(&link.url)
+                    .cloned()
+                    .unwrap_or_else(|| link.label()),
+                other => other.label(),
+            };
+            chips = chips.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(26.0))
+                    .pl(px(8.0))
+                    .pr(px(2.0))
+                    .rounded(layout::radius_pill())
+                    .bg(colors::subtle())
+                    .border_1()
+                    .border_color(colors::border())
+                    .child(fuli_icon(it.icon(), 13.0, colors::muted()))
+                    .child(
+                        div()
+                            .max_w(px(260.0))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(typography::meta_size())
+                            .text_color(colors::ink())
+                            .child(label),
+                    )
+                    .child(
+                        top_icon_button(format!("intake-x-{i}"), "x", false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if i < this.intake.len() {
+                                    this.intake.remove(i);
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
+            );
+        }
+        let zone = div()
+            .id("intake-drop")
+            .w_full()
+            .h(px(64.0))
+            .rounded(layout::radius_control())
+            .border_1()
+            .border_dashed()
+            .border_color(colors::control_border())
+            .bg(colors::subtle())
+            .drag_over::<ExternalPaths>(|s, _, _, _| {
+                s.border_color(colors::gold()).bg(colors::gold_soft())
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_dropped_paths(paths.paths(), window, cx);
+            }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(10.0))
+            .child(fuli_icon("download", 16.0, colors::muted()))
+            .child(
+                div()
+                    .text_size(typography::control_size())
+                    .text_color(colors::muted())
+                    .child(l.s("intake.drop_hint")),
+            )
+            .child(
+                ghost_button("intake-paste", l.s("intake.paste"), ControlSize::Sm).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        let text = cx
+                            .read_from_clipboard()
+                            .and_then(|c| c.text())
+                            .unwrap_or_default();
+                        let items = intake::from_text(&text);
+                        if items.is_empty() {
+                            this.push_toast(
+                                this.locale().s("intake.no_link"),
+                                BadgeTone::Warning,
+                                cx,
+                            );
+                        } else {
+                            this.add_intake(items, cx);
+                        }
+                    }),
+                ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(zone)
+            .children((!self.intake.is_empty()).then_some(chips))
+            .into_any_element()
+    }
+
+    fn report_draft(&self, cx: &App) -> report::IssueDraft {
+        let title = self.form_title.read(cx).value().trim().to_string();
+        let summary = self.form_body.read(cx).value().trim().to_string();
+        let log = self.form_extra.read(cx).value().trim().to_string();
+        report::IssueDraft {
+            title,
+            summary,
+            version: self.report_attach_version.then(report::app_version),
+            os: self.report_attach_os.then(report::os_label),
+            log: (self.report_attach_log && !log.is_empty()).then_some(log),
+        }
     }
 
     fn submit_modal(&mut self, cx: &mut Context<Self>) {
@@ -415,6 +649,22 @@ impl FuliAppView {
 
         match self.active_modal {
             ActiveModal::None => {}
+            ActiveModal::ReportIssue => {
+                let draft = self.report_draft(cx);
+                if draft.title.is_empty() {
+                    self.toast = Some((
+                        self.locale().s("report.need_title").into(),
+                        BadgeTone::Warning,
+                    ));
+                    cx.notify();
+                    return;
+                }
+                // FULI sends nothing itself: the browser opens GitHub's new-issue page
+                // with the text filled in, and the user publishes it.
+                cx.open_url(&draft.issue_url());
+                self.active_modal = ActiveModal::None;
+                cx.notify();
+            }
             ActiveModal::NewAgent => {
                 if title.is_empty() {
                     self.toast = Some((
@@ -446,6 +696,17 @@ impl FuliAppView {
                 );
             }
             ActiveModal::NewKnowledge => {
+                // Dropped/pasted items fill in whatever the user left blank.
+                let title = if title.is_empty() {
+                    self.intake_title().unwrap_or_default()
+                } else {
+                    title
+                };
+                let body = match (body.is_empty(), self.intake.is_empty()) {
+                    (true, false) => self.intake_body(),
+                    (false, false) => format!("{body}\n\n{}", self.intake_body()),
+                    _ => body,
+                };
                 if title.is_empty() || body.is_empty() {
                     self.toast = Some((
                         self.locale().s("modal.need_title_body").into(),
@@ -2627,12 +2888,62 @@ impl FuliAppView {
                                 )),
                             ),
                     );
+                let extras = section_card()
+                    .child(setting_toggle_row(
+                        "set-link-titles",
+                        l.s("settings.link_titles"),
+                        l.s("settings.link_titles_hint"),
+                        self.fetch_link_titles,
+                        cx.listener(|this, v: &bool, _, cx| {
+                            this.fetch_link_titles = *v;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(divider())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(typography::control_size())
+                                            .font_weight(typography::WEIGHT_MEDIUM)
+                                            .child(l.s("report.entry_title")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(typography::meta_size())
+                                            .text_color(colors::muted())
+                                            .child(l.s("report.entry_hint")),
+                                    ),
+                            )
+                            .child(
+                                secondary_button(
+                                    "set-report",
+                                    l.s("report.entry_button"),
+                                    ControlSize::Md,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.open_modal(ActiveModal::ReportIssue, window, cx);
+                                    },
+                                )),
+                            ),
+                    );
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
                     .pb(px(16.0))
                     .child(card)
+                    .child(extras)
             }
             SettingsSubTab::Audit => {
                 // Plain human language replacement for the old confusing "透视镜"
@@ -3128,6 +3439,7 @@ impl FuliAppView {
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
+                    .child(self.render_intake_zone(cx))
                     .child(form_field(
                         l.s("modal.project_name"),
                         None,
@@ -3152,6 +3464,91 @@ impl FuliAppView {
                     ))
                     .into_any_element(),
             ),
+            ActiveModal::ReportIssue => {
+                let draft = self.report_draft(cx);
+                let check = |id: &'static str, label: &'static str, on: bool, which: u8| {
+                    fuli_checkbox(
+                        id,
+                        label,
+                        None,
+                        if on {
+                            CheckState::Checked
+                        } else {
+                            CheckState::Unchecked
+                        },
+                        false,
+                        cx.listener(move |this, v: &bool, _, cx| {
+                            match which {
+                                0 => this.report_attach_version = *v,
+                                1 => this.report_attach_os = *v,
+                                _ => this.report_attach_log = *v,
+                            }
+                            cx.notify();
+                        }),
+                    )
+                };
+                (
+                    l.s("report.dialog_title"),
+                    l.s("report.dialog_subtitle"),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(form_field(
+                            l.s("report.field_title"),
+                            None,
+                            text_input(&self.form_title, ControlSize::Md).into_any_element(),
+                        ))
+                        .child(form_field(
+                            l.s("report.field_summary"),
+                            None,
+                            text_input(&self.form_body, ControlSize::Md).into_any_element(),
+                        ))
+                        .child(form_field(
+                            l.s("report.field_log"),
+                            Some(l.s("report.log_redacted").into()),
+                            text_input(&self.form_extra, ControlSize::Md).into_any_element(),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(16.0))
+                                .child(check(
+                                    "rep-ver",
+                                    l.s("report.attach_version"),
+                                    self.report_attach_version,
+                                    0,
+                                ))
+                                .child(check(
+                                    "rep-os",
+                                    l.s("report.attach_os"),
+                                    self.report_attach_os,
+                                    1,
+                                ))
+                                .child(check(
+                                    "rep-log",
+                                    l.s("report.attach_log"),
+                                    self.report_attach_log,
+                                    2,
+                                )),
+                        )
+                        .child(form_field(
+                            l.s("report.preview"),
+                            Some(l.s("report.preview_hint").into()),
+                            div()
+                                .max_h(px(160.0))
+                                .p(px(10.0))
+                                .rounded(layout::radius_control())
+                                .bg(colors::subtle())
+                                .text_size(typography::meta_size())
+                                .text_color(colors::ink())
+                                .child(draft.body())
+                                .into_any_element(),
+                        ))
+                        .into_any_element(),
+                )
+            }
             ActiveModal::NewKnowledge => (
                 l.s("modal.knowledge_title"),
                 l.s("modal.knowledge_subtitle"),
@@ -3159,6 +3556,7 @@ impl FuliAppView {
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
+                    .child(self.render_intake_zone(cx))
                     .child(form_field(
                         l.s("modal.title"),
                         None,
@@ -3296,11 +3694,18 @@ impl FuliAppView {
                 ),
             )
             .child(
-                primary_button("modal-submit", l.s("common.save"), ControlSize::Md).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.submit_modal(cx);
-                    }),
-                ),
+                primary_button(
+                    "modal-submit",
+                    if self.active_modal == ActiveModal::ReportIssue {
+                        l.s("report.submit")
+                    } else {
+                        l.s("common.save")
+                    },
+                    ControlSize::Md,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.submit_modal(cx);
+                })),
             )
             .into_any_element();
 
@@ -3518,7 +3923,11 @@ impl Render for FuliAppView {
                 content.into_any_element(),
             ),
             dock,
-        );
+        )
+        // Drop files or folders anywhere on the window to add them.
+        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            this.handle_dropped_paths(paths.paths(), window, cx);
+        }));
 
         if let Some((ref msg, tone)) = self.toast {
             let auto_dur = if tone == BadgeTone::Danger {

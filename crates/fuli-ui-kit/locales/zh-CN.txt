@@ -428,3 +428,31 @@ settings.daemon_offline = 后台服务还没启动（{err}）
 settings.daemon_bad_reply = 后台服务的应答无法识别
 settings.backup_exported = 备份已导出，路径已复制：{path}
 settings.export_failed = 导出失败：{err}
+
+# ── 拖入与粘贴 ──
+intake.drop_hint = 把文件、文件夹拖到这里，或粘贴链接
+intake.paste = 粘贴链接
+intake.no_link = 剪贴板里没有链接
+
+# ── 问题反馈 ──
+report.entry_title = 遇到问题
+report.entry_hint = 预填一份问题报告，在浏览器里由你确认后发布
+report.entry_button = 反馈问题
+report.dialog_title = 反馈问题
+report.dialog_subtitle = FULI 不会自动发送。点「打开 GitHub」后，你在网页上看过再发布。
+report.field_title = 一句话说明
+report.field_summary = 发生了什么
+report.field_log = 日志片段（可选）
+report.title_hint = 例如：托盘图标点了没反应
+report.summary_hint = 你做了什么、看到了什么、本来期望什么
+report.log_hint = 可粘贴报错或日志
+report.log_redacted = 发布前会去掉用户目录、邮箱和密钥
+report.attach_version = 附上 FULI 版本
+report.attach_os = 附上系统版本
+report.attach_log = 附上日志片段
+report.preview = 将要发布的内容
+report.preview_hint = 只包含你勾选的内容
+report.submit = 打开 GitHub
+report.need_title = 先写一句话说明
+settings.link_titles = 粘贴链接时自动取标题
+settings.link_titles_hint = 后台请求一次网页标题，写进备注；取不到就用链接本身，不会卡住

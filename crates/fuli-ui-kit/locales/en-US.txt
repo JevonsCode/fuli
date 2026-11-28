@@ -428,3 +428,31 @@ settings.daemon_offline = The background service isn't running ({err})
 settings.daemon_bad_reply = The background service sent a reply FULI didn't recognize
 settings.backup_exported = Backup exported. Path copied: {path}
 settings.export_failed = Export failed: {err}
+
+# ── Drop & paste ──
+intake.drop_hint = Drop files or folders here, or paste a link
+intake.paste = Paste Link
+intake.no_link = No link on the clipboard
+
+# ── Report a problem ──
+report.entry_title = Something wrong?
+report.entry_hint = Prefill a problem report; you check and publish it in your browser
+report.entry_button = Report a Problem
+report.dialog_title = Report a Problem
+report.dialog_subtitle = FULI sends nothing by itself. Click "Open GitHub" and publish it after reading it there.
+report.field_title = One-line summary
+report.field_summary = What happened
+report.field_log = Log excerpt (optional)
+report.title_hint = e.g. Tray icon does nothing when clicked
+report.summary_hint = What you did, what you saw, what you expected
+report.log_hint = Paste an error or log
+report.log_redacted = Your home folder, emails and keys are removed before publishing
+report.attach_version = Include FULI version
+report.attach_os = Include OS version
+report.attach_log = Include log excerpt
+report.preview = What will be published
+report.preview_hint = Only what you ticked is included
+report.submit = Open GitHub
+report.need_title = Add a one-line summary first
+settings.link_titles = Fetch titles for pasted links
+settings.link_titles_hint = Fetches the page title once in the background and adds it to the note. If it fails, the link is kept as is
