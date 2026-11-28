@@ -2,50 +2,25 @@ use std::sync::Arc;
 
 use crate::server::DaemonState;
 
-/// Pure-code 32x32 RGBA FULI tray icon (ink dark circle + gold/white compounding arcs).
-/// Avoids pulling PNG/image decoding crates into the resident daemon.
+/// Brand tray icon: the micro cut of the FULI mark on the white rounded-square plate
+/// (brand/README: micro cut below 28 px, rounded-square backdrop, never a disc).
+/// Pre-rendered straight RGBA from `brand/svg/mark/fuli-mark-micro-color.svg`, so the
+/// resident daemon needs no image decoder. 44 px = 22 pt menu bar at 2x; 32 px on Windows.
+#[cfg(target_os = "macos")]
+const TRAY_RGBA: (&[u8], u32) = (
+    include_bytes!("../../../brand/png/tray/fuli-tray-44.rgba"),
+    44,
+);
+#[cfg(not(target_os = "macos"))]
+const TRAY_RGBA: (&[u8], u32) = (
+    include_bytes!("../../../brand/png/tray/fuli-tray-32.rgba"),
+    32,
+);
+
 fn build_tray_rgba() -> (Vec<u8>, u32, u32) {
-    let size = 32u32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    let center = 15.5_f32;
-    let radius = 14.5_f32;
-
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let idx = ((y * size + x) * 4) as usize;
-            if dist <= radius {
-                // Default ink badge background (#17171a)
-                let (mut r, mut g, mut b, a) = (0x17u8, 0x17u8, 0x1au8, 0xffu8);
-
-                // Outer compounding gold arc (#a8824a)
-                let adx = x as f32 - 22.0;
-                let ady = y as f32 - 22.0;
-                let arc_d = (adx * adx + ady * ady).sqrt();
-                if x <= 23 && y <= 23 && (arc_d - 13.0).abs() < 1.65 {
-                    (r, g, b) = (0xa8, 0x82, 0x4a);
-                }
-                // Inner white arc
-                if x <= 23 && y <= 23 && (arc_d - 8.2).abs() < 1.45 {
-                    (r, g, b) = (0xff, 0xff, 0xff);
-                }
-                // Accent gold dot at bottom-right
-                let ddx = x as f32 - 21.5;
-                let ddy = y as f32 - 21.5;
-                if (ddx * ddx + ddy * ddy).sqrt() <= 2.3 {
-                    (r, g, b) = (0xa8, 0x82, 0x4a);
-                }
-
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
-                rgba[idx + 3] = a;
-            }
-        }
-    }
-    (rgba, size, size)
+    let (bytes, size) = TRAY_RGBA;
+    debug_assert_eq!(bytes.len(), (size * size * 4) as usize);
+    (bytes.to_vec(), size, size)
 }
 
 #[cfg(windows)]
@@ -206,4 +181,20 @@ pub fn run_tray_loop(state: Arc<DaemonState>) -> std::io::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_tray_rgba;
+
+    #[test]
+    fn tray_icon_is_square_rgba_of_declared_size() {
+        let (rgba, w, h) = build_tray_rgba();
+        assert_eq!(w, h);
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        // Rounded-square plate: corners transparent, centre opaque.
+        assert_eq!(rgba[3], 0, "top-left corner should be transparent");
+        let mid = ((h / 2 * w + w / 2) * 4 + 3) as usize;
+        assert_eq!(rgba[mid], 0xff, "centre should be opaque");
+    }
 }

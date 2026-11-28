@@ -1288,6 +1288,14 @@ pub fn client_setup_action(action: &str, payload: &Value) -> StoreResult<Value> 
     Ok(serde_json::to_value(plan)?)
 }
 
+/// Chinese system language -> Chinese UI; anything else (or unknown) -> English.
+pub(crate) fn default_ui_locale(system: Option<&str>) -> &'static str {
+    match system {
+        Some(tag) if tag.to_ascii_lowercase().starts_with("zh") => "zh-CN",
+        _ => "en-US",
+    }
+}
+
 fn str_arg<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
     for k in keys {
         if let Some(s) = args.get(*k).and_then(Value::as_str)
@@ -1472,5 +1480,21 @@ mod set_kb_link_tests {
             &json!({ "from_kb_id": a.id, "to_kb_id": b.id, "authority": "maybe" }),
         );
         assert!(bad.is_err());
+    }
+}
+
+#[cfg(test)]
+mod locale_default_tests {
+    use super::default_ui_locale;
+
+    #[test]
+    fn chinese_device_gets_chinese_everything_else_english() {
+        for zh in ["zh-CN", "zh-Hans-CN", "zh-TW", "zh_CN.UTF-8", "ZH"] {
+            assert_eq!(default_ui_locale(Some(zh)), "zh-CN", "{zh}");
+        }
+        for other in ["en-US", "ja-JP", "fr", ""] {
+            assert_eq!(default_ui_locale(Some(other)), "en-US", "{other}");
+        }
+        assert_eq!(default_ui_locale(None), "en-US");
     }
 }

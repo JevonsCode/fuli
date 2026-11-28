@@ -80,3 +80,10 @@ The installers' pictures are drawn separately, from these marks and the app icon
 background (`desktop/macos-dmg/`), FULI-Setup's side panel and page pictures at every DPI
 (`desktop/windows-setup/art/`), and the install docs' first-open pictures (`docs/images/install/`).
 Run it after changing the brand and commit the pictures with it.
+
+### Generated tray icons
+
+`png/tray/fuli-tray-{32,44}.{rgba,png}` are the micro mark on the rounded-square plate, rendered
+from `svg/mark/fuli-mark-micro-color.svg` (44 px for the 22 pt macOS menu bar at 2x, 32 px for the
+Windows tray). The `.rgba` files are straight RGBA, top row first, embedded by `fuli-context` so the
+daemon needs no image decoder. Regenerate them whenever the micro mark changes.

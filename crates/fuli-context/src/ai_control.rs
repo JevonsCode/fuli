@@ -25,7 +25,10 @@ pub const SUPPORTED_LOCALES: &[&str] = &["zh-CN", "en-US"];
 pub fn ui_locale(store: &FuliStore) -> StoreResult<String> {
     Ok(store
         .get_setting(SETTING_LOCALE)?
-        .unwrap_or_else(|| "zh-CN".to_string()))
+        // A choice made in Settings wins; until then follow the device language.
+        .unwrap_or_else(|| {
+            crate::dispatch::default_ui_locale(sys_locale::get_locale().as_deref()).to_string()
+        }))
 }
 
 /// On unless the user turned it off.
