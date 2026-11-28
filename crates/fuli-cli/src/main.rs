@@ -1201,6 +1201,51 @@ fn mcp_tool_definitions() -> Value {
                 "type": "object",
                 "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }
             }
+        },
+        {
+            "name": "merge_agents",
+            "description": "Merge one FULI Bot into another: its folder/repo bindings, workstreams, workflows, sessions, Bot rules and primary-knowledge items move to the target, and the source Bot is archived. Returns an `undo` record; pass it to undo_merge to reverse exactly what moved.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "fromAgentId": { "type": "string", "description": "Bot that goes away." },
+                    "intoAgentId": { "type": "string", "description": "Bot that keeps everything." }
+                },
+                "required": ["fromAgentId", "intoAgentId"]
+            }
+        },
+        {
+            "name": "undo_merge",
+            "description": "Reverse a merge_agents call using the `undo` record it returned. Rows moved again after the merge stay where they are.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "undo": { "type": "object" } },
+                "required": ["undo"]
+            }
+        },
+        {
+            "name": "move_kb_item",
+            "description": "Move one knowledge item to another knowledge base (toKbId) or to a FULI Bot's own knowledge base (toAgentId). Returns previous_kb_id; moving back to it is the undo.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "itemId": { "type": "string" },
+                    "toKbId": { "type": "string" },
+                    "toAgentId": { "type": "string" }
+                },
+                "required": ["itemId"]
+            }
+        },
+        {
+            "name": "reorder_agents",
+            "description": "Set the order of the FULI Bot list. Bots not listed keep their place.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agentIds": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["agentIds"]
+            }
         }
     ])
 }
@@ -1646,7 +1691,7 @@ mod tests {
 
         let tools = mcp_tool_definitions();
         let arr = tools.as_array().unwrap();
-        assert_eq!(arr.len(), 22);
+        assert_eq!(arr.len(), 26);
     }
 
     #[test]

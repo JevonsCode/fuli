@@ -274,10 +274,10 @@ impl FuliStore {
     pub fn list_agents(&self, include_archived: bool) -> StoreResult<Vec<FuliAgent>> {
         let sql = if include_archived {
             "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at
-             FROM agents ORDER BY updated_at DESC"
+             FROM agents ORDER BY sort_order ASC, updated_at DESC"
         } else {
             "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at
-             FROM agents WHERE archived = 0 ORDER BY updated_at DESC"
+             FROM agents WHERE archived = 0 ORDER BY sort_order ASC, updated_at DESC"
         };
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map([], row_to_agent)?;

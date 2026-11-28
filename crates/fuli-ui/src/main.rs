@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod arrange;
 mod concierge;
 mod graph;
 mod intake;
@@ -19,15 +20,16 @@ use fuli_ui_kit::{
     AvatarPresence, AvatarSize, BadgeTone, CheckState, ControlSize, FuliAssets, InputEvent,
     InputState, LoadingSize, Locale, ToastPlacement, TourAnchor, apple_stagger_card,
     apple_view_transition, apply_fuli_theme, colors, conflict_split_card, copy_button,
-    danger_button, detail_drawer, divider, empty_state, floating_toast_overlay, form_field,
-    fuli_app_icon, fuli_avatar, fuli_brand_lockup, fuli_checkbox, fuli_icon, fuli_loading,
-    fuli_loading_mark, fuli_shell, fuli_window_options, fuli_wordmark_en, fuli_wordmark_zh,
-    ghost_button, guided_tour_popover, hover_fill, inset_list_row, inset_panel, kbd_chip, kv_row,
-    layout, modal_overlay, notice_banner, orb_mini_indicator, primary_button,
-    progress_bar_animated, scroll_area, search_bar, secondary_button, section_card, section_header,
-    segmented_tab, setting_toggle_row, sidebar_nav_item, sparkline_line, spring_dock_slot,
-    spring_floating_dock, spring_segment_slot, spring_segmented_control, stat_tile, status_badge,
-    status_pill_button, tag_chip, text_input, toggle_switch, top_icon_button, typography,
+    danger_button, detail_drawer, divider, drop_line, drop_target, empty_state,
+    floating_toast_overlay, form_field, fuli_app_icon, fuli_avatar, fuli_brand_lockup,
+    fuli_checkbox, fuli_icon, fuli_loading, fuli_loading_mark, fuli_shell, fuli_window_options,
+    fuli_wordmark_en, fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill,
+    inset_list_row, inset_panel, kbd_chip, kv_row, layout, modal_overlay, notice_banner,
+    orb_mini_indicator, primary_button, progress_bar_animated, scroll_area, search_bar,
+    secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
+    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_floating_dock, spring_segment_slot,
+    spring_segmented_control, stat_tile, status_badge, status_pill_button, tag_chip, text_input,
+    toggle_switch, top_icon_button, typography,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -54,6 +56,9 @@ fn expand_home(raw: &str) -> String {
         None => raw.to_string(),
     }
 }
+
+/// How long the undo button stays after a merge or move.
+const UNDO_TOAST_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -124,6 +129,12 @@ struct FuliAppView {
     run_log: runlog::RunLogState,
     toast_seq: u64,
     toast: Option<(String, BadgeTone)>,
+    /// Undo for the toast showing this message: `(message, action, payload)`.
+    toast_undo: Option<(String, String, serde_json::Value)>,
+    /// Bot row under a dragged Bot and where on it (insert above/below, or merge).
+    bot_drop: Option<(String, arrange::BotDrop)>,
+    /// Knowledge base row under a dragged knowledge item.
+    kb_drop: Option<String>,
     tour_step: Option<usize>,
     copied_session_key: Option<String>,
     search_input: Entity<InputState>,
@@ -222,6 +233,9 @@ impl FuliAppView {
             run_log: runlog::RunLogState::default(),
             toast_seq: 0,
             toast: None,
+            toast_undo: None,
+            bot_drop: None,
+            kb_drop: None,
             tour_step: None,
             copied_session_key: None,
             search_input,
@@ -277,6 +291,112 @@ impl FuliAppView {
                 });
             })
             .detach();
+        }
+    }
+
+    /// Success toast with an undo button, shown for 10 s. `action` + `payload` undo it.
+    fn push_undo_toast(
+        &mut self,
+        msg: String,
+        action: &str,
+        payload: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast_seq += 1;
+        let seq = self.toast_seq;
+        self.toast_undo = Some((msg.clone(), action.to_string(), payload));
+        self.toast = Some((msg, BadgeTone::Success));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(UNDO_TOAST_MS))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.toast_seq == seq {
+                    view.toast = None;
+                    view.toast_undo = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_undo(&mut self, cx: &mut Context<Self>) {
+        let Some((_, action, payload)) = self.toast_undo.take() else {
+            return;
+        };
+        self.toast = None;
+        let ok = self.locale().s("arrange.undone");
+        self.run_action(&action, payload, ok, cx);
+    }
+
+    /// Drop of Bot `from` on Bot `into`: merge, then offer undo.
+    fn merge_bots(&mut self, from: &str, into: &str, cx: &mut Context<Self>) {
+        let into_name = self
+            .status
+            .data
+            .agents
+            .iter()
+            .find(|a| a.agent.id == into)
+            .map(|a| a.agent.name.clone())
+            .unwrap_or_default();
+        match dispatch_ui_action(
+            &self.endpoint,
+            "merge_agents",
+            json!({ "from": from, "into": into }),
+        ) {
+            Ok(val) => {
+                if self.selected_agent_id.as_deref() == Some(from) {
+                    self.selected_agent_id = Some(into.to_string());
+                }
+                self.refresh(cx);
+                let msg = self.locale().f("arrange.merged", &[("name", &into_name)]);
+                self.push_undo_toast(msg, "undo_merge", json!({ "undo": val["undo"] }), cx);
+            }
+            Err(err) => {
+                let msg = self.locale().f("common.action_failed", &[("err", &err)]);
+                self.push_toast(msg, BadgeTone::Danger, cx);
+            }
+        }
+    }
+
+    /// Drop of a Bot between Bots: save the new order quietly.
+    fn reorder_bots(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        match dispatch_ui_action(&self.endpoint, "reorder_agents", json!({ "agentIds": ids })) {
+            Ok(_) => self.refresh(cx),
+            Err(err) => {
+                let msg = self.locale().f("common.action_failed", &[("err", &err)]);
+                self.push_toast(msg, BadgeTone::Danger, cx);
+            }
+        }
+    }
+
+    /// Drop of a knowledge item on a knowledge base: move it, then offer undo.
+    fn move_item(&mut self, item_id: &str, to_kb_id: &str, cx: &mut Context<Self>) {
+        let kb_name = self
+            .status
+            .data
+            .knowledge_bases
+            .iter()
+            .find(|k| k.id == to_kb_id)
+            .map(|k| k.name.clone())
+            .unwrap_or_default();
+        match dispatch_ui_action(
+            &self.endpoint,
+            "move_kb_item",
+            json!({ "itemId": item_id, "toKbId": to_kb_id }),
+        ) {
+            Ok(val) => {
+                self.refresh(cx);
+                let msg = self.locale().f("arrange.moved", &[("name", &kb_name)]);
+                let back = json!({ "itemId": item_id, "toKbId": val["previous_kb_id"] });
+                self.push_undo_toast(msg, "move_kb_item", back, cx);
+            }
+            Err(err) => {
+                let msg = self.locale().f("common.action_failed", &[("err", &err)]);
+                self.push_toast(msg, BadgeTone::Danger, cx);
+            }
         }
     }
 
@@ -1507,7 +1627,36 @@ impl FuliAppView {
             .clone()
             .or_else(|| data.agents.first().map(|a| a.agent.id.clone()));
 
-        let mut list_items = div().flex().flex_col().gap(px(8.0));
+        let dragging = cx.has_active_drag();
+        let all_ids: Vec<String> = data.agents.iter().map(|a| a.agent.id.clone()).collect();
+        let mut list_items = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            // Leaving the list clears the drop hint; releasing anywhere in it applies it.
+            .on_drag_move(
+                cx.listener(|this, ev: &DragMoveEvent<arrange::DraggedBot>, _, cx| {
+                    if !ev.bounds.contains(&ev.event.position) && this.bot_drop.is_some() {
+                        this.bot_drop = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drop(
+                cx.listener(move |this, dragged: &arrange::DraggedBot, _, cx| {
+                    let Some((target, zone)) = this.bot_drop.take() else {
+                        return;
+                    };
+                    if zone == arrange::BotDrop::Merge {
+                        this.merge_bots(&dragged.id, &target, cx);
+                    } else if let Some(ids) =
+                        arrange::reordered(&all_ids, &dragged.id, &target, zone)
+                    {
+                        this.reorder_bots(ids, cx);
+                    }
+                    cx.notify();
+                }),
+            );
         if data.agents.is_empty() {
             list_items = list_items.child(empty_state(l.s("bots.empty"), l.s("bots.empty_hint")));
         } else {
@@ -1524,97 +1673,155 @@ impl FuliAppView {
                     AvatarPresence::None
                 };
 
-                list_items = list_items.child(
-                    div()
-                        .id(format!("agent-row-{idx}"))
-                        .w_full()
-                        .min_w(px(0.0))
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .rounded(layout::radius_control())
-                        .border_1()
-                        .border_color(if is_sel {
+                let drop_here = self
+                    .bot_drop
+                    .as_ref()
+                    .filter(|(t, _)| dragging && *t == aid)
+                    .map(|(_, z)| *z);
+                let merge_here = drop_here == Some(arrange::BotDrop::Merge);
+                let rest_bg = if is_sel {
+                    colors::subtle()
+                } else {
+                    colors::surface()
+                };
+                let rest_border = if is_sel {
+                    colors::ink()
+                } else {
+                    colors::border()
+                };
+                let dragged_value = arrange::DraggedBot {
+                    id: aid.clone(),
+                    name: card.agent.name.clone(),
+                };
+                let target_id = aid.clone();
+                let trailing = if merge_here {
+                    status_badge(
+                        l.f("arrange.merge_into", &[("name", &card.agent.name)]),
+                        BadgeTone::Gold,
+                    )
+                } else {
+                    status_badge(card.agent.reply_lang.clone(), BadgeTone::Neutral)
+                };
+                let row = div()
+                    .id(format!("agent-row-{idx}"))
+                    .min_w(px(0.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(layout::radius_control())
+                    .border_1()
+                    .border_color(if is_sel {
+                        colors::ink()
+                    } else {
+                        colors::border()
+                    })
+                    .bg(if is_sel {
+                        colors::subtle()
+                    } else {
+                        colors::surface()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .relative()
+                    // Keep the ink border of the selected bot on hover (it used to
+                    // fade to grey and the selection disappeared).
+                    .child(
+                        hover_fill(
+                            "hover",
+                            layout::radius_control(),
+                            if is_sel {
+                                colors::hover()
+                            } else {
+                                colors::subtle()
+                            },
+                        )
+                        .border(if is_sel {
                             colors::ink()
                         } else {
-                            colors::border()
+                            colors::control_border()
                         })
-                        .bg(if is_sel {
-                            colors::subtle()
-                        } else {
-                            colors::surface()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .cursor_pointer()
-                        .relative()
-                        // Keep the ink border of the selected bot on hover (it used to
-                        // fade to grey and the selection disappeared).
-                        .child(
-                            hover_fill(
-                                "hover",
-                                layout::radius_control(),
-                                if is_sel {
-                                    colors::hover()
-                                } else {
-                                    colors::subtle()
-                                },
+                        .pressed(colors::hover()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_agent_id = Some(aid.clone());
+                        cx.notify();
+                    }))
+                    .child(fuli_avatar(
+                        format!("bot-list-av-{idx}"),
+                        &card.agent.name,
+                        AvatarSize::Sm,
+                        presence,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(typography::body_size())
+                                    .font_weight(typography::WEIGHT_MEDIUM)
+                                    .text_color(colors::ink())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(card.agent.name.clone()),
                             )
-                            .border(if is_sel {
-                                colors::ink()
-                            } else {
-                                colors::control_border()
-                            })
-                            .pressed(colors::hover()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected_agent_id = Some(aid.clone());
-                            cx.notify();
-                        }))
-                        .child(fuli_avatar(
-                            format!("bot-list-av-{idx}"),
-                            &card.agent.name,
-                            AvatarSize::Sm,
-                            presence,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(typography::body_size())
-                                        .font_weight(typography::WEIGHT_MEDIUM)
-                                        .text_color(colors::ink())
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(card.agent.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(typography::meta_size())
-                                        .text_color(colors::muted())
-                                        .child(format!(
-                                            "{} {} · {} {} · {} {}",
-                                            card.bindings.len(),
-                                            l.s("bots.bindings"),
-                                            card.mounts.len(),
-                                            l.s("bots.mounted"),
-                                            card.authorized_kbs.len(),
-                                            l.s("bots.kbs")
-                                        )),
-                                ),
-                        )
-                        .child(status_badge(
-                            card.agent.reply_lang.clone(),
-                            BadgeTone::Neutral,
-                        )),
-                );
+                            .child(
+                                div()
+                                    .text_size(typography::meta_size())
+                                    .text_color(colors::muted())
+                                    .child(format!(
+                                        "{} {} · {} {} · {} {}",
+                                        card.bindings.len(),
+                                        l.s("bots.bindings"),
+                                        card.mounts.len(),
+                                        l.s("bots.mounted"),
+                                        card.authorized_kbs.len(),
+                                        l.s("bots.kbs")
+                                    )),
+                            ),
+                    )
+                    .child(trailing)
+                    .on_drag(dragged_value, |bot, _, _, cx| {
+                        cx.new(|_| arrange::DragChip::bot(&bot.name))
+                    })
+                    .on_drag_move(cx.listener(
+                        move |this, ev: &DragMoveEvent<arrange::DraggedBot>, _, cx| {
+                            if !ev.bounds.contains(&ev.event.position) {
+                                return;
+                            }
+                            let next = (ev.drag(cx).id != target_id).then(|| {
+                                let rel =
+                                    (ev.event.position.y - ev.bounds.top()) / ev.bounds.size.height;
+                                (target_id.clone(), arrange::BotDrop::at(rel))
+                            });
+                            if this.bot_drop != next {
+                                this.bot_drop = next;
+                                cx.notify();
+                            }
+                        },
+                    ));
+                let mut slot = div().relative().flex().flex_col().child(drop_target(
+                    format!("agent-drop-{idx}"),
+                    row,
+                    merge_here,
+                    rest_bg,
+                    rest_border,
+                    px(12.0),
+                ));
+                match drop_here {
+                    Some(arrange::BotDrop::Before) => slot = slot.child(drop_line().top(px(-5.0))),
+                    Some(arrange::BotDrop::After) => {
+                        slot = slot.child(drop_line().bottom(px(-5.0)))
+                    }
+                    _ => {}
+                }
+                list_items = list_items.child(slot);
             }
         }
 
@@ -1978,25 +2185,82 @@ impl FuliAppView {
             .clone()
             .or_else(|| data.knowledge_bases.first().map(|k| k.id.clone()));
 
-        let mut kb_rows = div().flex().flex_col().gap(px(8.0));
+        let dragging = cx.has_active_drag();
+        let mut kb_rows = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .on_drag_move(cx.listener(
+                |this, ev: &DragMoveEvent<arrange::DraggedKbItem>, _, cx| {
+                    if !ev.bounds.contains(&ev.event.position) && this.kb_drop.is_some() {
+                        this.kb_drop = None;
+                        cx.notify();
+                    }
+                },
+            ));
         for (idx, kb) in data.knowledge_bases.iter().enumerate() {
             let kid = kb.id.clone();
             let is_sel = selected_kb.as_deref() == Some(kid.as_str());
             let count = data.kb_items.iter().filter(|i| i.kb_id == kb.id).count();
-            kb_rows = kb_rows.child(
-                inset_list_row(
-                    format!("kb-row-{idx}"),
-                    kb.name.clone(),
-                    format!("{count} {} · {}", l.s("memory.items"), kb.default_lang),
-                    is_sel,
-                    None,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
+            let row = inset_list_row(
+                format!("kb-row-{idx}"),
+                kb.name.clone(),
+                format!("{count} {} · {}", l.s("memory.items"), kb.default_lang),
+                is_sel,
+                None,
+            )
+            .on_click(cx.listener({
+                let kid = kid.clone();
+                move |this, _, _, cx| {
                     this.selected_kb_id = Some(kid.clone());
                     this.search_result = None;
                     cx.notify();
-                })),
-            );
+                }
+            }));
+            // Read-only libraries (company norms etc.) never take items.
+            let row = if kb.read_only {
+                row
+            } else {
+                let (hover_id, drop_id) = (kid.clone(), kid.clone());
+                row.on_drag_move(cx.listener(
+                    move |this, ev: &DragMoveEvent<arrange::DraggedKbItem>, _, cx| {
+                        if !ev.bounds.contains(&ev.event.position) {
+                            return;
+                        }
+                        let next = (ev.drag(cx).kb_id != hover_id).then(|| hover_id.clone());
+                        if this.kb_drop != next {
+                            this.kb_drop = next;
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_drop(cx.listener(
+                    move |this, item: &arrange::DraggedKbItem, _, cx| {
+                        this.kb_drop = None;
+                        if item.kb_id != drop_id {
+                            this.move_item(&item.id, &drop_id, cx);
+                        }
+                        cx.notify();
+                    },
+                ))
+            };
+            let drop_here = dragging && self.kb_drop.as_deref() == Some(kid.as_str());
+            kb_rows = kb_rows.child(drop_target(
+                format!("kb-drop-{idx}"),
+                row,
+                drop_here,
+                if is_sel {
+                    colors::subtle()
+                } else {
+                    colors::surface()
+                },
+                if is_sel {
+                    colors::ink()
+                } else {
+                    colors::border()
+                },
+                px(14.0),
+            ));
         }
 
         if let Some(ref cur_kb) = selected_kb {
@@ -2255,8 +2519,18 @@ impl FuliAppView {
                         (_, true) => (l.s("memory.needs_review"), BadgeTone::Danger),
                         _ => (l.s("memory.confirmed"), BadgeTone::Success),
                     };
+                    let dragged_item = arrange::DraggedKbItem {
+                        id: item.id.clone(),
+                        title: item.title.clone(),
+                        kb_id: item.kb_id.clone(),
+                    };
                     list_content = list_content.child(
                         inset_panel()
+                            .id(format!("kb-item-{idx}"))
+                            .cursor_grab()
+                            .on_drag(dragged_item, |it, _, _, cx| {
+                                cx.new(|_| arrange::DragChip::item(&it.title))
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -4000,8 +4274,19 @@ impl Render for FuliAppView {
         }));
 
         if let Some((ref msg, tone)) = self.toast {
+            let undo_slot = self
+                .toast_undo
+                .as_ref()
+                .filter(|(m, _, _)| m == msg)
+                .map(|_| {
+                    secondary_button("app-toast-undo", l.s("arrange.undo"), ControlSize::Sm)
+                        .on_click(cx.listener(|this, _, _, cx| this.run_undo(cx)))
+                        .into_any_element()
+                });
             let auto_dur = if tone == BadgeTone::Danger {
                 None
+            } else if undo_slot.is_some() {
+                Some(Duration::from_millis(UNDO_TOAST_MS))
             } else {
                 Some(Duration::from_millis(3800))
             };
@@ -4012,7 +4297,7 @@ impl Render for FuliAppView {
                 msg.clone(),
                 None,
                 auto_dur,
-                None,
+                undo_slot,
                 Some(
                     top_icon_button("app-toast-close", "x", false)
                         .on_click(cx.listener(|this, _, _, cx| {

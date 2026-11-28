@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreResult;
 
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 const DDL_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (
@@ -292,6 +292,11 @@ ALTER TABLE run_steps ADD COLUMN tool TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_run_steps_created ON run_steps(created_at);
 "#;
 
+/// v4: the user's own order of the FULI Bot list (drag to reorder). 0 = never placed.
+const DDL_V4_AGENT_SORT_ORDER: &str = r#"
+ALTER TABLE agents ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;
+"#;
+
 pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -307,6 +312,9 @@ pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     }
     if current_version < 3 {
         conn.execute_batch(DDL_V3_RUN_STEP_TOOL)?;
+    }
+    if current_version < 4 {
+        conn.execute_batch(DDL_V4_AGENT_SORT_ORDER)?;
     }
     if current_version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
