@@ -83,7 +83,13 @@ Run it after changing the brand and commit the pictures with it.
 
 ### Generated tray icons
 
-`png/tray/fuli-tray-{32,44}.{rgba,png}` are the micro mark on the rounded-square plate, rendered
-from `svg/mark/fuli-mark-micro-color.svg` (44 px for the 22 pt macOS menu bar at 2x, 32 px for the
-Windows tray). The `.rgba` files are straight RGBA, top row first, embedded by `fuli-context` so the
-daemon needs no image decoder. Regenerate them whenever the micro mark changes.
+`png/tray/fuli-tray-32.{rgba,png}` is the micro mark on the rounded-square plate, rendered from
+`svg/mark/fuli-mark-micro-color.svg`. One 32 px size for both platforms: 16 pt in the macOS menu bar at
+2x, the size the tray icon has always had, and the native Windows tray size. The plate fills the canvas
+and the mark fills most of the plate, so the icon does not shrink inside padding.
+`png/tray/fuli-tray-32-busy.rgba` holds 8 frames back to back in which the three bars rise and fall in
+a staggered wave; `fuli-context` plays them at 120 ms a frame while an AI client is calling FULI, then
+returns to the still icon. The `.rgba` files are straight RGBA, top row first, embedded by
+`fuli-context` so the daemon needs no image decoder. Regenerate them with
+`swiftc -O brand/scripts/render-tray.swift -o /tmp/render-tray && /tmp/render-tray brand/svg/mark/fuli-mark-micro-color.svg brand/png/tray 8`
+(then delete the `*-busy-N.png` previews) Regenerate them whenever the micro mark changes.

@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +26,8 @@ use crate::memory::current_process_memory;
 use crate::ui_process::UiProcessManager;
 
 const DREAMING_INTERVAL_SECS: u64 = 6 * 3600;
+/// How long the tray keeps animating after the last hook or tool call.
+const BUSY_WINDOW_MS: u64 = 3_000;
 
 pub struct DaemonState {
     pub endpoint: String,
@@ -37,6 +39,8 @@ pub struct DaemonState {
     pub last_dreaming: Mutex<Option<(Instant, DreamingReport)>>,
     pub concierge_tasks: Mutex<Vec<ConciergeTask>>,
     pub db_path_display: String,
+    /// Milliseconds since `started_at` of the last hook or tool call; drives the tray animation.
+    last_activity_ms: AtomicU64,
     on_shutdown: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -61,8 +65,33 @@ impl DaemonState {
             last_dreaming: Mutex::new(None),
             concierge_tasks: Mutex::new(Vec::new()),
             db_path_display,
+            last_activity_ms: AtomicU64::new(0),
             on_shutdown,
         }
+    }
+
+    /// Record that an AI client just asked FULI for something.
+    pub fn mark_activity(&self) {
+        let ms = self.started_at.elapsed().as_millis() as u64;
+        self.last_activity_ms.store(ms.max(1), Ordering::Relaxed);
+    }
+
+    /// True while FULI is working for someone: a hook or tool call in the last
+    /// `BUSY_WINDOW_MS`, or a background task still queued or running.
+    pub fn is_busy(&self) -> bool {
+        let last = self.last_activity_ms.load(Ordering::Relaxed);
+        let now = self.started_at.elapsed().as_millis() as u64;
+        if last != 0 && now.saturating_sub(last) < BUSY_WINDOW_MS {
+            return true;
+        }
+        self.concierge_tasks.lock().is_ok_and(|tasks| {
+            tasks.iter().any(|t| {
+                matches!(
+                    t.status,
+                    ConciergeTaskStatus::Queued | ConciergeTaskStatus::Running
+                )
+            })
+        })
     }
 
     pub fn push_concierge_task(&self, task: ConciergeTask) {
@@ -355,6 +384,7 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
             event,
             user_prompt,
         } => {
+            state.mark_activity();
             let t0 = Instant::now();
             let guard = match state.store.lock() {
                 Ok(g) => g,
@@ -403,6 +433,7 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
             session_id,
             arguments,
         } => {
+            state.mark_activity();
             let t0 = Instant::now();
             let guard = match state.store.lock() {
                 Ok(g) => g,

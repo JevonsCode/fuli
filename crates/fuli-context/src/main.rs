@@ -129,6 +129,26 @@ mod e2e_tests {
         format!("fuli-e2e-{tag}-{}-{nanos}", std::process::id())
     }
 
+    /// The tray animates while AI clients are calling FULI and goes still when idle.
+    #[test]
+    fn tool_call_marks_daemon_busy_for_the_tray() {
+        let ep = unique_ep("busy");
+        let store = FuliStore::open_in_memory().unwrap();
+        let ui = UiProcessManager::new(None, ep.clone(), 0);
+        let state = DaemonState::new(ep, ui, store, Box::new(|| {}));
+        assert!(!state.is_busy(), "fresh daemon is idle");
+        let _ = crate::server::handle_request(
+            &state,
+            IpcRequest::ToolCall {
+                tool: "get_settings".into(),
+                client: None,
+                session_id: None,
+                arguments: json!({}),
+            },
+        );
+        assert!(state.is_busy(), "a tool call starts the busy animation");
+    }
+
     /// Client setup may wait on an external CLI, so it must not need the store lock.
     #[test]
     fn client_setup_action_answers_while_store_lock_is_held() {
