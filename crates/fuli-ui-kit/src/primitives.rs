@@ -1047,17 +1047,13 @@ pub fn conflict_split_card(
         )
 }
 
-/// Clean empty state panel in plain human language.
+/// Empty placeholder: plain text, no frame of its own, because it always sits inside a
+/// card or panel already (a box inside a box inside a box reads as clutter).
 pub fn empty_state(title: impl Into<SharedString>, sub: impl Into<SharedString>) -> Div {
     div()
         .w_full()
         .min_w(px(0.0))
-        .bg(colors::subtle())
-        .border_1()
-        .border_color(colors::border())
-        .rounded(layout::radius_control())
-        .px(px(18.0))
-        .py(px(16.0))
+        .py(px(10.0))
         .flex()
         .flex_col()
         .gap(px(4.0))

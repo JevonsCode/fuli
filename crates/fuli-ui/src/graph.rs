@@ -13,10 +13,9 @@ use std::time::Duration;
 
 use fuli_domain::{KbLinkType, LinkAuthority, RuleScope, RuleStatus};
 use fuli_ui_kit::{
-    BadgeTone, ControlSize, StatusKind, colors, empty_state, fuli_icon, hover_fill, hover_text,
-    inset_panel, layout, primary_button, scroll_area, secondary_button, section_card,
-    section_header, spring_entrance, stat_tile, status_badge, status_mark, top_icon_button,
-    typography, with_tooltip,
+    BadgeTone, ControlSize, StatusKind, colors, divider, empty_state, fuli_icon, hover_fill,
+    hover_text, layout, primary_button, scroll_area, secondary_button, section_header,
+    spring_entrance, status_badge, status_mark, top_icon_button, typography, with_tooltip,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -1403,50 +1402,77 @@ impl FuliAppView {
                     );
                 }
 
-                right_col = right_col.child(
-                    section_card()
-                        .p(px(16.0))
-                        .child(section_header(
-                            sn.name.clone(),
-                            Some(header_actions.into_any_element()),
-                        ))
+                // One frame only (the floating panel); sections inside are separated by
+                // hairlines, never boxed again.
+                let flat_stat = |value: String, label: &'static str, hint: String| {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(22.0))
+                                .font_weight(typography::WEIGHT_STRONG)
+                                .text_color(colors::ink())
+                                .child(value),
+                        )
+                        .child(
+                            div()
+                                .text_size(typography::meta_size())
+                                .text_color(colors::ink())
+                                .child(label),
+                        )
                         .child(
                             div()
                                 .text_size(typography::meta_size())
                                 .text_color(colors::muted())
-                                .child(if sn.description.is_empty() {
-                                    l.s("graph.canvas_hint").to_string()
-                                } else {
-                                    sn.description.clone()
-                                }),
+                                .child(hint),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.0))
-                                .child(stat_tile(
-                                    sn.item_count.to_string(),
-                                    if is_temp {
-                                        l.s("graph.temp_sessions")
-                                    } else {
-                                        l.s("graph.kb_items")
-                                    },
-                                    if is_temp {
-                                        l.s("graph.isolated_sandbox")
-                                    } else {
-                                        l.s("graph.direct_hit")
-                                    },
-                                ))
-                                .child(stat_tile(
-                                    sn.rule_count.to_string(),
-                                    l.s("graph.project_rules"),
-                                    format!("+{} {}", global_rule_count, l.s("graph.global_short")),
-                                )),
-                        ),
-                );
+                };
+                right_col = right_col
+                    .child(section_header(
+                        sn.name.clone(),
+                        Some(header_actions.into_any_element()),
+                    ))
+                    .child(
+                        div()
+                            .text_size(typography::meta_size())
+                            .text_color(colors::muted())
+                            .child(if sn.description.is_empty() {
+                                l.s("graph.canvas_hint").to_string()
+                            } else {
+                                sn.description.clone()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.0))
+                            .child(flat_stat(
+                                sn.item_count.to_string(),
+                                if is_temp {
+                                    l.s("graph.temp_sessions")
+                                } else {
+                                    l.s("graph.kb_items")
+                                },
+                                if is_temp {
+                                    l.s("graph.isolated_sandbox").to_string()
+                                } else {
+                                    l.s("graph.direct_hit").to_string()
+                                },
+                            ))
+                            .child(flat_stat(
+                                sn.rule_count.to_string(),
+                                l.s("graph.project_rules"),
+                                format!("+{} {}", global_rule_count, l.s("graph.global_short")),
+                            )),
+                    )
+                    .child(divider());
             }
 
-            let mut links_card = section_card().p(px(16.0)).child(section_header(
+            let mut links_card = div().flex().flex_col().gap(px(10.0)).child(section_header(
                 l.s("graph.cross_project_links"),
                 Some(
                     status_badge(format!("{}", active_links.len()), BadgeTone::Neutral)
@@ -1535,8 +1561,14 @@ impl FuliAppView {
                         })),
                     );
 
+                    if idx > 0 {
+                        links_card = links_card.child(divider());
+                    }
                     links_card = links_card.child(
-                        inset_panel()
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
                             .child(
                                 div()
                                     .flex()

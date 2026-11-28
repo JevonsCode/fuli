@@ -23,12 +23,12 @@ use fuli_ui_kit::{
     detail_drawer, divider, drop_line, drop_target, empty_state, floating_toast_overlay,
     form_field, fuli_app_icon, fuli_avatar, fuli_brand_lockup, fuli_checkbox, fuli_icon,
     fuli_loading, fuli_loading_mark, fuli_shell, fuli_window_options, fuli_wordmark_en,
-    fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill, inset_list_row, inset_panel,
-    kv_row, layout, modal_overlay, notice_banner, orb_mini_indicator, primary_button,
-    progress_bar_animated, scroll_area, search_bar, secondary_button, section_card, section_header,
-    segmented_tab, setting_toggle_row, sidebar_nav_item, sparkline_line, spring_dock_slot,
-    spring_floating_dock, spring_segment_slot, spring_segmented_control, stat_tile, status_badge,
-    status_pill_button, tag_chip, text_input, toggle_switch, top_icon_button, typography,
+    fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill, kv_row, layout, modal_overlay,
+    notice_banner, orb_mini_indicator, primary_button, progress_bar_animated, scroll_area,
+    search_bar, secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
+    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_floating_dock, spring_segment_slot,
+    spring_segmented_control, stat_tile, status_badge, status_pill_button, tag_chip, text_input,
+    toggle_switch, top_icon_button, typography,
 };
 use fuli_ui_kit::{
     StatusKind, copy_icon_button, icon_button, primary_icon_button, status_mark, with_tooltip,
@@ -79,6 +79,96 @@ fn expand_home(raw: &str) -> String {
         Some(rest) => format!("{}/{rest}", home.trim_end_matches(['/', '\\'])),
         None => raw.to_string(),
     }
+}
+
+/// One entry of a list that already sits in a card: no box of its own, entries are
+/// split by `divider()` so the card stays the only frame.
+fn plain_row() -> Div {
+    div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(6.0))
+}
+
+/// The headline + detail of a `notice_banner` without its box, for lists inside a card
+/// or drawer.
+fn plain_note(
+    headline: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    accent: impl Into<Hsla>,
+) -> Div {
+    plain_row()
+        .gap(px(3.0))
+        .child(
+            div()
+                .text_size(typography::control_size())
+                .font_weight(typography::WEIGHT_STRONG)
+                .text_color(accent)
+                .child(headline.into()),
+        )
+        .child(
+            div()
+                .text_size(typography::meta_size())
+                .text_color(colors::ink())
+                .child(detail.into()),
+        )
+}
+
+/// A colour with zero alpha, so a frameless row can still spring its fill and border in
+/// while it is a drop target.
+fn clear(c: Rgba) -> Rgba {
+    Rgba { a: 0.0, ..c }
+}
+
+/// Clickable list row inside a card: no border at rest, a fill on hover, and a fill (no
+/// outline) when selected.
+fn flat_list_row(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .w_full()
+        .min_w(px(0.0))
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(layout::radius_control())
+        .border_1()
+        .border_color(clear(colors::ink()))
+        .bg(if selected {
+            colors::subtle()
+        } else {
+            clear(colors::surface())
+        })
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .cursor_pointer()
+        .relative()
+        .child(
+            hover_fill(
+                "hover",
+                layout::radius_control(),
+                if selected {
+                    colors::hover()
+                } else {
+                    colors::subtle()
+                },
+            )
+            .pressed(colors::hover()),
+        )
+        .child(
+            div()
+                .text_size(typography::body_size())
+                .font_weight(typography::WEIGHT_MEDIUM)
+                .text_color(colors::ink())
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .text_size(typography::meta_size())
+                .text_color(colors::muted())
+                .child(subtitle.into()),
+        )
 }
 
 /// How long the undo button stays after a merge or move.
@@ -1035,6 +1125,7 @@ impl FuliAppView {
             .pb(px(62.0))
             .flex()
             .flex_col()
+            .gap(px(14.0))
             .child(
                 section_card()
                     .flex_1()
@@ -1106,77 +1197,77 @@ impl FuliAppView {
                                         ],
                                     )),
                             ),
-                    )
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
                             .gap(px(10.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .gap(px(10.0))
-                                    .child(
-                                        div()
-                                            .id("tile-jump-graph")
-                                            .flex_1()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.switch_tab(NavTab::Graph, cx);
-                                            }))
-                                            .child(stat_tile(
-                                                portfolio.total_agents.to_string(),
-                                                l.s("today.active_projects"),
-                                                format!(
-                                                    "{} {} · {} ›",
-                                                    connected_clients,
-                                                    l.s("today.clients"),
-                                                    l.s("today.map")
-                                                ),
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("tile-jump-audit")
-                                            .flex_1()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings_sub = SettingsSubTab::Audit;
-                                                this.switch_tab(NavTab::Settings, cx);
-                                            }))
-                                            .child(stat_tile(
-                                                portfolio.compounding_events_count.to_string(),
-                                                l.s("today.times_reused"),
-                                                format!(
-                                                    "~{} {} ›",
-                                                    data.tokens_saved,
-                                                    l.s("today.tokens_saved")
-                                                ),
-                                            )),
-                                    ),
+                                    .id("tile-jump-graph")
+                                    .flex_1()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.switch_tab(NavTab::Graph, cx);
+                                    }))
+                                    .child(stat_tile(
+                                        portfolio.total_agents.to_string(),
+                                        l.s("today.active_projects"),
+                                        format!(
+                                            "{} {} · {} ›",
+                                            connected_clients,
+                                            l.s("today.clients"),
+                                            l.s("today.map")
+                                        ),
+                                    )),
                             )
                             .child(
                                 div()
-                                    .id("tile-jump-memory")
-                                    .w_full()
+                                    .id("tile-jump-audit")
+                                    .flex_1()
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.switch_tab(NavTab::Memory, cx);
+                                        this.settings_sub = SettingsSubTab::Audit;
+                                        this.switch_tab(NavTab::Settings, cx);
                                     }))
                                     .child(stat_tile(
-                                        pending_total.to_string(),
-                                        l.s("today.new_or_pending"),
-                                        if data.rule_conflicts.is_empty() {
-                                            l.s("today.no_conflicts").into()
-                                        } else {
-                                            format!(
-                                                "{} {} ›",
-                                                data.rule_conflicts.len(),
-                                                l.s("today.conflicts_unit")
-                                            )
-                                        },
+                                        portfolio.compounding_events_count.to_string(),
+                                        l.s("today.times_reused"),
+                                        format!(
+                                            "~{} {} ›",
+                                            data.tokens_saved,
+                                            l.s("today.tokens_saved")
+                                        ),
                                     )),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id("tile-jump-memory")
+                            .w_full()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.switch_tab(NavTab::Memory, cx);
+                            }))
+                            .child(stat_tile(
+                                pending_total.to_string(),
+                                l.s("today.new_or_pending"),
+                                if data.rule_conflicts.is_empty() {
+                                    l.s("today.no_conflicts").into()
+                                } else {
+                                    format!(
+                                        "{} {} ›",
+                                        data.rule_conflicts.len(),
+                                        l.s("today.conflicts_unit")
+                                    )
+                                },
+                            )),
                     ),
             );
 
@@ -1213,12 +1304,17 @@ impl FuliAppView {
                 }
             }
 
+            // Rows sit straight in the card, split by dividers (no box per row).
+            let mut first_row = true;
             for (idx, rule) in data.pending.pending_rules.iter().enumerate() {
                 let rid_ok = rule.id.clone();
                 let rid_hard = rule.id.clone();
                 let rid_no = rule.id.clone();
+                if !std::mem::take(&mut first_row) {
+                    decisions_card = decisions_card.child(divider());
+                }
                 decisions_card = decisions_card.child(
-                    inset_panel()
+                    plain_row()
                         .child(
                             div()
                                 .text_size(typography::body_size())
@@ -1288,8 +1384,11 @@ impl FuliAppView {
             for (idx, item) in data.pending.proposed_items.iter().enumerate() {
                 let iid_ok = item.id.clone();
                 let iid_no = item.id.clone();
+                if !std::mem::take(&mut first_row) {
+                    decisions_card = decisions_card.child(divider());
+                }
                 decisions_card = decisions_card.child(
-                    inset_panel()
+                    plain_row()
                         .child(
                             div()
                                 .text_size(typography::body_size())
@@ -1388,10 +1487,10 @@ impl FuliAppView {
                 )),
         );
         for sug in &data.dreaming.suggestions {
-            dreaming_card = dreaming_card.child(notice_banner(
-                BadgeTone::Gold,
+            dreaming_card = dreaming_card.child(divider()).child(plain_note(
                 sug.headline.clone(),
                 format!("{} · {}", sug.detail, sug.action_hint),
+                colors::gold(),
             ));
         }
 
@@ -1411,8 +1510,11 @@ impl FuliAppView {
             );
         } else {
             for (idx, cp) in portfolio.recent_checkpoints.iter().enumerate() {
+                if idx > 0 {
+                    portfolio_card = portfolio_card.child(divider());
+                }
                 portfolio_card = portfolio_card.child(
-                    inset_panel().child(
+                    plain_row().child(
                         div()
                             .flex()
                             .items_center()
@@ -1524,18 +1626,16 @@ impl FuliAppView {
             .px(px(14.0))
             .py(px(11.0))
             .rounded(layout::radius_control())
-            .bg(colors::surface())
-            .border_1()
-            .border_color(colors::border())
             .flex()
             .items_center()
             .justify_between()
             .gap(px(12.0))
             .relative()
-            .child(
-                hover_fill("hover", layout::radius_control(), colors::subtle())
-                    .border(colors::control_border()),
-            )
+            .child(hover_fill(
+                "hover",
+                layout::radius_control(),
+                colors::surface(),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -1583,18 +1683,16 @@ impl FuliAppView {
             .px(px(14.0))
             .py(px(11.0))
             .rounded(layout::radius_control())
-            .bg(colors::surface())
-            .border_1()
-            .border_color(colors::border())
             .flex()
             .items_center()
             .justify_between()
             .gap(px(12.0))
             .relative()
-            .child(
-                hover_fill("hover", layout::radius_control(), colors::subtle())
-                    .border(colors::control_border()),
-            )
+            .child(hover_fill(
+                "hover",
+                layout::radius_control(),
+                colors::surface(),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -1707,16 +1805,14 @@ impl FuliAppView {
                     .filter(|(t, _)| dragging && *t == aid)
                     .map(|(_, z)| *z);
                 let merge_here = drop_here == Some(arrange::BotDrop::Merge);
+                // Rows sit straight in the list card: no outline at rest, selection is a
+                // fill only. The clear border lets a drop target spring its ink edge in.
                 let rest_bg = if is_sel {
                     colors::subtle()
                 } else {
-                    colors::surface()
+                    clear(colors::surface())
                 };
-                let rest_border = if is_sel {
-                    colors::ink()
-                } else {
-                    colors::border()
-                };
+                let rest_border = clear(colors::ink());
                 let dragged_value = arrange::DraggedBot {
                     id: aid.clone(),
                     name: card.agent.name.clone(),
@@ -1737,24 +1833,14 @@ impl FuliAppView {
                     .py(px(10.0))
                     .rounded(layout::radius_control())
                     .border_1()
-                    .border_color(if is_sel {
-                        colors::ink()
-                    } else {
-                        colors::border()
-                    })
-                    .bg(if is_sel {
-                        colors::subtle()
-                    } else {
-                        colors::surface()
-                    })
+                    .border_color(rest_border)
+                    .bg(rest_bg)
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
                     .cursor_pointer()
                     .relative()
-                    // Keep the ink border of the selected bot on hover (it used to
-                    // fade to grey and the selection disappeared).
                     .child(
                         hover_fill(
                             "hover",
@@ -1765,11 +1851,6 @@ impl FuliAppView {
                                 colors::subtle()
                             },
                         )
-                        .border(if is_sel {
-                            colors::ink()
-                        } else {
-                            colors::control_border()
-                        })
                         .pressed(colors::hover()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1906,8 +1987,11 @@ impl FuliAppView {
                     let resume_cmd = session_resume_command(&s.client_id, &s.session_id);
                     let is_copied = self.copied_session_key.as_deref() == Some(sess_key.as_str());
                     let sk_clone = sess_key.clone();
+                    if idx > 0 {
+                        sessions_card = sessions_card.child(divider());
+                    }
                     sessions_card = sessions_card.child(
-                        inset_panel().child(
+                        plain_row().child(
                             div()
                                 .flex()
                                 .items_center()
@@ -1993,8 +2077,11 @@ impl FuliAppView {
                         WorkstreamStatus::Paused => (l.s("bots.paused"), StatusKind::Paused),
                         WorkstreamStatus::Done => (l.s("bots.done"), StatusKind::Done),
                     };
+                    if ws_idx > 0 {
+                        ws_card = ws_card.child(divider());
+                    }
                     ws_card = ws_card.child(
-                        inset_panel().child(
+                        plain_row().child(
                             div()
                                 .flex()
                                 .items_center()
@@ -2085,8 +2172,11 @@ impl FuliAppView {
                             None,
                         )
                     };
+                    if idx > 0 {
+                        wf_card = wf_card.child(divider());
+                    }
                     wf_card = wf_card.child(
-                        inset_panel().child(
+                        plain_row().child(
                             div()
                                 .flex()
                                 .items_center()
@@ -2251,12 +2341,11 @@ impl FuliAppView {
             let kid = kb.id.clone();
             let is_sel = selected_kb.as_deref() == Some(kid.as_str());
             let count = data.kb_items.iter().filter(|i| i.kb_id == kb.id).count();
-            let row = inset_list_row(
+            let row = flat_list_row(
                 format!("kb-row-{idx}"),
                 kb.name.clone(),
                 format!("{count} {} · {}", l.s("memory.items"), kb.default_lang),
                 is_sel,
-                None,
             )
             .on_click(cx.listener({
                 let kid = kid.clone();
@@ -2301,13 +2390,9 @@ impl FuliAppView {
                 if is_sel {
                     colors::subtle()
                 } else {
-                    colors::surface()
+                    clear(colors::surface())
                 },
-                if is_sel {
-                    colors::ink()
-                } else {
-                    colors::border()
-                },
+                clear(colors::ink()),
                 px(14.0),
             ));
         }
@@ -2480,8 +2565,11 @@ impl FuliAppView {
             } else {
                 for (idx, hit) in sr.hits.iter().enumerate() {
                     let hid = hit.id.clone();
+                    if idx > 0 {
+                        list_content = list_content.child(divider());
+                    }
                     list_content = list_content.child(
-                        inset_panel()
+                        plain_row()
                             .child(
                                 div()
                                     .flex()
@@ -2581,8 +2669,11 @@ impl FuliAppView {
                         title: item.title.clone(),
                         kb_id: item.kb_id.clone(),
                     };
+                    if idx > 0 {
+                        list_content = list_content.child(divider());
+                    }
                     list_content = list_content.child(
-                        inset_panel()
+                        plain_row()
                             .id(format!("kb-item-{idx}"))
                             .cursor_grab()
                             .on_drag(dragged_item, |it, _, _, cx| {
@@ -2749,8 +2840,11 @@ impl FuliAppView {
                     for wk in &rule.applicability.work_kinds {
                         tags = tags.child(tag_chip(wk.clone()));
                     }
+                    if idx > 0 {
+                        rows = rows.child(divider());
+                    }
                     rows = rows.child(
-                        inset_panel().child(
+                        plain_row().child(
                             div()
                                 .flex()
                                 .items_center()
@@ -2860,8 +2954,11 @@ impl FuliAppView {
                     WakeStatus::QueuedInbox => (l.s("roundtable.inbox"), StatusKind::Waiting),
                     WakeStatus::Failed => (l.s("roundtable.failed"), StatusKind::Failed),
                 };
+                if ex_idx > 0 {
+                    rows = rows.child(divider());
+                }
                 rows = rows.child(
-                    inset_panel()
+                    plain_row()
                         .child(
                             div()
                                 .flex()
@@ -3304,6 +3401,25 @@ impl FuliAppView {
                     .filter(|d| d.delivery_mode == DeliveryMode::SkippedDedup)
                     .count();
 
+                // The totals sit on the page, not inside the card, so no box holds a box.
+                let totals = div()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(stat_tile(
+                        delivered_count.to_string(),
+                        l.s("settings.shared_count"),
+                        l.s("settings.shared_count_sub"),
+                    ))
+                    .child(stat_tile(
+                        dedup_count.to_string(),
+                        l.s("settings.skipped_count"),
+                        l.s("settings.skipped_count_sub"),
+                    ))
+                    .child(stat_tile(
+                        format!("~{}", data.tokens_saved),
+                        l.s("settings.saved_count"),
+                        l.s("settings.saved_count_sub"),
+                    ));
                 let mut card = section_card()
                     .child(section_header(l.s("settings.shared_title"), None))
                     .child(
@@ -3311,26 +3427,6 @@ impl FuliAppView {
                             .text_size(typography::meta_size())
                             .text_color(colors::muted())
                             .child(l.s("settings.shared_hint")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(10.0))
-                            .child(stat_tile(
-                                delivered_count.to_string(),
-                                l.s("settings.shared_count"),
-                                l.s("settings.shared_count_sub"),
-                            ))
-                            .child(stat_tile(
-                                dedup_count.to_string(),
-                                l.s("settings.skipped_count"),
-                                l.s("settings.skipped_count_sub"),
-                            ))
-                            .child(stat_tile(
-                                format!("~{}", data.tokens_saved),
-                                l.s("settings.saved_count"),
-                                l.s("settings.saved_count_sub"),
-                            )),
                     );
 
                 if data.deliveries.is_empty() {
@@ -3339,7 +3435,7 @@ impl FuliAppView {
                         l.s("settings.shared_empty_hint"),
                     ));
                 } else {
-                    for rec in &data.deliveries {
+                    for (idx, rec) in data.deliveries.iter().enumerate() {
                         let (summary, tone) = match rec.delivery_mode {
                             DeliveryMode::Full => (
                                 l.f(
@@ -3377,8 +3473,11 @@ impl FuliAppView {
                             ),
                         };
 
+                        if idx > 0 {
+                            card = card.child(divider());
+                        }
                         card = card.child(
-                            inset_panel().child(
+                            plain_row().child(
                                 div()
                                     .flex()
                                     .items_center()
@@ -3417,6 +3516,7 @@ impl FuliAppView {
                     .flex_col()
                     .gap(px(14.0))
                     .pb(px(16.0))
+                    .child(totals)
                     .child(card)
             }
             SettingsSubTab::System => {
@@ -3704,7 +3804,7 @@ impl FuliAppView {
             .gap(px(12.0))
             .child(action_bar)
             .child(
-                inset_panel()
+                plain_row()
                     .child(
                         div()
                             .text_size(typography::control_size())
@@ -3730,14 +3830,14 @@ impl FuliAppView {
             );
 
         for ver in &detail.versions {
-            content = content.child(notice_banner(
-                if ver.revision == item.revision {
-                    BadgeTone::Success
-                } else {
-                    BadgeTone::Neutral
-                },
+            content = content.child(divider()).child(plain_note(
                 format!("v{} · {} ({})", ver.revision, ver.title, ver.created_at),
                 format!("{} · {}", ver.body, ver.change_reason),
+                if ver.revision == item.revision {
+                    colors::success()
+                } else {
+                    colors::ink()
+                },
             ));
         }
 
