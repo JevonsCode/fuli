@@ -1,3 +1,4 @@
+pub mod arrange;
 pub mod error;
 pub mod portable;
 pub mod repo_detect;
@@ -6,6 +7,7 @@ pub mod schema;
 pub mod store;
 pub mod tokenizer;
 
+pub use arrange::MergeUndo;
 pub use error::{StoreError, StoreResult};
 pub use portable::{ImportSummary, PORTABLE_FORMAT_VERSION, PortableExportBundle};
 pub use repo_detect::{DetectedRepo, detect_repo_at};

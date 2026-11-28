@@ -456,3 +456,10 @@ report.submit = Open GitHub
 report.need_title = Add a one-line summary first
 settings.link_titles = Fetch titles for pasted links
 settings.link_titles_hint = Fetches the page title once in the background and adds it to the note. If it fails, the link is kept as is
+
+# ── Drag to arrange ──
+arrange.merge_into = Merge into {name}
+arrange.merged = Merged into {name}
+arrange.moved = Moved to {name}
+arrange.undo = Undo
+arrange.undone = Undone

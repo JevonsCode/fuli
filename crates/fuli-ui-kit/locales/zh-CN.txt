@@ -456,3 +456,10 @@ report.submit = 打开 GitHub
 report.need_title = 先写一句话说明
 settings.link_titles = 粘贴链接时自动取标题
 settings.link_titles_hint = 后台请求一次网页标题，写进备注；取不到就用链接本身，不会卡住
+
+# ── Drag to arrange ──
+arrange.merge_into = 合并进 {name}
+arrange.merged = 已合并进 {name}
+arrange.moved = 已移到 {name}
+arrange.undo = 撤销
+arrange.undone = 已撤销

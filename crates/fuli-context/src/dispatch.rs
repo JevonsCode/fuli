@@ -21,8 +21,8 @@ use fuli_roundtable::{
 };
 use fuli_search::{IdleUnloadVectorCache, SearchOptions, search_knowledge_with_cache};
 use fuli_store::{
-    CheckpointInput, FuliStore, PortableExportBundle, StoreError, StoreResult, UpsertKbItemInput,
-    UpsertRuleInput,
+    CheckpointInput, FuliStore, MergeUndo, PortableExportBundle, StoreError, StoreResult,
+    UpsertKbItemInput, UpsertRuleInput,
 };
 use serde_json::{Value, json};
 
@@ -112,7 +112,7 @@ fn format_hook_summary(packet: &fuli_delivery::EntryContextPacket) -> String {
     parts.join(" · ")
 }
 
-/// Dispatch all 13 core MCP tools cleanly against the local SQLite kernel and pluggable modules.
+/// Dispatch all core MCP tools against the local SQLite kernel and pluggable modules.
 pub fn dispatch_tool(
     store: &FuliStore,
     vector_cache: &IdleUnloadVectorCache,
@@ -664,6 +664,51 @@ pub fn dispatch_tool(
             Ok(serde_json::to_value(summary)?)
         }
 
+        // Arranging Bots: merge (undoable), move one knowledge item, reorder the list.
+        "merge_agents" => {
+            let from = str_arg(args, &["fromAgentId", "from_agent_id", "from"])
+                .ok_or_else(|| StoreError::InvalidInput("fromAgentId is required".into()))?;
+            let into = str_arg(args, &["intoAgentId", "into_agent_id", "into"])
+                .ok_or_else(|| StoreError::InvalidInput("intoAgentId is required".into()))?;
+            let undo = store.merge_agents(from, into)?;
+            Ok(json!({ "merged": true, "undo": undo }))
+        }
+        "undo_merge" => {
+            let raw = args
+                .get("undo")
+                .ok_or_else(|| StoreError::InvalidInput("undo is required".into()))?;
+            let record: MergeUndo = serde_json::from_value(raw.clone())?;
+            store.undo_merge(&record)?;
+            Ok(json!({ "undone": true, "agent_id": record.from_agent_id }))
+        }
+        "move_kb_item" => {
+            let item_id = str_arg(args, &["itemId", "item_id", "id"])
+                .ok_or_else(|| StoreError::InvalidInput("itemId is required".into()))?;
+            let to_kb_id = match str_arg(args, &["toKbId", "to_kb_id"]) {
+                Some(kb) => kb.to_string(),
+                None => {
+                    let agent = str_arg(args, &["toAgentId", "to_agent_id"]).ok_or_else(|| {
+                        StoreError::InvalidInput("toKbId or toAgentId is required".into())
+                    })?;
+                    store
+                        .primary_kb_for_agent(agent)?
+                        .ok_or_else(|| StoreError::NotFound(format!("primary kb of {agent}")))?
+                        .id
+                }
+            };
+            let previous = store.move_kb_item(item_id, &to_kb_id)?;
+            Ok(json!({ "item_id": item_id, "kb_id": to_kb_id, "previous_kb_id": previous }))
+        }
+        "reorder_agents" => {
+            let ids: Vec<String> = args
+                .get("agentIds")
+                .or_else(|| args.get("agent_ids"))
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .ok_or_else(|| StoreError::InvalidInput("agentIds is required".into()))?;
+            store.reorder_agents(&ids)?;
+            Ok(json!({ "agent_ids": ids }))
+        }
+
         other => Err(StoreError::InvalidInput(format!("unknown tool: {other}"))),
     }
 }
@@ -975,6 +1020,9 @@ pub fn handle_ui_action(
             payload,
         ),
         "ask_agent" => dispatch_tool(store, vector_cache, "ask_agent", "fuli-ui", "ui", payload),
+        "merge_agents" | "undo_merge" | "move_kb_item" | "reorder_agents" => {
+            dispatch_tool(store, vector_cache, action, "fuli-ui", "ui", payload)
+        }
         "concierge_preview" => {
             let req = parse_concierge_preview_request(payload)?;
             let preview = preview_concierge_route(store, Some(vector_cache), &req)?;
@@ -1198,6 +1246,66 @@ fn temporary_project_agent(store: &FuliStore) -> StoreResult<fuli_domain::FuliAg
         "zh-CN",
         "",
     )
+}
+
+#[cfg(test)]
+mod arrange_tests {
+    use super::*;
+
+    #[test]
+    fn ui_merge_returns_an_undo_record_that_the_undo_action_accepts() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let cache = IdleUnloadVectorCache::new();
+        let a = store.create_agent("甲", "", "zh-CN", "").unwrap().id;
+        let b = store.create_agent("乙", "", "zh-CN", "").unwrap().id;
+        let ui = |action: &str, payload: Value| {
+            handle_ui_action(&store, &cache, action, &payload)
+                .unwrap_or_else(|e| panic!("{action} failed: {e}"))
+        };
+
+        let merged = ui("merge_agents", json!({ "from": a, "into": b }));
+        assert_eq!(store.list_agents(false).unwrap().len(), 1);
+        ui("undo_merge", json!({ "undo": merged["undo"] }));
+        assert_eq!(store.list_agents(false).unwrap().len(), 2);
+
+        ui("reorder_agents", json!({ "agentIds": [a, b] }));
+        let ids: Vec<_> = store
+            .list_agents(false)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        assert_eq!(ids, vec![a.clone(), b.clone()]);
+
+        let created = ui(
+            "create_kb_item",
+            json!({ "agentId": a, "title": "端口", "body": "2727" }),
+        );
+        let item_id = created
+            .pointer("/item/id")
+            .and_then(Value::as_str)
+            .expect("created item id")
+            .to_string();
+        let moved = ui("move_kb_item", json!({ "itemId": item_id, "toAgentId": b }));
+        let b_kb = store.primary_kb_for_agent(&b).unwrap().unwrap().id;
+        assert_eq!(moved["kb_id"], b_kb);
+        ui(
+            "move_kb_item",
+            json!({ "itemId": item_id, "toKbId": moved["previous_kb_id"] }),
+        );
+        let a_kb = store.primary_kb_for_agent(&a).unwrap().unwrap().id;
+        assert_eq!(store.get_kb_item(&item_id).unwrap().unwrap().kb_id, a_kb);
+
+        assert!(
+            handle_ui_action(
+                &store,
+                &cache,
+                "merge_agents",
+                &json!({ "from": a, "into": a })
+            )
+            .is_err()
+        );
+    }
 }
 
 #[cfg(test)]
