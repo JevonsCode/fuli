@@ -36,10 +36,10 @@ pub use layout_kit::{
     spring_dock_slot, spring_floating_dock, spring_segment_slot, spring_segmented_control,
 };
 pub use motion::{
-    FuliSpring, apple_ease_out, apple_stagger_card, apple_view_transition, backdrop_fade,
-    collapsible_reveal, lerp_px, live_pulse_dot, progress_bar_animated, sheet_spring_entrance,
-    spring_dock_indicator, spring_entrance, spring_segmented_pill, toast_countdown_bar,
-    working_ring_wrap,
+    FuliSpring, HoverTransition, apple_ease_out, apple_stagger_card, apple_view_transition,
+    backdrop_fade, collapsible_reveal, hover_transition, lerp_px, live_pulse_dot, mix_hsla,
+    progress_bar_animated, sheet_spring_entrance, spring_dock_indicator, spring_entrance,
+    spring_segmented_pill, toast_countdown_bar, working_ring_wrap,
 };
 pub use orb::{OrbState, fuli_concierge_orb, orb_mini_indicator};
 pub use overlays::{

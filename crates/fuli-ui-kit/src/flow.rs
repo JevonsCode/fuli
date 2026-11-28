@@ -269,6 +269,7 @@ pub fn fuli_calendar(
             let band = state.in_range(date);
             let is_today = date == today;
             let f = on_pick.clone();
+            let id_for_hover = id.clone();
             let sel =
                 SpringAnimation::new(FuliSpring::snappy()).to(if edge { 1.0_f32 } else { 0.0 });
             let text_color = if outside {
@@ -305,46 +306,73 @@ pub fn fuli_calendar(
                             move |el, p| {
                                 let a = p.clamp(0.0, 1.0);
                                 let size = 32.0 * (0.55 + 0.45 * p);
-                                // The number is the only flow child, so it sits dead centre in
-                                // the circle; today's dot is absolute so it can't push it up.
-                                let mut circle = div()
-                                    .relative()
-                                    .size(px(size.max(0.0)))
-                                    .rounded(layout::radius_pill())
-                                    .bg(Hsla::from(colors::ink()).opacity(a))
-                                    .hover(|s| s.bg(colors::hover()))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .line_height(px(16.0))
-                                            .text_size(typography::control_size())
-                                            .text_color(mix(text_color, colors::surface(), a))
-                                            .font_weight(if is_today {
-                                                typography::WEIGHT_STRONG
-                                            } else {
-                                                typography::WEIGHT_REGULAR
-                                            })
-                                            .child(date.d.to_string()),
-                                    );
-                                if is_today {
-                                    circle = circle.child(
-                                        div()
-                                            .absolute()
-                                            .bottom(px(3.0))
-                                            .left_0()
-                                            .right_0()
+                                // Hover springs in instead of swapping colours. A selected day
+                                // darkens (white text stays readable); an unselected day gets a
+                                // soft fill and keeps its own text colour.
+                                let hover_id = child_id(
+                                    &id_for_hover,
+                                    format!("hv{}-{}-{}", date.y, date.m, date.d),
+                                );
+                                let circle =
+                                    crate::motion::hover_transition(hover_id, move |el, h| {
+                                        let base = Hsla::from(colors::ink()).opacity(a);
+                                        let target: Hsla = if a > 0.5 {
+                                            colors::ink_hover().into()
+                                        } else {
+                                            Hsla::from(colors::hover())
+                                        };
+                                        let mut c = el
+                                            .relative()
+                                            .size(px(size.max(0.0)))
+                                            .rounded(layout::radius_pill())
+                                            .bg(crate::motion::mix_hsla(base, target, h))
                                             .flex()
+                                            .items_center()
                                             .justify_center()
                                             .child(
+                                                // Text box as tall as the circle, so the glyphs are
+                                                // centred by the line box rather than by font metrics.
                                                 div()
-                                                    .size(px(4.0))
-                                                    .rounded(layout::radius_pill())
-                                                    .bg(mix(colors::gold(), colors::surface(), a)),
-                                            ),
-                                    );
-                                }
+                                                    .h(px(size.max(0.0)))
+                                                    .line_height(px(size.max(0.0)))
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_size(typography::control_size())
+                                                    .text_color(mix(
+                                                        text_color,
+                                                        colors::surface(),
+                                                        a,
+                                                    ))
+                                                    .font_weight(if is_today {
+                                                        typography::WEIGHT_STRONG
+                                                    } else {
+                                                        typography::WEIGHT_REGULAR
+                                                    })
+                                                    .child(date.d.to_string()),
+                                            );
+                                        if is_today {
+                                            c = c.child(
+                                                div()
+                                                    .absolute()
+                                                    .bottom(px(3.0))
+                                                    .left_0()
+                                                    .right_0()
+                                                    .flex()
+                                                    .justify_center()
+                                                    .child(
+                                                        div()
+                                                            .size(px(4.0))
+                                                            .rounded(layout::radius_pill())
+                                                            .bg(mix(
+                                                                colors::gold(),
+                                                                colors::surface(),
+                                                                a,
+                                                            )),
+                                                    ),
+                                            );
+                                        }
+                                        c
+                                    });
                                 el.child(circle)
                             },
                         ),

@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use gpui_kit::base::motion::{Easing, MotionReveal};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, ElementId, Hsla, IntoElement, ParentElement, Pixels,
-    SpringAnimation, SpringConfig, Styled, div, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, SpringAnimation, SpringConfig, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, div, px, relative,
 };
 
 use crate::tokens::{colors, layout};
@@ -397,5 +398,80 @@ mod tests {
         assert!(apple_ease_out(0.5) > 0.75);
         assert!((apple_ease_out(1.0) - 1.0).abs() < 0.01);
         assert_eq!(lerp_px(0.0, 40.0, 0.5), px(20.0));
+    }
+}
+
+/// Hover with a transition instead of an instant colour swap. `build` receives the
+/// element and the hover progress `0.0..=1.0` (springs in on enter, out on leave), so
+/// any colour, offset or shadow can be interpolated. Use [`mix_hsla`] for colours.
+/// Reduce-motion settles the spring at once.
+pub fn hover_transition(
+    id: impl Into<ElementId>,
+    build: impl Fn(Stateful<gpui_kit::Div>, f32) -> Stateful<gpui_kit::Div> + 'static,
+) -> HoverTransition {
+    HoverTransition {
+        id: id.into(),
+        build: Box::new(build),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct HoverTransition {
+    id: ElementId,
+    #[allow(clippy::type_complexity)]
+    build: Box<dyn Fn(Stateful<gpui_kit::Div>, f32) -> Stateful<gpui_kit::Div>>,
+}
+
+impl RenderOnce for HoverTransition {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state((self.id.clone(), "hover-t"), cx, |_, _| false);
+        let hovered = *state.read(cx);
+        let spring =
+            SpringAnimation::new(FuliSpring::snappy()).to(if hovered { 1.0_f32 } else { 0.0 });
+        let build = self.build;
+        div()
+            .id(self.id.clone())
+            .on_hover(move |h, _, cx| {
+                state.update(cx, |s, cx| {
+                    if *s != *h {
+                        *s = *h;
+                        cx.notify();
+                    }
+                })
+            })
+            .with_spring((self.id, "hover-s"), spring, move |el, p| {
+                build(el, p.clamp(0.0, 1.0))
+            })
+    }
+}
+
+/// Linear blend of two colours in RGB space, alpha included (`t = 0` gives `a`).
+pub fn mix_hsla(a: impl Into<Hsla>, b: impl Into<Hsla>, t: f32) -> Hsla {
+    let (a, b) = (a.into().to_rgb(), b.into().to_rgb());
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    gpui_kit::Rgba {
+        r: l(a.r, b.r),
+        g: l(a.g, b.g),
+        b: l(a.b, b.b),
+        a: l(a.a, b.a),
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::mix_hsla;
+    use gpui_kit::{Hsla, rgb};
+
+    #[test]
+    fn mix_endpoints_and_midpoint() {
+        let a: Hsla = rgb(0x000000).into();
+        let b: Hsla = rgb(0xffffff).into();
+        assert_eq!(mix_hsla(a, b, 0.0).to_rgb().r, 0.0);
+        assert!((mix_hsla(a, b, 1.0).to_rgb().r - 1.0).abs() < 1e-4);
+        assert!((mix_hsla(a, b, 0.5).to_rgb().g - 0.5).abs() < 1e-3);
+        let clear = Hsla::from(rgb(0x000000)).opacity(0.0);
+        assert!((mix_hsla(clear, b, 0.5).a - 0.5).abs() < 1e-3);
     }
 }
