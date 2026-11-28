@@ -91,6 +91,10 @@ pub struct FuliStore {
     db_path: Option<PathBuf>,
 }
 
+/// v2's own data folder name under the per-user app-data directory (macOS, Windows).
+#[cfg(any(windows, target_os = "macos"))]
+const NEXT_DATA_DIR: &str = "FULI-next";
+
 impl FuliStore {
     pub fn open_path(path: impl AsRef<Path>) -> StoreResult<Self> {
         let p = path.as_ref();
@@ -123,6 +127,9 @@ impl FuliStore {
     }
 
     /// Resolve default per-user pure-local data directory (never touches legacy v0.29 Neo4j dir).
+    /// Default database location. On macOS and Windows the folder names are case-insensitive,
+    /// so `FULI/next` would land inside the old FULI app's own `Fuli` data folder (and an
+    /// uninstall of the old app could take it along); v2 uses a sibling folder instead.
     pub fn default_db_path() -> PathBuf {
         if let Ok(explicit) = std::env::var("FULI_DATA_DIR")
             && !explicit.trim().is_empty()
@@ -134,7 +141,7 @@ impl FuliStore {
             let base = std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir);
-            base.join("FULI").join("next").join("fuli.db")
+            base.join(NEXT_DATA_DIR).join("fuli.db")
         }
         #[cfg(target_os = "macos")]
         {
@@ -143,8 +150,7 @@ impl FuliStore {
                 .unwrap_or_else(std::env::temp_dir);
             home.join("Library")
                 .join("Application Support")
-                .join("FULI")
-                .join("next")
+                .join(NEXT_DATA_DIR)
                 .join("fuli.db")
         }
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -2343,4 +2349,32 @@ fn real_dir_path(raw: &str) -> String {
         .and_then(|p| p.to_str().map(str::to_string))
         .map(|p| p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p))
         .unwrap_or_else(|| raw.to_string())
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod default_path_tests {
+    use super::FuliStore;
+
+    /// Folder names are case-insensitive here, so v2 must not live under `FULI/` (= the old
+    /// app's `Fuli/` folder).
+    #[test]
+    fn default_db_is_outside_the_old_fuli_folder() {
+        if std::env::var_os("FULI_DATA_DIR").is_some() {
+            return;
+        }
+        let path = FuliStore::default_db_path();
+        let parent = path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
+        assert_eq!(parent, "FULI-next");
+        assert!(
+            !path
+                .components()
+                .any(|c| c.as_os_str().eq_ignore_ascii_case("fuli")),
+            "{path:?} should not sit in a folder named fuli"
+        );
+    }
 }
