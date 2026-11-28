@@ -35,6 +35,27 @@ use state::{
     dispatch_ui_action, session_resume_command,
 };
 
+/// fuli-context starts fuli-ui as a bare binary (no .app bundle), so macOS would show the
+/// generic executable icon in the Dock and app switcher. Use the brand app icon instead.
+#[cfg(target_os = "macos")]
+fn set_brand_dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    const ICON: &[u8] = include_bytes!("../../../brand/png/app-icon/fuli-app-icon-light-1024.png");
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(ICON);
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        // SAFETY: main thread (checked above); the image outlives the call via retain.
+        unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_brand_dock_icon() {}
+
 #[inline]
 /// `~` / `~/x` -> absolute path, so a bound folder matches the real working directory.
 fn expand_home(raw: &str) -> String {
@@ -3828,6 +3849,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(FuliAssets)
         .run(move |cx| {
+            set_brand_dock_icon();
             gpui_kit::init(cx);
             apply_fuli_theme(cx);
 
