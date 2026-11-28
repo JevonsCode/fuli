@@ -472,4 +472,5 @@ arrange.merge_into = 合并进 {name}
 arrange.merged = 已合并进 {name}
 arrange.moved = 已移到 {name}
 arrange.undo = 撤销
+arrange.hint = 拖到另一个 Bot 上合并，拖到上下边缘调整顺序
 arrange.undone = 已撤销

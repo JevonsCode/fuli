@@ -1867,7 +1867,15 @@ impl FuliAppView {
                         .into_any_element(),
                 ),
             ))
-            .child(scroll_area("agents-list-scroll", list_items));
+            .child(scroll_area("agents-list-scroll", list_items))
+            // Dragging is invisible until tried: one faint line once there is something to drag.
+            .children((data.agents.len() >= 2).then(|| {
+                div()
+                    .pt(px(6.0))
+                    .text_size(typography::meta_size())
+                    .text_color(colors::muted())
+                    .child(l.s("arrange.hint"))
+            }));
 
         let mut detail_col = div().flex().flex_col().gap(px(14.0)).pb(px(12.0));
         if let Some(ref sid) = selected_id

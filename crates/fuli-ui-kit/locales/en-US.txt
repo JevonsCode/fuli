@@ -472,4 +472,5 @@ arrange.merge_into = Merge into {name}
 arrange.merged = Merged into {name}
 arrange.moved = Moved to {name}
 arrange.undo = Undo
+arrange.hint = Drag onto another Bot to merge, or to its edge to reorder
 arrange.undone = Undone
