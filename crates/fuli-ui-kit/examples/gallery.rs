@@ -2040,7 +2040,7 @@ impl Render for GalleryView {
             root = root.child(detail_drawer(
                 "版本演化抽屉（弹簧滑入）",
                 "旧版本永久留痕，绝不覆盖丢失",
-                secondary_button("g-close-drawer", l.t(CopyKey::CloseBtn), ControlSize::Sm)
+                secondary_button("g-close-drawer", l.s("common.close"), ControlSize::Sm)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_drawer = false;
                         cx.notify();
@@ -2078,14 +2078,14 @@ impl Render for GalleryView {
                     .flex()
                     .gap(px(8.0))
                     .child(
-                        secondary_button("g-m-cancel", l.t(CopyKey::CancelBtn), ControlSize::Md)
+                        secondary_button("g-m-cancel", l.s("common.cancel"), ControlSize::Md)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_modal = false;
                                 cx.notify();
                             })),
                     )
                     .child(
-                        primary_button("g-m-ok", l.t(CopyKey::SaveBtn), ControlSize::Md).on_click(
+                        primary_button("g-m-ok", l.s("common.save"), ControlSize::Md).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.show_modal = false;
                                 this.show_toast(

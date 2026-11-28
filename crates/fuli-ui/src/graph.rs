@@ -20,7 +20,7 @@ use fuli_ui_kit::{
 use gpui_kit::*;
 use serde_json::json;
 
-use super::{FuliAppView, NavTab, tr};
+use super::{FuliAppView, NavTab};
 
 const SQUIRCLE_PALETTE: [(u32, u32); 6] = [
     (0xf3ece0, 0x7c5b2b), // warm parchment + gold ink
@@ -208,16 +208,8 @@ impl FuliAppView {
             raw_items.push(RawItem {
                 agent_id: "__temp_unassigned__".into(),
                 kb_id: "__temp_unassigned__".into(),
-                name: tr(l, "临时项目", "Temporary").into(),
-                description: format!(
-                    "{} {}",
-                    unassigned_sessions,
-                    tr(
-                        l,
-                        "条未归属会话暂存在此，不污染正式项目知识库；反复出现时可一键转正。",
-                        "unassigned sessions live here safely without polluting formal projects."
-                    )
-                ),
+                name: l.s("graph.temporary").into(),
+                description: format!("{} {}", unassigned_sessions, l.s("graph.temp_hint")),
                 item_count: unassigned_sessions,
                 rule_count: 0,
                 is_temp: true,
@@ -417,11 +409,11 @@ impl FuliAppView {
 
                 let rel_label = if link.authority == LinkAuthority::HumanConfirmed {
                     match link.relation_type {
-                        KbLinkType::Cites => tr(l, "共用知识", "Shares KB").to_string(),
-                        KbLinkType::Inherits => tr(l, "继承规则", "Inherits").to_string(),
+                        KbLinkType::Cites => l.s("graph.shares_kb").to_string(),
+                        KbLinkType::Inherits => l.s("graph.inherits").to_string(),
                     }
                 } else {
-                    tr(l, "待拍板", "Pending").to_string()
+                    l.s("graph.pending").to_string()
                 };
 
                 cross_edges.push(WorldCrossEdge {
@@ -930,7 +922,7 @@ impl FuliAppView {
                                 .text_size(px((13.0 * zoom).clamp(10.0, 17.0)))
                                 .font_weight(typography::WEIGHT_STRONG)
                                 .text_color(colors::surface())
-                                .child(tr(l, "我", "Me")),
+                                .child(l.s("graph.me")),
                         ),
                 )
                 .child(
@@ -943,11 +935,7 @@ impl FuliAppView {
                         .font_weight(typography::WEIGHT_MEDIUM)
                         .text_color(colors::muted())
                         .whitespace_nowrap()
-                        .child(format!(
-                            "{} · {}",
-                            tr(l, "全局规矩", "Global"),
-                            global_rule_count
-                        )),
+                        .child(format!("{} · {}", l.s("graph.global"), global_rule_count)),
                 ),
         );
 
@@ -1030,7 +1018,7 @@ impl FuliAppView {
                             .text_size(px(9.5))
                             .font_weight(typography::WEIGHT_MEDIUM)
                             .text_color(colors::muted())
-                            .child(tr(l, "临时", "Temp")),
+                            .child(l.s("graph.temp")),
                     );
             } else {
                 squircle = squircle
@@ -1139,14 +1127,14 @@ impl FuliAppView {
                                 .text_color(colors::muted())
                                 .whitespace_nowrap()
                                 .child(if n.is_temp {
-                                    format!("{} {}", n.item_count, tr(l, "条临时会话", "sessions"))
+                                    format!("{} {}", n.item_count, l.s("graph.sessions"))
                                 } else {
                                     format!(
                                         "{} {} · {} {}",
                                         n.item_count,
-                                        tr(l, "知识", "items"),
+                                        l.s("graph.items"),
                                         n.rule_count,
-                                        tr(l, "规矩", "rules")
+                                        l.s("graph.rules")
                                     )
                                 }),
                         ),
@@ -1184,7 +1172,7 @@ impl FuliAppView {
                     .text_size(typography::card_title_size())
                     .font_weight(typography::WEIGHT_STRONG)
                     .text_color(colors::ink())
-                    .child(tr(l, "关系图谱", "Relationship Map")),
+                    .child(l.s("graph.relationship_map")),
             )
             .child(div().w(px(1.0)).h(px(14.0)).bg(colors::border()))
             .child(
@@ -1200,7 +1188,7 @@ impl FuliAppView {
                             .items_center()
                             .gap(px(5.0))
                             .child(div().w(px(12.0)).h(px(2.0)).bg(colors::ink()))
-                            .child(tr(l, "已授权", "Shared")),
+                            .child(l.s("graph.shared")),
                     )
                     .child(
                         div()
@@ -1208,7 +1196,7 @@ impl FuliAppView {
                             .items_center()
                             .gap(px(5.0))
                             .child(div().w(px(12.0)).h(px(2.0)).bg(colors::gold()))
-                            .child(tr(l, "待拍板", "Pending")),
+                            .child(l.s("graph.pending")),
                     )
                     .child(
                         div()
@@ -1223,7 +1211,7 @@ impl FuliAppView {
                                     .border_dashed()
                                     .border_color(colors::muted()),
                             )
-                            .child(tr(l, "虚框=临时项目", "Dashed=Temp")),
+                            .child(l.s("graph.legend_dashed")),
                     ),
             );
 
@@ -1240,11 +1228,7 @@ impl FuliAppView {
             .child(
                 secondary_button(
                     "graph-toggle-inspector",
-                    format!(
-                        "{} ({})",
-                        tr(l, "关联与详情", "Links & Details"),
-                        active_links.len()
-                    ),
+                    format!("{} ({})", l.s("graph.links_details"), active_links.len()),
                     ControlSize::Sm,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1367,7 +1351,7 @@ impl FuliAppView {
                         this.graph_zoom = 1.0;
                         cx.notify();
                     }))
-                    .child(tr(l, "居中", "Fit")),
+                    .child(l.s("graph.fit")),
             );
 
         canvas_stage = canvas_stage
@@ -1393,7 +1377,7 @@ impl FuliAppView {
                     header_actions = header_actions.child(
                         secondary_button(
                             "graph-jump-agent",
-                            tr(l, "打开工作台 ›", "Workbench ›"),
+                            l.s("graph.workbench"),
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1417,12 +1401,7 @@ impl FuliAppView {
                                 .text_size(typography::meta_size())
                                 .text_color(colors::muted())
                                 .child(if sn.description.is_empty() {
-                                    tr(
-                                        l,
-                                        "拖动空白画布可平移，滚轮可放大缩小，双击画布回到居中。",
-                                        "Drag canvas to pan, scroll to zoom, double-click to reset.",
-                                    )
-                                    .to_string()
+                                    l.s("graph.canvas_hint").to_string()
                                 } else {
                                     sn.description.clone()
                                 }),
@@ -1434,27 +1413,27 @@ impl FuliAppView {
                                 .child(stat_tile(
                                     sn.item_count.to_string(),
                                     if is_temp {
-                                        tr(l, "条临时会话", "Temp Sessions")
+                                        l.s("graph.temp_sessions")
                                     } else {
-                                        tr(l, "条专属知识", "KB Items")
+                                        l.s("graph.kb_items")
                                     },
                                     if is_temp {
-                                        tr(l, "不污染正式项目", "Isolated sandbox")
+                                        l.s("graph.isolated_sandbox")
                                     } else {
-                                        tr(l, "本库直接命中", "Direct 0-hop")
+                                        l.s("graph.direct_hit")
                                     },
                                 ))
                                 .child(stat_tile(
                                     sn.rule_count.to_string(),
-                                    tr(l, "条项目规矩", "Project Rules"),
-                                    format!("+{} {}", global_rule_count, tr(l, "全局", "global")),
+                                    l.s("graph.project_rules"),
+                                    format!("+{} {}", global_rule_count, l.s("graph.global_short")),
                                 )),
                         ),
                 );
             }
 
             let mut links_card = section_card().p(px(16.0)).child(section_header(
-                tr(l, "跨项目关联", "Cross-Project Links"),
+                l.s("graph.cross_project_links"),
                 Some(
                     status_badge(format!("{}", active_links.len()), BadgeTone::Neutral)
                         .into_any_element(),
@@ -1463,12 +1442,8 @@ impl FuliAppView {
 
             if active_links.is_empty() {
                 links_card = links_card.child(empty_state(
-                    tr(l, "还没有建立项目连线", "No project links yet"),
-                    tr(
-                        l,
-                        "在「记忆 → 知识库」打开跨库引用后，这里会自动画出来。",
-                        "Enable cross-KB links in Memory to see them here.",
-                    ),
+                    l.s("graph.links_empty"),
+                    l.s("graph.links_empty_hint"),
                 ));
             } else {
                 for (idx, lk) in active_links.iter().enumerate() {
@@ -1485,8 +1460,8 @@ impl FuliAppView {
                         .map(|k| k.name.replace(" 知识库", ""))
                         .unwrap_or_else(|| lk.to_kb_id.clone());
                     let rel_label = match lk.relation_type {
-                        KbLinkType::Cites => tr(l, "引用", "cites"),
-                        KbLinkType::Inherits => tr(l, "继承", "inherits"),
+                        KbLinkType::Cites => l.s("graph.cites"),
+                        KbLinkType::Inherits => l.s("graph.inherits_short"),
                     };
                     let is_confirmed = lk.authority == LinkAuthority::HumanConfirmed;
                     let from_id = lk.from_kb_id.clone();
@@ -1501,7 +1476,7 @@ impl FuliAppView {
                         btn_row = btn_row.child(
                             primary_button(
                                 format!("glk-ok-{idx}"),
-                                tr(l, "确认打通", "Confirm"),
+                                l.s("graph.confirm"),
                                 ControlSize::Sm,
                             )
                             .on_click(cx.listener(
@@ -1516,7 +1491,7 @@ impl FuliAppView {
                                             "authority": "human_confirmed",
                                             "rationale": "在关系图谱中确认打通跨库引用"
                                         }),
-                                        "已确认项目关联，实线生效",
+                                        this.locale().s("graph.link_confirmed"),
                                         cx,
                                     );
                                 },
@@ -1526,7 +1501,7 @@ impl FuliAppView {
                     btn_row = btn_row.child(
                         secondary_button(
                             format!("glk-rm-{idx}"),
-                            tr(l, "断开", "Disconnect"),
+                            l.s("graph.disconnect"),
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1540,7 +1515,7 @@ impl FuliAppView {
                                     "authority": "revoked",
                                     "rationale": "在关系图谱中断开关联"
                                 }),
-                                "已断开该条关联",
+                                this.locale().s("graph.link_removed"),
                                 cx,
                             );
                         })),
@@ -1566,9 +1541,9 @@ impl FuliAppView {
                                     )
                                     .child(status_badge(
                                         if is_confirmed {
-                                            tr(l, "已授权", "Shared")
+                                            l.s("graph.shared")
                                         } else {
-                                            tr(l, "待拍板", "Pending")
+                                            l.s("graph.pending")
                                         },
                                         if is_confirmed {
                                             BadgeTone::Success
@@ -1621,7 +1596,7 @@ impl FuliAppView {
                                 .text_size(typography::control_size())
                                 .font_weight(typography::WEIGHT_STRONG)
                                 .text_color(colors::ink())
-                                .child(tr(l, "节点与关联详情", "Inspector")),
+                                .child(l.s("graph.inspector")),
                         )
                         .child(
                             top_icon_button("graph-inspector-close", "x", false).on_click(

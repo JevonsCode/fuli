@@ -339,7 +339,8 @@ pub struct DaemonStatusView {
     pub ipc_rtt_ms: f64,
     pub uptime_secs: u64,
     pub db_path: String,
-    pub note: String,
+    /// Why the background service is unreachable; `None` means it sent an unexpected reply.
+    pub offline_error: Option<String>,
     pub data: DashboardData,
 }
 
@@ -370,16 +371,16 @@ impl DaemonStatusView {
                     ipc_rtt_ms: rtt_ms,
                     uptime_secs,
                     db_path,
-                    note: "后台服务运行正常".to_string(),
+                    offline_error: None,
                     data,
                 }
             }
-            Ok(_) => Self::offline(ui_mem, "收到意外的后台应答".to_string()),
-            Err(err) => Self::offline(ui_mem, format!("后台服务尚未启动 ({err})")),
+            Ok(_) => Self::offline(ui_mem, None),
+            Err(err) => Self::offline(ui_mem, Some(err.to_string())),
         }
     }
 
-    fn offline(ui_mem: MemorySnapshot, note: String) -> Self {
+    fn offline(ui_mem: MemorySnapshot, offline_error: Option<String>) -> Self {
         Self {
             connected: false,
             daemon_pid: None,
@@ -391,7 +392,7 @@ impl DaemonStatusView {
             ipc_rtt_ms: 0.0,
             uptime_secs: 0,
             db_path: "—".to_string(),
-            note,
+            offline_error,
             data: DashboardData::default(),
         }
     }

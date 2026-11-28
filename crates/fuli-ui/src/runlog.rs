@@ -6,14 +6,14 @@
 use std::collections::HashSet;
 
 use fuli_ui_kit::{
-    BadgeTone, TimelineEntry, colors, empty_state, fuli_icon, fuli_timeline, layout, section_card,
-    section_header, typography,
+    BadgeTone, Locale, TimelineEntry, colors, empty_state, fuli_icon, fuli_timeline, layout,
+    section_card, section_header, typography,
 };
 use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{FuliAppView, tr};
+use super::FuliAppView;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RunSessionRow {
@@ -51,28 +51,56 @@ pub struct RunLogState {
 }
 
 /// Plain-language tag label + chip colours (bg, fg). Colours come from kit tokens.
-fn tag_style(tag: &str) -> (&'static str, Rgba, Rgba) {
+fn tag_style(l: Locale, tag: &str) -> (&'static str, Rgba, Rgba) {
     match tag {
-        "trigger" => ("触发", colors::ink(), colors::surface()),
-        "project" => ("项目", colors::gold_soft(), colors::gold()),
-        "rules" => ("规矩", colors::warning_bg(), colors::warning()),
-        "inbox" => ("圆桌", colors::warning_bg(), colors::warning()),
-        "workstream" => ("工作线", colors::subtle(), colors::ink()),
-        "dedup" => ("去重", colors::subtle(), colors::muted()),
-        "skip" => ("跳过", colors::subtle(), colors::muted()),
-        "search" => ("检索", colors::success_bg(), colors::success()),
-        "hit" => ("命中", colors::success_bg(), colors::success()),
-        "miss" => ("未命中", colors::subtle(), colors::muted()),
-        "write" => ("写入", colors::gold_soft(), colors::gold()),
-        "epoch" => ("纪元", colors::gold_soft(), colors::gold()),
-        "error" => ("出错", colors::danger_bg(), colors::danger()),
-        "return" => ("返回", colors::subtle(), colors::ink()),
-        _ => ("步骤", colors::subtle(), colors::muted()),
+        "trigger" => (l.s("runlog.tag_trigger"), colors::ink(), colors::surface()),
+        "project" => (
+            l.s("runlog.tag_project"),
+            colors::gold_soft(),
+            colors::gold(),
+        ),
+        "rules" => (
+            l.s("runlog.tag_rules"),
+            colors::warning_bg(),
+            colors::warning(),
+        ),
+        "inbox" => (
+            l.s("runlog.tag_inbox"),
+            colors::warning_bg(),
+            colors::warning(),
+        ),
+        "workstream" => (
+            l.s("runlog.tag_workstream"),
+            colors::subtle(),
+            colors::ink(),
+        ),
+        "dedup" => (l.s("runlog.tag_dedup"), colors::subtle(), colors::muted()),
+        "skip" => (l.s("runlog.tag_skip"), colors::subtle(), colors::muted()),
+        "search" => (
+            l.s("runlog.tag_search"),
+            colors::success_bg(),
+            colors::success(),
+        ),
+        "hit" => (
+            l.s("runlog.tag_hit"),
+            colors::success_bg(),
+            colors::success(),
+        ),
+        "miss" => (l.s("runlog.tag_miss"), colors::subtle(), colors::muted()),
+        "write" => (l.s("runlog.tag_write"), colors::gold_soft(), colors::gold()),
+        "epoch" => (l.s("runlog.tag_epoch"), colors::gold_soft(), colors::gold()),
+        "error" => (
+            l.s("runlog.tag_error"),
+            colors::danger_bg(),
+            colors::danger(),
+        ),
+        "return" => (l.s("runlog.tag_return"), colors::subtle(), colors::ink()),
+        _ => (l.s("runlog.tag_step"), colors::subtle(), colors::muted()),
     }
 }
 
-fn tag_chip_colored(tag: &str) -> Div {
-    let (label, bg, fg) = tag_style(tag);
+fn tag_chip_colored(l: Locale, tag: &str) -> Div {
+    let (label, bg, fg) = tag_style(l, tag);
     div()
         .flex_shrink_0()
         .w(px(52.0))
@@ -175,14 +203,7 @@ impl FuliAppView {
 
         let mut list = div().flex().flex_col().gap(px(6.0));
         if log.sessions.is_empty() {
-            list = list.child(empty_state(
-                tr(l, "还没有运行记录", "No runs yet"),
-                tr(
-                    l,
-                    "在 Claude Code / Codex 里聊一句，FULI 每一步都会记在这里。",
-                    "Chat once in Claude Code or Codex; every FULI step shows up here.",
-                ),
-            ));
+            list = list.child(empty_state(l.s("runlog.empty"), l.s("runlog.empty_hint")));
         }
         for (i, s) in log.sessions.iter().enumerate() {
             let key = (s.client_id.clone(), s.session_id.clone());
@@ -190,7 +211,7 @@ impl FuliAppView {
             let project = s
                 .agent_name
                 .clone()
-                .unwrap_or_else(|| tr(l, "未绑定项目", "No project").to_string());
+                .unwrap_or_else(|| l.s("runlog.no_project").to_string());
             let row = div()
                 .id(("run-session", i))
                 .w_full()
@@ -236,13 +257,15 @@ impl FuliAppView {
                     div()
                         .text_size(typography::meta_size())
                         .text_color(colors::muted())
-                        .child(format!(
-                            "{} · {} · {} 次 · {} 步 · ~{} tok",
-                            s.client_id,
-                            s.session_id.chars().take(8).collect::<String>(),
-                            s.traces,
-                            s.steps,
-                            s.tokens_est
+                        .child(l.f(
+                            "runlog.session_meta",
+                            &[
+                                ("client", &s.client_id),
+                                ("session", &s.session_id.chars().take(8).collect::<String>()),
+                                ("traces", &s.traces),
+                                ("steps", &s.steps),
+                                ("tokens", &s.tokens_est),
+                            ],
                         )),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -286,7 +309,7 @@ impl FuliAppView {
                         .flex()
                         .gap(px(10.0))
                         .items_start()
-                        .child(tag_chip_colored(&st.tag))
+                        .child(tag_chip_colored(l, &st.tag))
                         .child(text),
                 );
             }
@@ -306,10 +329,7 @@ impl FuliAppView {
             entries.push(entry);
         }
         let timeline = if groups.is_empty() {
-            div().child(empty_state(
-                tr(l, "这个会话没有步骤", "No steps in this session"),
-                "",
-            ))
+            div().child(empty_state(l.s("runlog.no_steps"), ""))
         } else {
             div().child(fuli_timeline(
                 "run-timeline-list",
@@ -328,16 +348,12 @@ impl FuliAppView {
             .flex_col()
             .gap(px(4.0))
             .mb(px(12.0))
-            .child(section_header(tr(l, "运行日志", "Run Log"), None))
+            .child(section_header(l.s("runlog.title"), None))
             .child(
                 div()
                     .text_size(typography::meta_size())
                     .text_color(colors::muted())
-                    .child(tr(
-                        l,
-                        "每次对话里 FULI 做了什么：从哪儿触发、认出哪个项目、找到哪些知识、返回了多少。",
-                        "What FULI did each turn: trigger, project, knowledge found, what it returned.",
-                    )),
+                    .child(l.s("runlog.subtitle")),
             );
 
         div()
@@ -362,7 +378,7 @@ impl FuliAppView {
                                 div()
                                     .text_size(typography::section_size())
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(tr(l, "最近会话", "Recent sessions")),
+                                    .child(l.s("runlog.recent_sessions")),
                             ),
                     )
                     .child(

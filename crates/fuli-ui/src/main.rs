@@ -14,18 +14,18 @@ use fuli_domain::{
 };
 use fuli_ipc::{IpcRequest, resolve_ipc_name, send_request};
 use fuli_ui_kit::{
-    AvatarPresence, AvatarSize, BadgeTone, ControlSize, CopyKey, FuliAssets, InputEvent,
-    InputState, LoadingSize, Locale, ToastPlacement, TourAnchor, apple_stagger_card,
-    apple_view_transition, apply_fuli_theme, colors, conflict_split_card, copy_button,
-    danger_button, detail_drawer, divider, empty_state, floating_toast_overlay, form_field,
-    fuli_app_icon, fuli_avatar, fuli_brand_lockup, fuli_loading, fuli_loading_mark, fuli_shell,
-    fuli_window_options, fuli_wordmark_en, fuli_wordmark_zh, ghost_button, guided_tour_popover,
-    inset_list_row, inset_panel, kbd_chip, kv_row, layout, modal_overlay, notice_banner,
-    orb_mini_indicator, primary_button, progress_bar_animated, scroll_area, search_bar,
-    secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
-    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_floating_dock, spring_segment_slot,
-    spring_segmented_control, stat_tile, status_badge, status_pill_button, tag_chip, text_input,
-    toggle_switch, top_icon_button, typography,
+    AvatarPresence, AvatarSize, BadgeTone, ControlSize, FuliAssets, InputEvent, InputState,
+    LoadingSize, Locale, ToastPlacement, TourAnchor, apple_stagger_card, apple_view_transition,
+    apply_fuli_theme, colors, conflict_split_card, copy_button, danger_button, detail_drawer,
+    divider, empty_state, floating_toast_overlay, form_field, fuli_app_icon, fuli_avatar,
+    fuli_brand_lockup, fuli_loading, fuli_loading_mark, fuli_shell, fuli_window_options,
+    fuli_wordmark_en, fuli_wordmark_zh, ghost_button, guided_tour_popover, inset_list_row,
+    inset_panel, kbd_chip, kv_row, layout, modal_overlay, notice_banner, orb_mini_indicator,
+    primary_button, progress_bar_animated, scroll_area, search_bar, secondary_button, section_card,
+    section_header, segmented_tab, setting_toggle_row, sidebar_nav_item, sparkline_line,
+    spring_dock_slot, spring_floating_dock, spring_segment_slot, spring_segmented_control,
+    stat_tile, status_badge, status_pill_button, tag_chip, text_input, toggle_switch,
+    top_icon_button, typography,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -50,13 +50,6 @@ fn expand_home(raw: &str) -> String {
     match raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
         Some(rest) => format!("{}/{rest}", home.trim_end_matches(['/', '\\'])),
         None => raw.to_string(),
-    }
-}
-
-fn tr(locale: Locale, zh: &'static str, en: &'static str) -> &'static str {
-    match locale {
-        Locale::ZhCn => zh,
-        Locale::EnUs => en,
     }
 }
 
@@ -165,19 +158,18 @@ impl FuliAppView {
         let selected_kb_id = status.data.knowledge_bases.first().map(|k| k.id.clone());
         let graph_selected_kb_id = None;
 
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入中文或英文关键词搜索知识（回车即查）...")
-        });
-        let concierge_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("只跟大管家说一句话（回车先看分配方案，错了随时改）...")
-        });
-        let form_title = cx.new(|cx| InputState::new(window, cx).placeholder("简短标题 / 名称..."));
+        // Placeholders are set once here, so a language switch shows up in them after restart.
+        let l = Locale::from_code(&status.data.ui_locale);
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(l.s("memory.search_placeholder")));
+        let concierge_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(l.s("concierge.input_placeholder")));
+        let form_title =
+            cx.new(|cx| InputState::new(window, cx).placeholder(l.s("modal.title_placeholder")));
         let form_body =
-            cx.new(|cx| InputState::new(window, cx).placeholder("具体内容、规矩或描述..."));
-        let form_extra = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("可选：目录路径 / 检索词 / 会话 ID...")
-        });
+            cx.new(|cx| InputState::new(window, cx).placeholder(l.s("modal.body_placeholder")));
+        let form_extra =
+            cx.new(|cx| InputState::new(window, cx).placeholder(l.s("modal.extra_placeholder")));
 
         let search_sub = cx.subscribe_in(
             &search_input,
@@ -309,7 +301,8 @@ impl FuliAppView {
                 self.push_toast(ok_msg, BadgeTone::Success, cx);
             }
             Err(err) => {
-                self.push_toast(format!("操作没成功：{err}"), BadgeTone::Danger, cx);
+                let msg = self.locale().f("common.action_failed", &[("err", &err)]);
+                self.push_toast(msg, BadgeTone::Danger, cx);
             }
         }
     }
@@ -334,11 +327,15 @@ impl FuliAppView {
                     self.toast = None;
                 }
                 Err(err) => {
-                    self.toast = Some((format!("解析搜索结果失败：{err}"), BadgeTone::Danger));
+                    let msg = self
+                        .locale()
+                        .f("memory.search_parse_failed", &[("err", &err)]);
+                    self.toast = Some((msg, BadgeTone::Danger));
                 }
             },
             Err(err) => {
-                self.toast = Some((format!("搜索失败：{err}"), BadgeTone::Danger));
+                let msg = self.locale().f("memory.search_failed", &[("err", &err)]);
+                self.toast = Some((msg, BadgeTone::Danger));
             }
         }
         cx.notify();
@@ -360,11 +357,13 @@ impl FuliAppView {
             Ok(val) => match serde_json::from_value::<ItemDetailData>(val) {
                 Ok(detail) => self.detail_item = Some(detail),
                 Err(err) => {
-                    self.toast = Some((format!("无法读取版本历史：{err}"), BadgeTone::Danger));
+                    let msg = self.locale().f("drawer.history_failed", &[("err", &err)]);
+                    self.toast = Some((msg, BadgeTone::Danger));
                 }
             },
             Err(err) => {
-                self.toast = Some((format!("读取条目失败：{err}"), BadgeTone::Danger));
+                let msg = self.locale().f("drawer.load_failed", &[("err", &err)]);
+                self.toast = Some((msg, BadgeTone::Danger));
             }
         }
         cx.notify();
@@ -381,27 +380,19 @@ impl FuliAppView {
         let l = self.locale();
         let hints = match modal {
             ActiveModal::NewAgent => Some((
-                tr(l, "例如：FULI", "e.g. FULI"),
-                tr(l, "这个项目是做什么的", "What this project is for"),
-                tr(
-                    l,
-                    "可选：本地目录或 Git 远程地址",
-                    "Optional: local folder or Git remote",
-                ),
+                l.s("modal.bot_name_hint"),
+                l.s("modal.bot_desc_hint"),
+                l.s("modal.bot_dir_hint"),
             )),
             ActiveModal::NewKnowledge => Some((
-                tr(l, "简短标题", "Short title"),
-                tr(l, "具体内容或避坑做法", "Details or the takeaway"),
-                tr(
-                    l,
-                    "可选：检索别名，逗号分隔",
-                    "Optional: search aliases, comma separated",
-                ),
+                l.s("modal.knowledge_title_hint"),
+                l.s("modal.knowledge_body_hint"),
+                l.s("modal.knowledge_aliases_hint"),
             )),
             ActiveModal::NewRule => Some((
-                tr(l, "例如：reply.style", "e.g. reply.style"),
-                tr(l, "具体要求", "The rule itself"),
-                tr(l, "可选：为什么要这样", "Optional: why"),
+                l.s("modal.rule_key_hint"),
+                l.s("modal.rule_content_hint"),
+                l.s("modal.rule_reason_hint"),
             )),
             _ => None,
         };
@@ -426,7 +417,10 @@ impl FuliAppView {
             ActiveModal::None => {}
             ActiveModal::NewAgent => {
                 if title.is_empty() {
-                    self.toast = Some(("请先填写 FULI Bot 名称".into(), BadgeTone::Warning));
+                    self.toast = Some((
+                        self.locale().s("modal.need_bot_name").into(),
+                        BadgeTone::Warning,
+                    ));
                     cx.notify();
                     return;
                 }
@@ -444,16 +438,25 @@ impl FuliAppView {
                     }
                 }
                 self.active_modal = ActiveModal::None;
-                self.run_action("create_agent", payload, "已创建新的 FULI Bot 档案", cx);
+                self.run_action(
+                    "create_agent",
+                    payload,
+                    self.locale().s("modal.bot_created"),
+                    cx,
+                );
             }
             ActiveModal::NewKnowledge => {
                 if title.is_empty() || body.is_empty() {
-                    self.toast = Some(("标题和正文都需要填写".into(), BadgeTone::Warning));
+                    self.toast = Some((
+                        self.locale().s("modal.need_title_body").into(),
+                        BadgeTone::Warning,
+                    ));
                     cx.notify();
                     return;
                 }
                 let Some(ref kb_id) = self.selected_kb_id else {
-                    self.toast = Some(("请先创建一个项目或选择知识库".into(), BadgeTone::Warning));
+                    self.toast =
+                        Some((self.locale().s("modal.need_kb").into(), BadgeTone::Warning));
                     cx.notify();
                     return;
                 };
@@ -473,11 +476,19 @@ impl FuliAppView {
                     "humanExplicit": true
                 });
                 self.active_modal = ActiveModal::None;
-                self.run_action("create_kb_item", payload, "已记入知识库并建好检索索引", cx);
+                self.run_action(
+                    "create_kb_item",
+                    payload,
+                    self.locale().s("modal.knowledge_saved"),
+                    cx,
+                );
             }
             ActiveModal::NewRule => {
                 if body.is_empty() {
-                    self.toast = Some(("请填写规矩或偏好的具体内容".into(), BadgeTone::Warning));
+                    self.toast = Some((
+                        self.locale().s("modal.need_rule_content").into(),
+                        BadgeTone::Warning,
+                    ));
                     cx.notify();
                     return;
                 }
@@ -497,7 +508,7 @@ impl FuliAppView {
                 if self.rule_scope == RuleScope::Agent {
                     let Some(ref aid) = self.selected_agent_id else {
                         self.toast = Some((
-                            "项目级规矩需要先选中一个 FULI Bot".into(),
+                            self.locale().s("modal.need_bot_for_rule").into(),
                             BadgeTone::Warning,
                         ));
                         cx.notify();
@@ -509,13 +520,16 @@ impl FuliAppView {
                 self.run_action(
                     "create_rule",
                     payload,
-                    "新规矩/偏好已立即生效（随时可撤回）",
+                    self.locale().s("modal.rule_saved"),
                     cx,
                 );
             }
             ActiveModal::AskRoundtable => {
                 if title.is_empty() || body.is_empty() {
-                    self.toast = Some(("请填写目标客户端和问题内容".into(), BadgeTone::Warning));
+                    self.toast = Some((
+                        self.locale().s("modal.need_client_question").into(),
+                        BadgeTone::Warning,
+                    ));
                     cx.notify();
                     return;
                 }
@@ -535,7 +549,7 @@ impl FuliAppView {
                 self.run_action(
                     "ask_agent",
                     payload,
-                    "已发送圆桌问询，对方客户端下次交互将自动收到",
+                    self.locale().s("modal.question_sent"),
                     cx,
                 );
             }
@@ -618,7 +632,7 @@ impl FuliAppView {
                     .flex_1()
                     .justify_between()
                     .child(section_header(
-                        l.t(CopyKey::WeeklyStatement),
+                        l.s("today.weekly_title"),
                         Some(
                             div()
                                 .flex()
@@ -627,12 +641,14 @@ impl FuliAppView {
                                 .child(
                                     ghost_button(
                                         "today-all-mem",
-                                        tr(l, "查看详情 ›", "Details ›"),
+                                        l.s("today.details"),
                                         ControlSize::Sm,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.switch_tab(NavTab::Memory, cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.switch_tab(NavTab::Memory, cx);
+                                        },
+                                    )),
                                 )
                                 .into_any_element(),
                         ),
@@ -658,11 +674,7 @@ impl FuliAppView {
                                         div()
                                             .text_size(typography::body_size())
                                             .text_color(colors::muted())
-                                            .child(tr(
-                                                l,
-                                                "条习惯和经验，是你一共攒下的",
-                                                "rules & takeaways you have compounded",
-                                            )),
+                                            .child(l.s("today.total_learned_unit")),
                                     ),
                             )
                             .child(sparkline_line(&trend_series, 152.0))
@@ -670,19 +682,21 @@ impl FuliAppView {
                                 div()
                                     .text_size(typography::meta_size())
                                     .text_color(colors::muted())
-                                    .child(if l == Locale::ZhCn {
-                                        format!(
-                                            "最近 {} 周从 {trend_start} 条积累到 {trend_end} 条 · 后台常驻 {:.1} MiB",
-                                            trend_series.len(),
-                                            self.status.daemon_mem.working_set_mib()
-                                        )
-                                    } else {
-                                        format!(
-                                            "Last {} weeks: {trend_start} → {trend_end} · Daemon {:.1} MiB",
-                                            trend_series.len(),
-                                            self.status.daemon_mem.working_set_mib()
-                                        )
-                                    }),
+                                    .child(l.f(
+                                        "today.trend_line",
+                                        &[
+                                            ("weeks", &trend_series.len()),
+                                            ("start", &trend_start),
+                                            ("end", &trend_end),
+                                            (
+                                                "mib",
+                                                &format!(
+                                                    "{:.1}",
+                                                    self.status.daemon_mem.working_set_mib()
+                                                ),
+                                            ),
+                                        ],
+                                    )),
                             ),
                     )
                     .child(
@@ -704,12 +718,12 @@ impl FuliAppView {
                                             }))
                                             .child(stat_tile(
                                                 portfolio.total_agents.to_string(),
-                                                tr(l, "个活跃项目", "Active Projects"),
+                                                l.s("today.active_projects"),
                                                 format!(
                                                     "{} {} · {} ›",
                                                     connected_clients,
-                                                    tr(l, "个已接客户端", "clients"),
-                                                    tr(l, "看关系图", "Map")
+                                                    l.s("today.clients"),
+                                                    l.s("today.map")
                                                 ),
                                             )),
                                     )
@@ -724,11 +738,11 @@ impl FuliAppView {
                                             }))
                                             .child(stat_tile(
                                                 portfolio.compounding_events_count.to_string(),
-                                                tr(l, "次被用上", "Times Reused"),
+                                                l.s("today.times_reused"),
                                                 format!(
                                                     "~{} {} ›",
                                                     data.tokens_saved,
-                                                    tr(l, "字已省下", "tokens saved")
+                                                    l.s("today.tokens_saved")
                                                 ),
                                             )),
                                     ),
@@ -743,23 +757,14 @@ impl FuliAppView {
                                     }))
                                     .child(stat_tile(
                                         pending_total.to_string(),
-                                        tr(l, "条新学到或待你拍板", "New or Waiting for You"),
+                                        l.s("today.new_or_pending"),
                                         if data.rule_conflicts.is_empty() {
-                                            tr(
-                                                l,
-                                                "目前没有红线冲突，点右侧卡片即可一键确认 ›",
-                                                "Zero rule conflicts — confirm on the right ›",
-                                            )
-                                            .into()
+                                            l.s("today.no_conflicts").into()
                                         } else {
                                             format!(
                                                 "{} {} ›",
                                                 data.rule_conflicts.len(),
-                                                tr(
-                                                    l,
-                                                    "处红线规矩冲突，需要你二选一",
-                                                    "rule conflicts need your call"
-                                                )
+                                                l.s("today.conflicts_unit")
                                             )
                                         },
                                     )),
@@ -768,7 +773,7 @@ impl FuliAppView {
             );
 
         let mut decisions_card = section_card().child(section_header(
-            l.t(CopyKey::WaitingForYou),
+            l.s("today.waiting"),
             Some(
                 status_badge(
                     format!("{pending_total}"),
@@ -786,8 +791,8 @@ impl FuliAppView {
 
         if pending_total == 0 {
             decisions_card = decisions_card.child(empty_state(
-                l.t(CopyKey::AllClearTitle),
-                l.t(CopyKey::AllClearSub),
+                l.s("today.all_clear"),
+                l.s("today.all_clear_sub"),
             ));
         } else {
             for (idx, conflict) in data.rule_conflicts.iter().enumerate() {
@@ -816,7 +821,7 @@ impl FuliAppView {
                                 .child(
                                     primary_button(
                                         format!("approve-rule-{idx}"),
-                                        l.t(CopyKey::ConfirmBtn),
+                                        l.s("common.confirm"),
                                         ControlSize::Sm,
                                     )
                                     .on_click(cx.listener(
@@ -824,7 +829,7 @@ impl FuliAppView {
                                             this.run_action(
                                                 "approve_rule",
                                                 json!({ "id": rid_ok, "promote_to_hard": false }),
-                                                "已生效，之后对话会自动带上这条偏好",
+                                                this.locale().s("today.pref_applied"),
                                                 cx,
                                             );
                                         },
@@ -833,7 +838,7 @@ impl FuliAppView {
                                 .child(
                                     secondary_button(
                                         format!("hard-rule-{idx}"),
-                                        l.t(CopyKey::PromoteHardBtn),
+                                        l.s("common.make_hard_rule"),
                                         ControlSize::Sm,
                                     )
                                     .on_click(cx.listener(
@@ -841,7 +846,7 @@ impl FuliAppView {
                                             this.run_action(
                                                 "approve_rule",
                                                 json!({ "id": rid_hard, "promote_to_hard": true }),
-                                                "已升格为红线规矩",
+                                                this.locale().s("today.promoted_hard"),
                                                 cx,
                                             );
                                         },
@@ -850,7 +855,7 @@ impl FuliAppView {
                                 .child(
                                     danger_button(
                                         format!("drop-rule-{idx}"),
-                                        l.t(CopyKey::DismissBtn),
+                                        l.s("common.dismiss"),
                                         ControlSize::Sm,
                                     )
                                     .on_click(cx.listener(
@@ -858,7 +863,7 @@ impl FuliAppView {
                                             this.run_action(
                                                 "disable_rule",
                                                 json!({ "id": rid_no }),
-                                                "已忽略这条建议",
+                                                this.locale().s("today.suggestion_ignored"),
                                                 cx,
                                             );
                                         },
@@ -892,7 +897,7 @@ impl FuliAppView {
                                 .child(
                                     primary_button(
                                         format!("confirm-kb-{idx}"),
-                                        l.t(CopyKey::ConfirmBtn),
+                                        l.s("common.confirm"),
                                         ControlSize::Sm,
                                     )
                                     .on_click(cx.listener(
@@ -900,7 +905,7 @@ impl FuliAppView {
                                             this.run_action(
                                                 "confirm_kb_item",
                                                 json!({ "id": iid_ok }),
-                                                "已存入知识库，之后检索就能命中",
+                                                this.locale().s("today.knowledge_confirmed"),
                                                 cx,
                                             );
                                         },
@@ -909,7 +914,7 @@ impl FuliAppView {
                                 .child(
                                     secondary_button(
                                         format!("drop-kb-{idx}"),
-                                        l.t(CopyKey::DismissBtn),
+                                        l.s("common.dismiss"),
                                         ControlSize::Sm,
                                     )
                                     .on_click(cx.listener(
@@ -917,7 +922,7 @@ impl FuliAppView {
                                             this.run_action(
                                                 "deprecate_kb_item",
                                                 json!({ "id": iid_no }),
-                                                "已废弃该条提议",
+                                                this.locale().s("today.proposal_dropped"),
                                                 cx,
                                             );
                                         },
@@ -929,7 +934,7 @@ impl FuliAppView {
         }
 
         let mut dreaming_card = section_card().child(section_header(
-            l.t(CopyKey::DreamingTitle),
+            l.s("today.tidy_title"),
             Some(
                 div()
                     .flex()
@@ -939,14 +944,14 @@ impl FuliAppView {
                     .child(
                         secondary_button(
                             "btn-dreaming-run",
-                            l.t(CopyKey::DreamingRunBtn),
+                            l.s("today.tidy_run"),
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.run_action(
                                 "run_dreaming",
                                 json!({}),
-                                "已完成本地零模型整理扫描",
+                                this.locale().s("common.tidy_done"),
                                 cx,
                             );
                         })),
@@ -960,13 +965,13 @@ impl FuliAppView {
                 .text_color(colors::muted())
                 .child(format!(
                     "{}: {} · {}: {} · {}: {} · {}: {}",
-                    tr(l, "已扫描", "Scanned"),
+                    l.s("today.scanned"),
                     data.dreaming.scanned_items,
-                    tr(l, "重复组", "Duplicates"),
+                    l.s("today.duplicates"),
                     data.dreaming.duplicate_pairs_found,
-                    tr(l, "过时", "Stale"),
+                    l.s("today.stale"),
                     data.dreaming.stale_items_found,
-                    tr(l, "可沉淀", "Promote"),
+                    l.s("today.promote"),
                     data.dreaming.promotion_candidates_found
                 )),
         );
@@ -979,7 +984,7 @@ impl FuliAppView {
         }
 
         let mut portfolio_card = section_card().child(section_header(
-            l.t(CopyKey::PortfolioTitle),
+            l.s("today.portfolio_title"),
             Some(
                 status_badge(format!("{}d", portfolio.since_days), BadgeTone::Neutral)
                     .into_any_element(),
@@ -990,11 +995,7 @@ impl FuliAppView {
                 div()
                     .text_size(typography::meta_size())
                     .text_color(colors::muted())
-                    .child(tr(
-                        l,
-                        "当你在 Claude Code / Codex 里记录里程碑后，这里会自动汇总所有项目的进展，方便写日报和周报。",
-                        "Milestones saved from Claude Code or Codex automatically appear here for effortless daily/weekly summaries.",
-                    )),
+                    .child(l.s("today.portfolio_empty")),
             );
         } else {
             for (idx, cp) in portfolio.recent_checkpoints.iter().enumerate() {
@@ -1100,8 +1101,8 @@ impl FuliAppView {
         let all_ids_r = all_ids.clone();
 
         let scope_label = |scope: RuleScope| match scope {
-            RuleScope::PersonalGlobal => tr(l, "全局红线", "Global Rule"),
-            RuleScope::Agent => tr(l, "项目红线", "Project Rule"),
+            RuleScope::PersonalGlobal => l.s("today.global_rule"),
+            RuleScope::Agent => l.s("today.project_rule"),
         };
 
         let left_box = div()
@@ -1147,14 +1148,14 @@ impl FuliAppView {
             .child(
                 secondary_button(
                     format!("{prefix}-conflict-l-{idx}"),
-                    l.t(CopyKey::PickThisBtn),
+                    l.s("common.keep_this"),
                     ControlSize::Sm,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.run_action(
                         "resolve_conflict",
                         json!({ "winner_id": left_id, "loser_ids": all_ids }),
-                        "已保留所选规矩，另一条已停用",
+                        this.locale().s("today.conflict_resolved"),
                         cx,
                     );
                 })),
@@ -1204,14 +1205,14 @@ impl FuliAppView {
             .child(
                 secondary_button(
                     format!("{prefix}-conflict-r-{idx}"),
-                    l.t(CopyKey::PickThisBtn),
+                    l.s("common.keep_this"),
                     ControlSize::Sm,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.run_action(
                         "resolve_conflict",
                         json!({ "winner_id": right_id, "loser_ids": all_ids_r }),
-                        "已保留所选规矩，另一条已停用",
+                        this.locale().s("today.conflict_resolved"),
                         cx,
                     );
                 })),
@@ -1219,11 +1220,7 @@ impl FuliAppView {
             .into_any_element();
 
         Some(conflict_split_card(
-            format!(
-                "{}: {}",
-                tr(l, "规矩打架了", "Rule Conflict"),
-                conflict.pref_key
-            ),
+            format!("{}: {}", l.s("today.rule_conflict"), conflict.pref_key),
             conflict.reason.clone(),
             left_box,
             right_box,
@@ -1244,14 +1241,7 @@ impl FuliAppView {
 
         let mut list_items = div().flex().flex_col().gap(px(8.0));
         if data.agents.is_empty() {
-            list_items = list_items.child(empty_state(
-                tr(l, "还没有绑定项目", "No FULI Bots yet"),
-                tr(
-                    l,
-                    "点上方「+ 新建 FULI Bot」，或在项目目录触发一次 Hook 自动建档。",
-                    "Click '+ New FULI Bot' above, or run a Hook inside any Git workspace.",
-                ),
-            ));
+            list_items = list_items.child(empty_state(l.s("bots.empty"), l.s("bots.empty_hint")));
         } else {
             for (idx, card) in data.agents.iter().enumerate() {
                 let aid = card.agent.id.clone();
@@ -1330,11 +1320,11 @@ impl FuliAppView {
                                         .child(format!(
                                             "{} {} · {} {} · {} {}",
                                             card.bindings.len(),
-                                            tr(l, "绑定", "bindings"),
+                                            l.s("bots.bindings"),
                                             card.mounts.len(),
-                                            tr(l, "挂载", "mounted"),
+                                            l.s("bots.mounted"),
                                             card.authorized_kbs.len(),
-                                            tr(l, "授权库", "KBs")
+                                            l.s("bots.kbs")
                                         )),
                                 ),
                         )
@@ -1351,9 +1341,9 @@ impl FuliAppView {
             .flex_shrink_0()
             .min_h(px(0.0))
             .child(section_header(
-                tr(l, "我的 FULI Bot", "My FULI Bots"),
+                l.s("bots.list_title"),
                 Some(
-                    primary_button("btn-new-agent", l.t(CopyKey::NewAgentBtn), ControlSize::Sm)
+                    primary_button("btn-new-agent", l.s("bots.new"), ControlSize::Sm)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_modal(ActiveModal::NewAgent, window, cx);
                         }))
@@ -1372,11 +1362,7 @@ impl FuliAppView {
                 .filter(|s| s.agent_id.as_deref() == Some(sid.as_str()))
                 .collect();
             let mut sessions_card = section_card().child(section_header(
-                format!(
-                    "{} · {}",
-                    selected.agent.name,
-                    tr(l, "各客户端活跃会话", "Live Client Sessions")
-                ),
+                format!("{} · {}", selected.agent.name, l.s("bots.sessions_title")),
                 Some(
                     status_badge(format!("{}", agent_sessions.len()), BadgeTone::Success)
                         .into_any_element(),
@@ -1387,11 +1373,7 @@ impl FuliAppView {
                     div()
                         .text_size(typography::meta_size())
                         .text_color(colors::muted())
-                        .child(tr(
-                            l,
-                            "Claude Code、Codex、Cursor 等客户端接入后，会在这里统一列出各自所在目录，并支持一键复制续接命令。",
-                            "Connected Claude Code, Codex, and Cursor sessions appear here with 1-click resume copy.",
-                        )),
+                        .child(l.s("bots.sessions_hint")),
                 );
             } else {
                 for (idx, s) in agent_sessions.iter().enumerate() {
@@ -1438,8 +1420,8 @@ impl FuliAppView {
                                 .child(
                                     copy_button(
                                         format!("copy-sess-{idx}"),
-                                        l.t(CopyKey::CopyResumeBtn),
-                                        l.t(CopyKey::CopiedLabel),
+                                        l.s("common.copy_resume"),
+                                        l.s("common.copied"),
                                         is_copied,
                                         ControlSize::Sm,
                                     )
@@ -1468,26 +1450,22 @@ impl FuliAppView {
                 .filter(|w| &w.agent_id == sid)
                 .collect();
             let mut ws_card = section_card().child(section_header(
-                tr(l, "Workbench 工作线", "Workbench Workstreams"),
+                l.s("bots.workstreams_title"),
                 Some(
                     status_badge(format!("{}", agent_ws.len()), BadgeTone::Gold).into_any_element(),
                 ),
             ));
             if agent_ws.is_empty() {
                 ws_card = ws_card.child(empty_state(
-                    tr(l, "暂无进行中的工作线", "No active workstreams"),
-                    tr(
-                        l,
-                        "完成阶段性目标后记录 checkpoint，换到另一台客户端就能直接无缝接着做。",
-                        "Save structured checkpoints to resume cleanly across any AI client without replaying raw chats.",
-                    ),
+                    l.s("bots.workstreams_empty"),
+                    l.s("bots.workstreams_hint"),
                 ));
             } else {
                 for ws in &agent_ws {
                     let (st_label, tone) = match ws.status {
-                        WorkstreamStatus::Active => (tr(l, "进行中", "Active"), BadgeTone::Success),
-                        WorkstreamStatus::Paused => (tr(l, "已暂停", "Paused"), BadgeTone::Warning),
-                        WorkstreamStatus::Done => (tr(l, "已完成", "Done"), BadgeTone::Neutral),
+                        WorkstreamStatus::Active => (l.s("bots.active"), BadgeTone::Success),
+                        WorkstreamStatus::Paused => (l.s("bots.paused"), BadgeTone::Warning),
+                        WorkstreamStatus::Done => (l.s("bots.done"), BadgeTone::Neutral),
                     };
                     ws_card = ws_card.child(
                         inset_panel().child(
@@ -1531,7 +1509,7 @@ impl FuliAppView {
                 .filter(|w| &w.agent_id == sid)
                 .collect();
             let mut wf_card = section_card().child(section_header(
-                tr(l, "可复用工作流（Workflow）", "Reusable Workflows"),
+                l.s("bots.workflows_title"),
                 Some(
                     status_badge(format!("{}", agent_wfs.len()), BadgeTone::Neutral)
                         .into_any_element(),
@@ -1542,11 +1520,7 @@ impl FuliAppView {
                     div()
                         .text_size(typography::meta_size())
                         .text_color(colors::muted())
-                        .child(tr(
-                            l,
-                            "重复跑通的固定流程（如双端发版检查、回归验证）可以沉淀成这个 FULI Bot 的标准工作流。",
-                            "Repeated checklists (release checks, regressions) evolve into standard Workflows here.",
-                        )),
+                        .child(l.s("bots.workflows_hint")),
                 );
             } else {
                 for (idx, wf) in agent_wfs.iter().enumerate() {
@@ -1554,14 +1528,14 @@ impl FuliAppView {
                     let right_el = if wf.status == WorkflowStatus::Proposed {
                         primary_button(
                             format!("wf-approve-{idx}"),
-                            tr(l, "确认启用", "Enable"),
+                            l.s("bots.enable"),
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run_action(
                                 "approve_workflow",
                                 json!({ "id": wfid }),
-                                "工作流已启用",
+                                this.locale().s("bots.workflow_enabled"),
                                 cx,
                             );
                         }))
@@ -1608,12 +1582,8 @@ impl FuliAppView {
                 .child(wf_card);
         } else {
             detail_col = detail_col.child(section_card().child(empty_state(
-                tr(l, "在左侧选一个 FULI Bot", "Select a FULI Bot on the left"),
-                tr(
-                    l,
-                    "即可集中查看它绑定的仓库、所有客户端会话、工作线和工作流。",
-                    "Inspect bound repositories, cross-client sessions, workstreams, and workflows in one view.",
-                ),
+                l.s("bots.select_prompt"),
+                l.s("bots.select_hint"),
             )));
         }
 
@@ -1659,7 +1629,7 @@ impl FuliAppView {
                 vec![
                     spring_segment_slot(
                         "mem-tab-kb",
-                        l.t(CopyKey::TabKnowledge),
+                        l.s("memory.tab_knowledge"),
                         122.0,
                         self.memory_sub == MemorySubTab::Knowledge,
                     )
@@ -1670,7 +1640,7 @@ impl FuliAppView {
                     .into_any_element(),
                     spring_segment_slot(
                         "mem-tab-rules",
-                        l.t(CopyKey::TabRules),
+                        l.s("memory.tab_rules"),
                         122.0,
                         self.memory_sub == MemorySubTab::Rules,
                     )
@@ -1684,17 +1654,18 @@ impl FuliAppView {
             .child(match self.memory_sub {
                 MemorySubTab::Knowledge => primary_button(
                     "btn-add-kb-item",
-                    l.t(CopyKey::NewKnowledgeBtn),
+                    l.s("memory.new_knowledge"),
                     ControlSize::Sm,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_modal(ActiveModal::NewKnowledge, window, cx);
                 })),
                 MemorySubTab::Rules => {
-                    primary_button("btn-add-rule", l.t(CopyKey::NewRuleBtn), ControlSize::Sm)
-                        .on_click(cx.listener(|this, _, window, cx| {
+                    primary_button("btn-add-rule", l.s("rules.new"), ControlSize::Sm).on_click(
+                        cx.listener(|this, _, window, cx| {
                             this.open_modal(ActiveModal::NewRule, window, cx);
-                        }))
+                        }),
+                    )
                 }
             });
 
@@ -1734,7 +1705,7 @@ impl FuliAppView {
                 inset_list_row(
                     format!("kb-row-{idx}"),
                     kb.name.clone(),
-                    format!("{count} {} · {}", tr(l, "条", "items"), kb.default_lang),
+                    format!("{count} {} · {}", l.s("memory.items"), kb.default_lang),
                     is_sel,
                     None,
                 )
@@ -1758,11 +1729,7 @@ impl FuliAppView {
                         .text_size(typography::meta_size())
                         .font_weight(typography::WEIGHT_MEDIUM)
                         .text_color(colors::muted())
-                        .child(tr(
-                            l,
-                            "跨知识库授权引用（仅开启的库可被检索）",
-                            "Cross-KB Authorization (zero leaks outside enabled links)",
-                        )),
+                        .child(l.s("memory.cross_kb_title")),
                 );
                 for (idx, target) in other_kbs.iter().enumerate() {
                     let is_linked = data.kb_links.iter().any(|lnk| {
@@ -1797,9 +1764,9 @@ impl FuliAppView {
                                             "enable": *next_checked
                                         }),
                                         if *next_checked {
-                                            "已授权跨库引用（检索自动生效）"
+                                            this.locale().s("memory.link_enabled")
                                         } else {
-                                            "已撤销该跨库授权（立刻隔离）"
+                                            this.locale().s("memory.link_revoked")
                                         },
                                         cx,
                                     );
@@ -1814,7 +1781,7 @@ impl FuliAppView {
             .w(px(310.0))
             .min_h(px(0.0))
             .child(section_header(
-                tr(l, "知识库与跨库授权", "Knowledge Bases"),
+                l.s("memory.kb_title"),
                 Some(
                     status_badge(
                         format!("{}", data.knowledge_bases.len()),
@@ -1827,7 +1794,7 @@ impl FuliAppView {
 
         let search_extra = if self.search_result.is_some() {
             Some(
-                secondary_button("btn-clear-search", l.t(CopyKey::ClearBtn), ControlSize::Md)
+                secondary_button("btn-clear-search", l.s("common.clear"), ControlSize::Md)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.clear_search(window, cx);
                     }))
@@ -1845,7 +1812,7 @@ impl FuliAppView {
             .child(
                 segmented_tab(
                     "kbf-all",
-                    tr(l, "全部", "All"),
+                    l.s("memory.all"),
                     self.kb_filter == KbFilter::All,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1856,7 +1823,7 @@ impl FuliAppView {
             .child(
                 segmented_tab(
                     "kbf-prop",
-                    tr(l, "待确认", "Proposals"),
+                    l.s("memory.proposals"),
                     self.kb_filter == KbFilter::Proposal,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1867,7 +1834,7 @@ impl FuliAppView {
             .child(
                 segmented_tab(
                     "kbf-conf",
-                    tr(l, "已生效", "Confirmed"),
+                    l.s("memory.confirmed"),
                     self.kb_filter == KbFilter::Confirmed,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1878,7 +1845,7 @@ impl FuliAppView {
             .child(
                 segmented_tab(
                     "kbf-dep",
-                    tr(l, "已废弃", "Deprecated"),
+                    l.s("memory.deprecated"),
                     self.kb_filter == KbFilter::Deprecated,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1901,20 +1868,16 @@ impl FuliAppView {
                     sr.budget.used_bytes,
                     sr.budget.limit_bytes,
                     if sr.budget.complete {
-                        tr(l, "已完整返回", "Complete")
+                        l.s("memory.results_complete")
                     } else {
-                        tr(l, "已按最高分截断", "Score-trimmed")
+                        l.s("memory.results_trimmed")
                     }
                 ),
             ));
             if sr.hits.is_empty() {
                 list_content = list_content.child(empty_state(
-                    tr(l, "没有搜到匹配条目", "No matching items"),
-                    tr(
-                        l,
-                        "换一个中文或英文关键词试试，或者检查左侧跨库授权开关是否已打开。",
-                        "Try another CN/EN term, or enable cross-KB authorization on the left.",
-                    ),
+                    l.s("memory.search_empty"),
+                    l.s("memory.search_empty_hint"),
                 ));
             } else {
                 for (idx, hit) in sr.hits.iter().enumerate() {
@@ -1967,7 +1930,7 @@ impl FuliAppView {
                                     .child(
                                         secondary_button(
                                             format!("hit-ver-{idx}"),
-                                            l.t(CopyKey::HistoryBtn),
+                                            l.s("common.versions"),
                                             ControlSize::Sm,
                                         )
                                         .on_click(
@@ -1994,12 +1957,8 @@ impl FuliAppView {
                 .collect();
             if filtered.is_empty() {
                 list_content = list_content.child(empty_state(
-                    tr(l, "这个视图下还没有条目", "No items in this view"),
-                    tr(
-                        l,
-                        "点右上角「+ 记一条知识」，或在日常协作中沉淀经验，旧版本永不覆盖丢失。",
-                        "Click '+ Add Knowledge' above to capture a versioned fact or runbook.",
-                    ),
+                    l.s("memory.view_empty"),
+                    l.s("memory.view_empty_hint"),
                 ));
             } else {
                 for (idx, item) in filtered.iter().enumerate() {
@@ -2008,13 +1967,11 @@ impl FuliAppView {
                     let id_ver = item.id.clone();
                     let (st_label, tone) = match (item.status, item.needs_review) {
                         (KbItemStatus::Deprecated, _) => {
-                            (tr(l, "已废弃", "Deprecated"), BadgeTone::Neutral)
+                            (l.s("memory.deprecated"), BadgeTone::Neutral)
                         }
-                        (KbItemStatus::Proposal, _) => {
-                            (tr(l, "待确认", "Proposal"), BadgeTone::Warning)
-                        }
-                        (_, true) => (tr(l, "可能过时", "Needs Review"), BadgeTone::Danger),
-                        _ => (tr(l, "已生效", "Confirmed"), BadgeTone::Success),
+                        (KbItemStatus::Proposal, _) => (l.s("memory.proposal"), BadgeTone::Warning),
+                        (_, true) => (l.s("memory.needs_review"), BadgeTone::Danger),
+                        _ => (l.s("memory.confirmed"), BadgeTone::Success),
                     };
                     list_content = list_content.child(
                         inset_panel()
@@ -2048,9 +2005,9 @@ impl FuliAppView {
                                             .text_color(colors::muted())
                                             .child(format!(
                                                 "{} {} · {} {}",
-                                                tr(l, "复用", "Reused"),
+                                                l.s("memory.reused"),
                                                 item.reuse_count,
-                                                tr(l, "有用", "Helpful"),
+                                                l.s("memory.helpful"),
                                                 item.helpful_count
                                             )),
                                     )
@@ -2061,7 +2018,7 @@ impl FuliAppView {
                                             .child(
                                                 secondary_button(
                                                     format!("kb-ver-{idx}"),
-                                                    l.t(CopyKey::HistoryBtn),
+                                                    l.s("common.versions"),
                                                     ControlSize::Sm,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2071,14 +2028,14 @@ impl FuliAppView {
                                             .child(
                                                 secondary_button(
                                                     format!("kb-helpful-{idx}"),
-                                                    l.t(CopyKey::HelpfulBtn),
+                                                    l.s("common.helpful"),
                                                     ControlSize::Sm,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.run_action(
                                                         "feedback_kb_item",
                                                         json!({ "id": id_help, "feedback": "helpful" }),
-                                                        "已记下正向复利，之后检索会优先推荐这条",
+                                                        this.locale().s("memory.marked_helpful"),
                                                         cx,
                                                     );
                                                 })),
@@ -2086,14 +2043,14 @@ impl FuliAppView {
                                             .child(
                                                 secondary_button(
                                                     format!("kb-stale-{idx}"),
-                                                    l.t(CopyKey::StaleBtn),
+                                                    l.s("common.mark_stale"),
                                                     ControlSize::Sm,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.run_action(
                                                         "feedback_kb_item",
                                                         json!({ "id": id_stale, "feedback": "stale" }),
-                                                        "已标为可能过时，检索时将自动降权 70%",
+                                                        this.locale().s("memory.marked_stale"),
                                                         cx,
                                                     );
                                                 })),
@@ -2110,7 +2067,7 @@ impl FuliAppView {
             .min_h(px(0.0))
             .child(search_bar(
                 &self.search_input,
-                primary_button("btn-run-search", l.t(CopyKey::SearchBtn), ControlSize::Md)
+                primary_button("btn-run-search", l.s("common.search"), ControlSize::Md)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.execute_search(cx);
                     }))
@@ -2153,28 +2110,13 @@ impl FuliAppView {
                           cx: &mut Context<Self>| {
             let mut rows = div().flex().flex_col().gap(px(8.0)).pb(px(12.0));
             if list.is_empty() {
-                rows = rows.child(empty_state(
-                    tr(
-                        l,
-                        "暂时没有记下规矩或偏好",
-                        "No active rules or preferences",
-                    ),
-                    tr(
-                        l,
-                        "点右上角「+ 定一条规矩」，或在对话里说「记住以后都……」就会记到这里。",
-                        "Click '+ Add Rule' above, or state an explicit rule in any AI client.",
-                    ),
-                ));
+                rows = rows.child(empty_state(l.s("rules.empty"), l.s("rules.empty_hint")));
             } else {
                 for (idx, rule) in list.into_iter().enumerate() {
                     let rid = rule.id.clone();
                     let (badge, tone) = match rule.constraint_class {
-                        ConstraintClass::HardRule => {
-                            (tr(l, "红线规矩", "Hard Rule"), BadgeTone::Danger)
-                        }
-                        ConstraintClass::Preference => {
-                            (tr(l, "日常偏好", "Preference"), BadgeTone::Gold)
-                        }
+                        ConstraintClass::HardRule => (l.s("rules.hard_rule"), BadgeTone::Danger),
+                        ConstraintClass::Preference => (l.s("rules.preference"), BadgeTone::Gold),
                     };
                     let mut tags = div()
                         .flex()
@@ -2209,7 +2151,7 @@ impl FuliAppView {
                                 .child(
                                     secondary_button(
                                         format!("{prefix}-off-{idx}"),
-                                        tr(l, "撤回", "Undo"),
+                                        l.s("rules.undo"),
                                         ControlSize::Sm,
                                     )
                                     .on_click(cx.listener(
@@ -2217,7 +2159,7 @@ impl FuliAppView {
                                             this.run_action(
                                                 "disable_rule",
                                                 json!({ "id": rid }),
-                                                "已一键撤回该条规矩/偏好",
+                                                this.locale().s("rules.undone"),
                                                 cx,
                                             );
                                         },
@@ -2258,28 +2200,16 @@ impl FuliAppView {
                 .flex()
                 .gap(px(18.0))
                 .child(render_col(
-                    tr(
-                        l,
-                        "个人通用习惯（全项目生效）",
-                        "Personal Global Preferences",
-                    ),
-                    tr(
-                        l,
-                        "你的个人表达风格、排版审美、判断口味，切换任意项目都跟着你走。",
-                        "Follows you across every workspace and AI client.",
-                    ),
+                    l.s("rules.global_title"),
+                    l.s("rules.global_hint"),
                     personal,
                     "personal",
                     "rules-personal-scroll",
                     cx,
                 ))
                 .child(render_col(
-                    tr(l, "当前项目规矩（按项目隔离）", "Project-Specific Rules"),
-                    tr(
-                        l,
-                        "特定仓库的架构红线、分支规范、技术选型，绝不串台污染别的项目。",
-                        "Isolated per FULI Bot — never leaks across repositories.",
-                    ),
+                    l.s("rules.project_title"),
+                    l.s("rules.project_hint"),
                     project,
                     "project",
                     "rules-project-scroll",
@@ -2299,21 +2229,15 @@ impl FuliAppView {
 
         if data.roundtable.is_empty() {
             rows = rows.child(empty_state(
-                tr(l, "还没有跨客户端问询记录", "No Roundtable exchanges yet"),
-                tr(
-                    l,
-                    "点右上角「+ 发起跨客户端问询」，或由 Codex / Claude Code 调用 ask_agent 发起只读问询，零局域网广播开销。",
-                    "Click '+ Ask Session' above or call ask_agent from any AI client (native session_id wake or clean inbox fallback).",
-                ),
+                l.s("roundtable.empty"),
+                l.s("roundtable.empty_hint"),
             ));
         } else {
             for ex in &data.roundtable {
                 let (st, tone) = match ex.wake_status {
-                    WakeStatus::WokenReplied => (tr(l, "已回复", "Replied"), BadgeTone::Success),
-                    WakeStatus::QueuedInbox => {
-                        (tr(l, "待对方读取", "In Inbox"), BadgeTone::Warning)
-                    }
-                    WakeStatus::Failed => (tr(l, "唤起失败", "Failed"), BadgeTone::Danger),
+                    WakeStatus::WokenReplied => (l.s("roundtable.replied"), BadgeTone::Success),
+                    WakeStatus::QueuedInbox => (l.s("roundtable.inbox"), BadgeTone::Warning),
+                    WakeStatus::Failed => (l.s("roundtable.failed"), BadgeTone::Danger),
                 };
                 rows = rows.child(
                     inset_panel()
@@ -2347,12 +2271,7 @@ impl FuliAppView {
                                 .text_color(colors::muted())
                                 .child(match &ex.answer {
                                     Some(ans) => format!("A: {ans}"),
-                                    None => tr(
-                                        l,
-                                        "等待对方下一轮对话自动读取回复",
-                                        "Waiting for target session to pick up on next turn",
-                                    )
-                                    .to_string(),
+                                    None => l.s("roundtable.waiting").to_string(),
                                 }),
                         ),
                 );
@@ -2364,11 +2283,11 @@ impl FuliAppView {
                 .flex_1()
                 .min_h(px(0.0))
                 .child(section_header(
-                    tr(l, "轻量圆桌（跨客户端点名问询）", "Lightweight Roundtable"),
+                    l.s("roundtable.title"),
                     Some(
                         primary_button(
                             "btn-rt-ask",
-                            tr(l, "+ 发起跨客户端问询", "+ Ask Session"),
+                            l.s("roundtable.ask_session"),
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2412,12 +2331,12 @@ impl FuliAppView {
                             .text_size(typography::meta_size())
                             .font_weight(typography::WEIGHT_STRONG)
                             .text_color(colors::ink())
-                            .child(tr(l, "连接与记录", "Clients & Capture")),
+                            .child(l.s("settings.clients_capture")),
                     )
                     .child(
                         sidebar_nav_item(
                             "set-nav-clients",
-                            tr(l, "AI 客户端接入", "AI Clients"),
+                            l.s("settings.ai_clients"),
                             self.settings_sub == SettingsSubTab::Clients,
                             true,
                         )
@@ -2429,7 +2348,7 @@ impl FuliAppView {
                     .child(
                         sidebar_nav_item(
                             "set-nav-general",
-                            tr(l, "自主级别与整理", "Autonomy & Tidy"),
+                            l.s("settings.autonomy_tidy"),
                             self.settings_sub == SettingsSubTab::General,
                             true,
                         )
@@ -2446,12 +2365,12 @@ impl FuliAppView {
                             .text_size(typography::meta_size())
                             .font_weight(typography::WEIGHT_STRONG)
                             .text_color(colors::ink())
-                            .child(tr(l, "透明账单与系统", "Transparency & System")),
+                            .child(l.s("settings.transparency_system")),
                     )
                     .child(
                         sidebar_nav_item(
                             "set-nav-audit",
-                            l.t(CopyKey::NavInspector),
+                            l.s("nav.inspector"),
                             self.settings_sub == SettingsSubTab::Audit,
                             true,
                         )
@@ -2463,7 +2382,7 @@ impl FuliAppView {
                     .child(
                         sidebar_nav_item(
                             "set-nav-system",
-                            tr(l, "本机资源与备份", "Resources & Backup"),
+                            l.s("settings.resources_backup"),
                             self.settings_sub == SettingsSubTab::System,
                             true,
                         )
@@ -2489,7 +2408,7 @@ impl FuliAppView {
                                 this.run_action(
                                     "set_locale",
                                     json!({ "locale": "zh-CN" }),
-                                    "已切换为中文界面",
+                                    Locale::ZhCn.s("settings.switched_zh"),
                                     cx,
                                 );
                             })),
@@ -2501,7 +2420,7 @@ impl FuliAppView {
                                 this.run_action(
                                     "set_locale",
                                     json!({ "locale": "en-US" }),
-                                    "Switched to English",
+                                    Locale::EnUs.s("settings.switched_en"),
                                     cx,
                                 );
                             })),
@@ -2513,46 +2432,35 @@ impl FuliAppView {
             SettingsSubTab::Clients => {
                 let mut card = section_card()
                     .child(section_header(
-                        tr(l, "AI 客户端自动接入", "Connected AI Clients"),
+                        l.s("settings.connected_ai_clients"),
                         Some(
-                            status_badge(
-                                tr(l, "改写前自动备份 .fuli.bak", "Auto-backup before write"),
-                                BadgeTone::Neutral,
-                            )
-                            .into_any_element(),
+                            status_badge(l.s("settings.backup_badge"), BadgeTone::Neutral)
+                                .into_any_element(),
                         ),
                     ))
                     .child(
                         div()
                             .text_size(typography::meta_size())
                             .text_color(colors::muted())
-                            .child(tr(
-                                l,
-                                "拨动开关即可为对应客户端配置或安全移除 FULI；关闭后你已攒下的记忆依然完好保留。",
-                                "Toggle any client to safely connect or disconnect FULI without touching your other settings.",
-                            )),
+                            .child(l.s("settings.clients_hint")),
                     );
 
                 for (idx, cl) in data.clients.iter().enumerate() {
                     let cid_on = cl.client.clone();
                     let cid_off = cl.client.clone();
                     let legacy_note = if cl.legacy_fuli_present {
-                        tr(l, " · 旧版 FULI 也在，不会动它", " · old FULI kept as is")
+                        format!(" · {}", l.s("settings.legacy_kept"))
                     } else {
-                        ""
+                        String::new()
                     };
                     let status_sub = format!(
                         "{} · {} · {}{legacy_note}",
                         if cl.fuli_configured {
-                            tr(l, "已接入", "Connected")
+                            l.s("settings.connected")
                         } else if cl.config_dir_exists {
-                            tr(
-                                l,
-                                "已检测到，点击右侧开关接入",
-                                "Detected — flip switch to connect",
-                            )
+                            l.s("settings.client_detected")
                         } else {
-                            tr(l, "本机未检测到配置目录", "Not installed yet")
+                            l.s("settings.client_missing")
                         },
                         if cl.supports_hooks {
                             "Hook + MCP"
@@ -2572,14 +2480,14 @@ impl FuliAppView {
                                 this.run_action(
                                     "setup_client",
                                     json!({ "client": cid_on }),
-                                    "已写入 FULI 配置并备份原文件（重启对应客户端生效）",
+                                    this.locale().s("settings.client_added"),
                                     cx,
                                 );
                             } else {
                                 this.run_action(
                                     "remove_client",
                                     json!({ "client": cid_off }),
-                                    "已安全移除 FULI 配置，原其他配置完好",
+                                    this.locale().s("settings.client_removed"),
                                     cx,
                                 );
                             }
@@ -2595,16 +2503,12 @@ impl FuliAppView {
             }
             SettingsSubTab::General => {
                 let card = section_card()
-                    .child(section_header(l.t(CopyKey::AutonomyTitle), None))
+                    .child(section_header(l.s("settings.autonomy_title"), None))
                     .child(
                         div()
                             .text_size(typography::meta_size())
                             .text_color(colors::muted())
-                            .child(tr(
-                                l,
-                                "不管选哪一档，红线规矩冲突和删除操作永远先问你，任何自动操作都支持一键撤回。",
-                                "Hard-rule conflicts and destructive changes always ask you first; routine updates are 1-click undoable.",
-                            )),
+                            .child(l.s("settings.autonomy_hint")),
                     )
                     .child(
                         div()
@@ -2614,47 +2518,53 @@ impl FuliAppView {
                             .child(
                                 segmented_tab(
                                     "auto-manual",
-                                    l.t(CopyKey::AutonomyManual),
+                                    l.s("settings.autonomy_manual"),
                                     auto == AutonomyLevel::Manual,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_action(
-                                        "set_autonomy_level",
-                                        json!({ "level": "manual" }),
-                                        "已切为：每次都问我",
-                                        cx,
-                                    );
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.run_action(
+                                            "set_autonomy_level",
+                                            json!({ "level": "manual" }),
+                                            this.locale().s("settings.autonomy_set_manual"),
+                                            cx,
+                                        );
+                                    },
+                                )),
                             )
                             .child(
                                 segmented_tab(
                                     "auto-assist",
-                                    l.t(CopyKey::AutonomyAssist),
+                                    l.s("settings.autonomy_assist"),
                                     auto == AutonomyLevel::Assist,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_action(
-                                        "set_autonomy_level",
-                                        json!({ "level": "assist" }),
-                                        "已切为：给建议，我一键定",
-                                        cx,
-                                    );
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.run_action(
+                                            "set_autonomy_level",
+                                            json!({ "level": "assist" }),
+                                            this.locale().s("settings.autonomy_set_assist"),
+                                            cx,
+                                        );
+                                    },
+                                )),
                             )
                             .child(
                                 segmented_tab(
                                     "auto-routine",
-                                    l.t(CopyKey::AutonomyAuto),
+                                    l.s("settings.autonomy_auto"),
                                     auto == AutonomyLevel::AutoRoutine,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_action(
-                                        "set_autonomy_level",
-                                        json!({ "level": "auto_routine" }),
-                                        "已切为：常规事实自动记下（随时可撤回）",
-                                        cx,
-                                    );
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.run_action(
+                                            "set_autonomy_level",
+                                            json!({ "level": "auto_routine" }),
+                                            this.locale().s("settings.autonomy_set_auto"),
+                                            cx,
+                                        );
+                                    },
+                                )),
                             ),
                     )
                     .child(divider())
@@ -2672,33 +2582,31 @@ impl FuliAppView {
                                         div()
                                             .text_size(typography::body_size())
                                             .font_weight(typography::WEIGHT_MEDIUM)
-                                            .child(tr(l, "定期知识体检（Dreaming）", "Periodic Tidy (Dreaming)")),
+                                            .child(l.s("settings.tidy_title")),
                                     )
                                     .child(
                                         div()
                                             .text_size(typography::meta_size())
                                             .text_color(colors::muted())
-                                            .child(tr(
-                                                l,
-                                                "每 6 小时零模型费自动扫一遍重复条目、过时知识和规矩冲突。",
-                                                "Zero-LLM background scan every 6h for duplicates, stale items & conflicts.",
-                                            )),
+                                            .child(l.s("settings.tidy_hint")),
                                     ),
                             )
                             .child(
                                 secondary_button(
                                     "set-run-dreaming",
-                                    l.t(CopyKey::DreamingRunBtn),
+                                    l.s("today.tidy_run"),
                                     ControlSize::Md,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_action(
-                                        "run_dreaming",
-                                        json!({}),
-                                        "已完成本地零模型整理扫描",
-                                        cx,
-                                    );
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.run_action(
+                                            "run_dreaming",
+                                            json!({}),
+                                            this.locale().s("common.tidy_done"),
+                                            cx,
+                                        );
+                                    },
+                                )),
                             ),
                     );
                 div()
@@ -2723,10 +2631,10 @@ impl FuliAppView {
 
                 let mut card = section_card()
                     .child(section_header(
-                        tr(l, "AI 收到过什么（透明记录）", "What FULI Shared with AI"),
+                        l.s("settings.shared_title"),
                         Some(
                             status_badge(
-                                format!("~{} {}", data.tokens_saved, tr(l, "字已省下", "tokens saved")),
+                                format!("~{} {}", data.tokens_saved, l.s("settings.tokens_saved")),
                                 BadgeTone::Success,
                             )
                             .into_any_element(),
@@ -2736,11 +2644,7 @@ impl FuliAppView {
                         div()
                             .text_size(typography::meta_size())
                             .text_color(colors::muted())
-                            .child(tr(
-                                l,
-                                "你每次跟 AI 对话时，FULI 只会带上当前项目用得着的规矩和经验；同一轮已经说过的会自动跳过，不重复灌水。",
-                                "On each turn, FULI shares only relevant rules & knowledge and skips anything already sent in the same conversation.",
-                            )),
+                            .child(l.s("settings.shared_hint")),
                     )
                     .child(
                         div()
@@ -2748,77 +2652,61 @@ impl FuliAppView {
                             .gap(px(10.0))
                             .child(stat_tile(
                                 delivered_count.to_string(),
-                                tr(l, "次带上记忆", "Context Shared"),
-                                tr(l, "精准带给 AI 的次数", "Sent to AI clients"),
+                                l.s("settings.shared_count"),
+                                l.s("settings.shared_count_sub"),
                             ))
                             .child(stat_tile(
                                 dedup_count.to_string(),
-                                tr(l, "次拦截重复", "Duplicates Skipped"),
-                                tr(l, "同一轮不重复发", "Zero repeated noise"),
+                                l.s("settings.skipped_count"),
+                                l.s("settings.skipped_count_sub"),
                             ))
                             .child(stat_tile(
                                 format!("~{}", data.tokens_saved),
-                                tr(l, "估算省下字数", "Tokens Saved"),
-                                tr(l, "少花 Token 更聚焦", "Leaner prompts"),
+                                l.s("settings.saved_count"),
+                                l.s("settings.saved_count_sub"),
                             )),
                     );
 
                 if data.deliveries.is_empty() {
                     card = card.child(empty_state(
-                        tr(l, "今天还没有 AI 来取过记忆", "No AI lookups recorded yet"),
-                        tr(
-                            l,
-                            "在左侧「AI 客户端接入」连上 Claude Code / Codex 后，每次对话自动带上你的习惯时都会记在这里，完全透明可查。",
-                            "Once connected to Claude Code or Codex, every rule or memory shared with your AI appears here in plain language.",
-                        ),
+                        l.s("settings.shared_empty"),
+                        l.s("settings.shared_empty_hint"),
                     ));
                 } else {
                     for rec in &data.deliveries {
                         let (summary, tone) = match rec.delivery_mode {
                             DeliveryMode::Full => (
-                                format!(
-                                    "{} · {}（约 {} 字）",
-                                    rec.client_id,
-                                    tr(l, "完整带上了你的习惯/知识", "Shared your rule/memory"),
-                                    rec.tokens_est
+                                l.f(
+                                    "settings.delivery_full",
+                                    &[
+                                        ("client", &rec.client_id),
+                                        ("what", &l.s("settings.delivery_sent")),
+                                        ("tokens", &rec.tokens_est),
+                                    ],
                                 ),
                                 BadgeTone::Gold,
                             ),
                             DeliveryMode::SkippedDedup => (
-                                format!(
-                                    "{} · {}（省下约 {} 字）",
-                                    rec.client_id,
-                                    tr(l, "本轮已说过，自动跳过", "Already sent — skipped"),
-                                    rec.tokens_est
+                                l.f(
+                                    "settings.delivery_skipped",
+                                    &[
+                                        ("client", &rec.client_id),
+                                        ("what", &l.s("settings.delivery_dedup")),
+                                        ("tokens", &rec.tokens_est),
+                                    ],
                                 ),
                                 BadgeTone::Success,
                             ),
                             DeliveryMode::DeltaRemoved => (
-                                format!(
-                                    "{} · {}",
-                                    rec.client_id,
-                                    tr(
-                                        l,
-                                        "已通知 AI 这条旧规矩作废",
-                                        "Notified AI rule was removed"
-                                    )
-                                ),
+                                format!("{} · {}", rec.client_id, l.s("settings.delivery_revoked")),
                                 BadgeTone::Warning,
                             ),
                             DeliveryMode::TitleOnly => (
-                                format!(
-                                    "{} · {}",
-                                    rec.client_id,
-                                    tr(l, "只给了目录标题（省字模式）", "Sent title index only")
-                                ),
+                                format!("{} · {}", rec.client_id, l.s("settings.delivery_titles")),
                                 BadgeTone::Neutral,
                             ),
                             DeliveryMode::TruncatedBudget => (
-                                format!(
-                                    "{} · {}",
-                                    rec.client_id,
-                                    tr(l, "超出长度预算，已自动精简", "Trimmed to fit budget")
-                                ),
+                                format!("{} · {}", rec.client_id, l.s("settings.delivery_trimmed")),
                                 BadgeTone::Neutral,
                             ),
                         };
@@ -2849,7 +2737,10 @@ impl FuliAppView {
                                                     .child(rec.reason.clone()),
                                             ),
                                     )
-                                    .child(status_badge(format!("第 {} 轮", rec.turn_seq), tone)),
+                                    .child(status_badge(
+                                        l.f("settings.turn", &[("n", &rec.turn_seq)]),
+                                        tone,
+                                    )),
                             ),
                         );
                     }
@@ -2892,26 +2783,19 @@ impl FuliAppView {
                                             div()
                                                 .text_size(typography::meta_size())
                                                 .text_color(colors::muted())
-                                                .child(l.t(CopyKey::Tagline)),
+                                                .child(l.s("app.tagline")),
                                         ),
                                 ),
                         )
                         .child(fuli_loading(
                             "set-brand-load",
                             LoadingSize::Compact,
-                            tr(l, "纯 Rust 本地引擎运行中", "Pure Rust local engine live"),
+                            l.s("settings.engine_live"),
                         )),
                 );
 
                 let telemetry_card = section_card()
-                    .child(section_header(
-                        tr(
-                            l,
-                            "本机资源占用与一键备份",
-                            "Local Telemetry & Portable Backup",
-                        ),
-                        None,
-                    ))
+                    .child(section_header(l.s("settings.resources_title"), None))
                     .child(
                         div()
                             .flex()
@@ -2923,11 +2807,7 @@ impl FuliAppView {
                                     .justify_between()
                                     .text_size(typography::meta_size())
                                     .text_color(colors::muted())
-                                    .child(tr(
-                                        l,
-                                        "后台常驻内存水位（目标 < 25.0 MiB）",
-                                        "Daemon RAM vs 25 MiB target",
-                                    ))
+                                    .child(l.s("settings.daemon_ram"))
                                     .child(format!(
                                         "{:.2} / 25.0 MiB",
                                         self.status.daemon_mem.private_mib()
@@ -2946,14 +2826,25 @@ impl FuliAppView {
                     .child(kv_row(
                         "fuli-context",
                         if self.status.connected {
-                            format!(
-                                "{:.2} MiB 工作集 / {:.2} MiB 私有 (PID {})",
-                                self.status.daemon_mem.working_set_mib(),
-                                self.status.daemon_mem.private_mib(),
-                                self.status.daemon_pid.unwrap_or(0)
+                            l.f(
+                                "settings.daemon_memory",
+                                &[
+                                    (
+                                        "working",
+                                        &format!("{:.2}", self.status.daemon_mem.working_set_mib()),
+                                    ),
+                                    (
+                                        "private",
+                                        &format!("{:.2}", self.status.daemon_mem.private_mib()),
+                                    ),
+                                    ("pid", &self.status.daemon_pid.unwrap_or(0)),
+                                ],
                             )
                         } else {
-                            self.status.note.clone()
+                            match &self.status.offline_error {
+                                Some(err) => l.f("settings.daemon_offline", &[("err", err)]),
+                                None => l.s("settings.daemon_bad_reply").to_string(),
+                            }
                         },
                     ))
                     .child(kv_row(
@@ -2961,34 +2852,30 @@ impl FuliAppView {
                         format!(
                             "{:.2} MiB ({} {}s -> exit 0)",
                             self.status.ui_mem.working_set_mib(),
-                            tr(l, "关窗宽限", "close grace"),
+                            l.s("settings.close_grace"),
                             self.close_grace_secs
                         ),
                     ))
                     .child(kv_row(
-                        tr(
-                            l,
-                            "向量缓存（闲置 60s 自动卸载）",
-                            "Vector Cache (60s idle auto-unload)",
-                        ),
+                        l.s("settings.vector_cache"),
                         if data.vector_cache.loaded {
                             format!(
                                 "{} vectors ({} B)",
                                 data.vector_cache.vector_count, data.vector_cache.approx_bytes
                             )
                         } else {
-                            tr(l, "未加载（0 B 占用）", "Unloaded (0 B)").into()
+                            l.s("settings.vector_unloaded").into()
                         },
                     ))
                     .child(kv_row(
-                        tr(l, "本地 IPC 与运行时长", "Local IPC & Uptime"),
+                        l.s("settings.ipc_uptime"),
                         format!(
                             "{:.2} ms · {}s",
                             self.status.ipc_rtt_ms, self.status.uptime_secs
                         ),
                     ))
                     .child(kv_row(
-                        tr(l, "唯一本地数据库", "SQLite WAL Database"),
+                        l.s("settings.database"),
                         self.status.db_path.clone(),
                     ))
                     .child(
@@ -3000,7 +2887,7 @@ impl FuliAppView {
                             .child(
                                 primary_button(
                                     "btn-export-json",
-                                    tr(l, "导出便携 JSON 备份", "Export Portable JSON"),
+                                    l.s("settings.export_backup"),
                                     ControlSize::Md,
                                 )
                                 .on_click(cx.listener(
@@ -3017,13 +2904,19 @@ impl FuliAppView {
                                                     path.clone(),
                                                 ));
                                                 this.toast = Some((
-                                                    format!("已导出纯净备份并复制路径：{path}"),
+                                                    this.locale().f(
+                                                        "settings.backup_exported",
+                                                        &[("path", &path)],
+                                                    ),
                                                     BadgeTone::Success,
                                                 ));
                                             }
                                             Err(err) => {
                                                 this.toast = Some((
-                                                    format!("导出失败：{err}"),
+                                                    this.locale().f(
+                                                        "settings.export_failed",
+                                                        &[("err", &err)],
+                                                    ),
                                                     BadgeTone::Danger,
                                                 ));
                                             }
@@ -3035,7 +2928,7 @@ impl FuliAppView {
                             .child(
                                 secondary_button(
                                     "btn-close-free",
-                                    l.t(CopyKey::CloseAndFreeBtn),
+                                    l.s("common.close_and_free"),
                                     ControlSize::Md,
                                 )
                                 .on_click(cx.listener(
@@ -3100,12 +2993,12 @@ impl FuliAppView {
         let mut action_bar = div().flex().flex_wrap().gap(px(8.0));
         if item.status == KbItemStatus::Proposal {
             action_bar = action_bar.child(
-                primary_button("dr-confirm", l.t(CopyKey::ConfirmBtn), ControlSize::Sm).on_click(
+                primary_button("dr-confirm", l.s("common.confirm"), ControlSize::Sm).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.run_action(
                             "confirm_kb_item",
                             json!({ "id": id_confirm }),
-                            "已确认入库",
+                            this.locale().s("drawer.confirmed"),
                             cx,
                         );
                         this.detail_item = None;
@@ -3115,31 +3008,28 @@ impl FuliAppView {
         }
         action_bar = action_bar
             .child(
-                secondary_button("dr-promote", l.t(CopyKey::PromoteHardBtn), ControlSize::Sm)
+                secondary_button("dr-promote", l.s("common.make_hard_rule"), ControlSize::Sm)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run_action(
                             "promote_kb_to_hard_rule",
                             json!({ "id": id_promote, "agent_id": agent_for_promote }),
-                            "已一键升格为红线规矩，可在「记忆 · 偏好」查看",
+                            this.locale().s("drawer.promoted"),
                             cx,
                         );
                     })),
             )
             .child(
-                danger_button(
-                    "dr-deprecate",
-                    tr(l, "废弃条目", "Deprecate"),
-                    ControlSize::Sm,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.run_action(
-                        "deprecate_kb_item",
-                        json!({ "id": id_dep }),
-                        "已废弃（历史版本依然保留）",
-                        cx,
-                    );
-                    this.detail_item = None;
-                })),
+                danger_button("dr-deprecate", l.s("drawer.deprecate"), ControlSize::Sm).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.run_action(
+                            "deprecate_kb_item",
+                            json!({ "id": id_dep }),
+                            this.locale().s("drawer.deprecated"),
+                            cx,
+                        );
+                        this.detail_item = None;
+                    }),
+                ),
             );
 
         let mut content = div()
@@ -3153,7 +3043,7 @@ impl FuliAppView {
                         div()
                             .text_size(typography::control_size())
                             .font_weight(typography::WEIGHT_MEDIUM)
-                            .child(tr(l, "当前生效内容", "Current Content")),
+                            .child(l.s("drawer.current_content")),
                     )
                     .child(
                         div()
@@ -3168,11 +3058,7 @@ impl FuliAppView {
                     .font_weight(typography::WEIGHT_STRONG)
                     .child(format!(
                         "{} ({})",
-                        tr(
-                            l,
-                            "版本演化历史（旧版永不丢失）",
-                            "Version History (Immutable)"
-                        ),
+                        l.s("drawer.version_history"),
                         detail.versions.len()
                     )),
             );
@@ -3194,12 +3080,12 @@ impl FuliAppView {
             format!(
                 "v{} · {} {} · {} {}",
                 item.revision,
-                tr(l, "复用", "Reused"),
+                l.s("drawer.reused"),
                 item.reuse_count,
-                tr(l, "有用", "Helpful"),
+                l.s("drawer.helpful"),
                 item.helpful_count
             ),
-            secondary_button("drawer-close", l.t(CopyKey::CloseBtn), ControlSize::Sm)
+            secondary_button("drawer-close", l.s("common.close"), ControlSize::Sm)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.detail_item = None;
                     cx.notify();
@@ -3218,32 +3104,24 @@ impl FuliAppView {
         let (title, subtitle, body) = match self.active_modal {
             ActiveModal::None => unreachable!(),
             ActiveModal::NewAgent => (
-                tr(l, "新建 FULI Bot 档案", "New FULI Bot"),
-                tr(
-                    l,
-                    "自动配好专属知识库，并可绑定本地目录或 Git 仓库地址（支持多 worktree 自动归属）。",
-                    "Creates a primary KB and binds an optional directory or Git remote (unifies all worktrees).",
-                ),
+                l.s("modal.bot_title"),
+                l.s("modal.bot_subtitle"),
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
                     .child(form_field(
-                        tr(l, "项目名称", "Project Name"),
+                        l.s("modal.project_name"),
                         None,
                         text_input(&self.form_title, ControlSize::Md).into_any_element(),
                     ))
                     .child(form_field(
-                        tr(l, "一句话说明", "Short Description"),
+                        l.s("modal.short_description"),
                         None,
                         text_input(&self.form_body, ControlSize::Md).into_any_element(),
                     ))
                     .child(form_field(
-                        tr(
-                            l,
-                            "绑定目录或 Git 远程地址（可选）",
-                            "Directory or Git Remote (optional)",
-                        ),
+                        l.s("modal.bot_dir"),
                         Some(
                             if cfg!(windows) {
                                 "e.g. D:/workspace/my-app or git@github.com:user/repo.git"
@@ -3257,44 +3135,32 @@ impl FuliAppView {
                     .into_any_element(),
             ),
             ActiveModal::NewKnowledge => (
-                tr(l, "记一条知识（永久版本留痕）", "Add Versioned Knowledge"),
-                tr(
-                    l,
-                    "直接确认存入当前选中的知识库，立即支持中英双语检索。",
-                    "Saved as confirmed into the selected KB with immediate bilingual FTS5 indexing.",
-                ),
+                l.s("modal.knowledge_title"),
+                l.s("modal.knowledge_subtitle"),
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
                     .child(form_field(
-                        tr(l, "标题", "Title"),
+                        l.s("modal.title"),
                         None,
                         text_input(&self.form_title, ControlSize::Md).into_any_element(),
                     ))
                     .child(form_field(
-                        tr(l, "内容 / 避坑做法", "Body / Takeaway"),
+                        l.s("modal.knowledge_body"),
                         None,
                         text_input(&self.form_body, ControlSize::Md).into_any_element(),
                     ))
                     .child(form_field(
-                        tr(
-                            l,
-                            "检索别名 / 英文关键词（逗号分隔，可选）",
-                            "Search Aliases (comma-separated)",
-                        ),
-                        Some("e.g. release runbook, 上线步骤".into()),
+                        l.s("modal.knowledge_aliases"),
+                        Some(l.s("modal.knowledge_aliases_example").into()),
                         text_input(&self.form_extra, ControlSize::Md).into_any_element(),
                     ))
                     .into_any_element(),
             ),
             ActiveModal::NewRule => (
-                tr(l, "定一条规矩或习惯", "Add Rule or Preference"),
-                tr(
-                    l,
-                    "明确写下的规矩立即生效，软偏好永远盖不住红线规矩，随时可一键撤回。",
-                    "Explicit rules take effect immediately; preferences never override hard rules.",
-                ),
+                l.s("modal.rule_title"),
+                l.s("modal.rule_subtitle"),
                 div()
                     .flex()
                     .flex_col()
@@ -3307,7 +3173,7 @@ impl FuliAppView {
                             .child(
                                 segmented_tab(
                                     "m-scope-global",
-                                    tr(l, "个人全局", "Personal Global"),
+                                    l.s("modal.scope_global"),
                                     self.rule_scope == RuleScope::PersonalGlobal,
                                 )
                                 .on_click(cx.listener(
@@ -3320,7 +3186,7 @@ impl FuliAppView {
                             .child(
                                 segmented_tab(
                                     "m-scope-agent",
-                                    tr(l, "当前项目", "Project"),
+                                    l.s("modal.scope_project"),
                                     self.rule_scope == RuleScope::Agent,
                                 )
                                 .on_click(cx.listener(
@@ -3333,7 +3199,7 @@ impl FuliAppView {
                             .child(
                                 segmented_tab(
                                     "m-class-hard",
-                                    tr(l, "红线规矩", "Hard Rule"),
+                                    l.s("modal.hard_rule"),
                                     self.rule_class == ConstraintClass::HardRule,
                                 )
                                 .on_click(cx.listener(
@@ -3346,7 +3212,7 @@ impl FuliAppView {
                             .child(
                                 segmented_tab(
                                     "m-class-pref",
-                                    tr(l, "日常偏好", "Preference"),
+                                    l.s("modal.preference"),
                                     self.rule_class == ConstraintClass::Preference,
                                 )
                                 .on_click(cx.listener(
@@ -3358,46 +3224,42 @@ impl FuliAppView {
                             ),
                     )
                     .child(form_field(
-                        tr(l, "分类标识", "Rule Key"),
+                        l.s("modal.rule_key"),
                         Some("e.g. ui.shadows / git.branch / reply.style".into()),
                         text_input(&self.form_title, ControlSize::Md).into_any_element(),
                     ))
                     .child(form_field(
-                        tr(l, "具体要求", "Rule Content"),
+                        l.s("modal.rule_content"),
                         None,
                         text_input(&self.form_body, ControlSize::Md).into_any_element(),
                     ))
                     .child(form_field(
-                        tr(l, "原因备注（可选）", "Rationale (optional)"),
+                        l.s("modal.rule_reason"),
                         None,
                         text_input(&self.form_extra, ControlSize::Md).into_any_element(),
                     ))
                     .into_any_element(),
             ),
             ActiveModal::AskRoundtable => (
-                tr(l, "发起跨客户端圆桌问询", "Ask Another Client Session"),
-                tr(
-                    l,
-                    "按客户端名与会话 ID 定向投递，对方下次交互会自动看到或按原生会话只读唤起。",
-                    "Routes a read-only question to a target client session via Roundtable inbox.",
-                ),
+                l.s("modal.ask_title"),
+                l.s("modal.ask_subtitle"),
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
                     .child(form_field(
-                        tr(l, "目标客户端", "Target Client"),
+                        l.s("modal.target_client"),
                         Some("e.g. claude-code / codex / cursor".into()),
                         text_input(&self.form_title, ControlSize::Md).into_any_element(),
                     ))
                     .child(form_field(
-                        tr(l, "你想问什么？", "Question"),
+                        l.s("modal.question"),
                         None,
                         text_input(&self.form_body, ControlSize::Md).into_any_element(),
                     ))
                     .child(form_field(
-                        tr(l, "目标 Session ID（可选）", "Target Session ID (optional)"),
-                        Some("留空则投递到该客户端默认收件箱".into()),
+                        l.s("modal.target_session"),
+                        Some(l.s("modal.target_session_hint").into()),
                         text_input(&self.form_extra, ControlSize::Md).into_any_element(),
                     ))
                     .into_any_element(),
@@ -3408,14 +3270,15 @@ impl FuliAppView {
             .flex()
             .gap(px(8.0))
             .child(
-                secondary_button("modal-cancel", l.t(CopyKey::CancelBtn), ControlSize::Md)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                secondary_button("modal-cancel", l.s("common.cancel"), ControlSize::Md).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.active_modal = ActiveModal::None;
                         cx.notify();
-                    })),
+                    }),
+                ),
             )
             .child(
-                primary_button("modal-submit", l.t(CopyKey::SaveBtn), ControlSize::Md).on_click(
+                primary_button("modal-submit", l.s("common.save"), ControlSize::Md).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.submit_modal(cx);
                     }),
@@ -3461,7 +3324,7 @@ impl Render for FuliAppView {
                 vec![
                     spring_segment_slot(
                         "top-sub-clients",
-                        tr(l, "客户端", "Clients"),
+                        l.s("shell.clients"),
                         104.0,
                         self.settings_sub == SettingsSubTab::Clients,
                     )
@@ -3472,7 +3335,7 @@ impl Render for FuliAppView {
                     .into_any_element(),
                     spring_segment_slot(
                         "top-sub-audit",
-                        l.t(CopyKey::NavInspector),
+                        l.s("nav.inspector"),
                         104.0,
                         self.settings_sub == SettingsSubTab::Audit,
                     )
@@ -3483,7 +3346,7 @@ impl Render for FuliAppView {
                     .into_any_element(),
                     spring_segment_slot(
                         "top-sub-sys",
-                        tr(l, "系统", "System"),
+                        l.s("shell.system"),
                         104.0,
                         self.settings_sub == SettingsSubTab::System,
                     )
@@ -3497,13 +3360,9 @@ impl Render for FuliAppView {
         }
 
         let pill_text = if pending_total > 0 {
-            if l == Locale::ZhCn {
-                format!("有 {pending_total} 件事需要你")
-            } else {
-                format!("{pending_total} items need you")
-            }
+            l.f("shell.pending_count", &[("count", &pending_total)])
         } else {
-            tr(l, "一切清爽", "All clear").to_string()
+            l.s("shell.all_clear").to_string()
         };
 
         let running_tasks = self.running_concierge_count();
@@ -3528,7 +3387,7 @@ impl Render for FuliAppView {
                             .text_size(typography::meta_size())
                             .font_weight(typography::WEIGHT_MEDIUM)
                             .text_color(colors::ink())
-                            .child(format!("{running_tasks} 运行中")),
+                            .child(l.f("shell.running_count", &[("count", &running_tasks)])),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.concierge_sub = ConciergeSubTab::Commander;
@@ -3537,61 +3396,60 @@ impl Render for FuliAppView {
             );
         }
 
-        let top_right = top_right_row
-            .child(
-                status_pill_button("top-status-pill", pill_text, pending_total > 0).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.switch_tab(NavTab::Today, cx);
-                    }),
-                ),
-            )
-            .child(
-                top_icon_button("top-guide", "info", self.tour_step.is_some()).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.tour_step = if this.tour_step.is_some() {
-                            None
-                        } else {
-                            Some(0)
-                        };
-                        cx.notify();
-                    }),
-                ),
-            )
-            .child(
-                top_icon_button(
-                    "top-audit",
-                    "zap",
-                    self.tab == NavTab::Settings && self.settings_sub == SettingsSubTab::Audit,
+        let top_right =
+            top_right_row
+                .child(
+                    status_pill_button("top-status-pill", pill_text, pending_total > 0).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.switch_tab(NavTab::Today, cx);
+                        }),
+                    ),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings_sub = SettingsSubTab::Audit;
-                    this.switch_tab(NavTab::Settings, cx);
-                })),
-            )
-            .child(
-                top_icon_button("top-runlog", "list-clock", self.tab == NavTab::RunLog).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.switch_tab(NavTab::RunLog, cx);
-                    }),
-                ),
-            )
-            .child(
-                top_icon_button("top-refresh", "activity", false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.refresh(cx);
-                        let msg = tr(this.locale(), "已刷新最新本地状态", "Refreshed live state");
-                        this.push_toast(msg, BadgeTone::Success, cx);
-                    },
-                )),
-            )
-            .child(
-                top_icon_button("top-settings", "settings", self.tab == NavTab::Settings).on_click(
-                    cx.listener(|this, _, _, cx| {
+                .child(
+                    top_icon_button("top-guide", "info", self.tour_step.is_some()).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.tour_step = if this.tour_step.is_some() {
+                                None
+                            } else {
+                                Some(0)
+                            };
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    top_icon_button(
+                        "top-audit",
+                        "zap",
+                        self.tab == NavTab::Settings && self.settings_sub == SettingsSubTab::Audit,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings_sub = SettingsSubTab::Audit;
                         this.switch_tab(NavTab::Settings, cx);
-                    }),
-                ),
-            )
-            .into_any_element();
+                    })),
+                )
+                .child(
+                    top_icon_button("top-runlog", "list-clock", self.tab == NavTab::RunLog)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.switch_tab(NavTab::RunLog, cx);
+                        })),
+                )
+                .child(
+                    top_icon_button("top-refresh", "activity", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.refresh(cx);
+                            let msg = this.locale().s("shell.refreshed");
+                            this.push_toast(msg, BadgeTone::Success, cx);
+                        },
+                    )),
+                )
+                .child(
+                    top_icon_button("top-settings", "settings", self.tab == NavTab::Settings)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.switch_tab(NavTab::Settings, cx);
+                        })),
+                )
+                .into_any_element();
 
         let dock_idx = match self.tab {
             NavTab::Today => 0,
@@ -3673,63 +3531,36 @@ impl Render for FuliAppView {
             let (anchor, badge, title, desc) = match step {
                 0 => (
                     TourAnchor::TopLeft,
-                    tr(l, "引导 1/3 · 工作台", "Tour 1/3 · Workbench"),
-                    tr(
-                        l,
-                        "一眼看清攒下的习惯和复利曲线",
-                        "Your compounding at a glance",
-                    ),
-                    tr(
-                        l,
-                        "左侧固定展示一共攒下的习惯和经验，右侧列出真正需要你拍板的红线冲突和各项目近况。",
-                        "The left card stays anchored on your compounding trend; the right stream surfaces only real calls.",
-                    ),
+                    l.s("tour.step1_title"),
+                    l.s("tour.step1_heading"),
+                    l.s("tour.step1_body"),
                 ),
                 1 => (
                     TourAnchor::BottomLeftAboveDock,
-                    tr(l, "引导 2/3 · 弹簧悬浮导航", "Tour 2/3 · Floating Dock"),
-                    tr(
-                        l,
-                        "左下角 5 图标随时切换项目与关系图谱",
-                        "5 icons glide smoothly on springs",
-                    ),
-                    tr(
-                        l,
-                        "点第 4 个网络图标可以进入「项目关系图谱」，一眼看清谁能共享谁的知识、直接一键确认或断开连线。",
-                        "Click the 4th icon to open the Project Relationship Map and authorize cross-KB links in 1 click.",
-                    ),
+                    l.s("tour.step2_title"),
+                    l.s("tour.step2_heading"),
+                    l.s("tour.step2_body"),
                 ),
                 _ => (
                     TourAnchor::TopRight,
-                    tr(
-                        l,
-                        "引导 3/3 · 零黑盒与设置",
-                        "Tour 3/3 · Transparent AI Context",
-                    ),
-                    tr(
-                        l,
-                        "点闪电看「AI 收到过什么」，点齿轮管接入",
-                        "See what AI received & manage clients",
-                    ),
-                    tr(
-                        l,
-                        "所有客户端接入前都会自动备份原配置；关掉本窗口后显存会立刻归零，后台托盘继续 10 MiB 静默运行。",
-                        "Every client edit backs up your config first; closing this window frees 100% of GPU RAM immediately.",
-                    ),
+                    l.s("tour.step3_title"),
+                    l.s("tour.step3_heading"),
+                    l.s("tour.step3_body"),
                 ),
             };
             let mut ctrls = div().flex().items_center().gap(px(6.0));
             if step > 0 {
                 ctrls = ctrls.child(
-                    ghost_button("app-tour-prev", tr(l, "上一步", "Back"), ControlSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    ghost_button("app-tour-prev", l.s("tour.back"), ControlSize::Sm).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.tour_step = this.tour_step.map(|s| s.saturating_sub(1));
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 );
             } else {
                 ctrls = ctrls.child(
-                    ghost_button("app-tour-skip", tr(l, "跳过", "Skip"), ControlSize::Sm).on_click(
+                    ghost_button("app-tour-skip", l.s("tour.skip"), ControlSize::Sm).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.tour_step = None;
                             cx.notify();
@@ -3739,19 +3570,21 @@ impl Render for FuliAppView {
             }
             if step < 2 {
                 ctrls = ctrls.child(
-                    primary_button("app-tour-next", tr(l, "下一步", "Next"), ControlSize::Sm)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    primary_button("app-tour-next", l.s("tour.next"), ControlSize::Sm).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.tour_step = Some(step + 1);
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 );
             } else {
                 ctrls = ctrls.child(
-                    primary_button("app-tour-done", tr(l, "知道了", "Got it"), ControlSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    primary_button("app-tour-done", l.s("tour.done"), ControlSize::Sm).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.tour_step = None;
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 );
             }
 

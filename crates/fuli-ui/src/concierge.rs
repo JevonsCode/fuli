@@ -21,23 +21,23 @@ use gpui_kit::*;
 use serde_json::json;
 
 use crate::state::{ConciergeRoutePreviewData, dispatch_ui_action, session_resume_command};
-use crate::{ConciergeSubTab, FuliAppView, tr};
+use crate::{ConciergeSubTab, FuliAppView};
 
-fn client_label(client: &str) -> &'static str {
+fn client_label(l: Locale, client: &str) -> &'static str {
     match client.to_lowercase().as_str() {
         "claude" | "claude-code" | "claude_code" => "Claude Code",
         "codex" => "Codex",
         "opencode" | "open-code" | "open_code" => "OpenCode",
         "cursor" => "Cursor",
-        "fuli-concierge" => "FULI 大管家",
-        _ => "AI 客户端",
+        "fuli-concierge" => l.s("concierge.fuli_concierge"),
+        _ => l.s("concierge.ai_client"),
     }
 }
 
-fn short_sess(sid: &str) -> String {
+fn short_sess(l: Locale, sid: &str) -> String {
     let s = sid.trim();
     if s.is_empty() || s == "*" || s == "default" {
-        "新会话 / 自动匹配".to_string()
+        l.s("concierge.new_session_auto").to_string()
     } else if s.chars().count() <= 12 {
         s.to_string()
     } else {
@@ -47,10 +47,10 @@ fn short_sess(sid: &str) -> String {
 
 fn mode_label(l: Locale, mode: &str) -> &'static str {
     match mode {
-        "memory_answer" => tr(l, "0 Token 记忆直答", "0-Token Memory Answer"),
-        "resume_latest_session" => tr(l, "续跑最近会话", "Resume Latest Session"),
-        "switch_client_handoff" => tr(l, "跨客户端接力", "Cross-Client Handoff"),
-        _ => tr(l, "投递收件箱（下轮捎带）", "Inbox Piggyback"),
+        "memory_answer" => l.s("concierge.mode_memory_answer"),
+        "resume_latest_session" => l.s("concierge.mode_resume_session"),
+        "switch_client_handoff" => l.s("concierge.mode_handoff"),
+        _ => l.s("concierge.mode_inbox"),
     }
 }
 
@@ -76,11 +76,7 @@ impl FuliAppView {
     pub(crate) fn request_concierge_preview(&mut self, cx: &mut Context<Self>) {
         let prompt = self.concierge_input.read(cx).value().trim().to_string();
         if prompt.is_empty() {
-            let msg = tr(
-                self.locale(),
-                "先跟大管家说一句话，比如「看看所有项目最近在干嘛」",
-                "Tell the Concierge what you want to do first",
-            );
+            let msg = self.locale().s("concierge.need_prompt");
             self.push_toast(msg, BadgeTone::Warning, cx);
             return;
         }
@@ -108,11 +104,17 @@ impl FuliAppView {
                     cx.notify();
                 }
                 Err(err) => {
-                    self.push_toast(format!("解析路由预览失败：{err}"), BadgeTone::Danger, cx);
+                    let msg = self
+                        .locale()
+                        .f("concierge.preview_parse_failed", &[("err", &err)]);
+                    self.push_toast(msg, BadgeTone::Danger, cx);
                 }
             },
             Err(err) => {
-                self.push_toast(format!("路由预览失败：{err}"), BadgeTone::Danger, cx);
+                let msg = self
+                    .locale()
+                    .f("concierge.preview_failed", &[("err", &err)]);
+                self.push_toast(msg, BadgeTone::Danger, cx);
             }
         }
     }
@@ -124,11 +126,7 @@ impl FuliAppView {
             .map(|p| p.prompt.clone())
             .unwrap_or_else(|| self.concierge_input.read(cx).value().trim().to_string());
         if prompt.is_empty() {
-            let msg = tr(
-                self.locale(),
-                "先输入指令再派发给大管家",
-                "Enter a request before dispatching",
-            );
+            let msg = self.locale().s("concierge.need_request");
             self.push_toast(msg, BadgeTone::Warning, cx);
             return;
         }
@@ -165,13 +163,9 @@ impl FuliAppView {
                 self.concierge_was_corrected = false;
                 self.refresh(cx);
                 let msg = if is_async {
-                    tr(
-                        self.locale(),
-                        "大管家已派发到后台执行，右侧可实时查看进度",
-                        "Dispatched live — watch progress in Running Tasks",
-                    )
+                    self.locale().s("concierge.dispatched_async")
                 } else {
-                    tr(self.locale(), "大管家已完成处理", "Concierge completed")
+                    self.locale().s("concierge.completed")
                 };
                 self.push_toast(msg, BadgeTone::Success, cx);
                 if is_async || self.running_concierge_count() > 0 {
@@ -179,7 +173,10 @@ impl FuliAppView {
                 }
             }
             Err(err) => {
-                self.push_toast(format!("派发失败：{err}"), BadgeTone::Danger, cx);
+                let msg = self
+                    .locale()
+                    .f("concierge.dispatch_failed", &[("err", &err)]);
+                self.push_toast(msg, BadgeTone::Danger, cx);
             }
         }
     }
@@ -195,19 +192,19 @@ impl FuliAppView {
                 let imported = val["imported"].as_u64().unwrap_or(0);
                 let matched = val["matched_bots"].as_u64().unwrap_or(0);
                 self.refresh(cx);
-                let msg = if self.locale() == Locale::ZhCn {
-                    format!(
-                        "已扫描本机 {scanned} 条会话 · 新导入 {imported} 条 · 自动归属 {matched} 条"
-                    )
-                } else {
-                    format!(
-                        "Scanned {scanned} local sessions · {imported} imported · {matched} matched"
-                    )
-                };
+                let msg = self.locale().f(
+                    "concierge.sync_result",
+                    &[
+                        ("scanned", &scanned),
+                        ("imported", &imported),
+                        ("matched", &matched),
+                    ],
+                );
                 self.push_toast(msg, BadgeTone::Success, cx);
             }
             Err(err) => {
-                self.push_toast(format!("扫描本地会话失败：{err}"), BadgeTone::Danger, cx);
+                let msg = self.locale().f("concierge.sync_failed", &[("err", &err)]);
+                self.push_toast(msg, BadgeTone::Danger, cx);
             }
         }
     }
@@ -277,13 +274,9 @@ impl FuliAppView {
             ConciergeSubTab::Inbox => 1,
         };
         let inbox_label = if unread_inbox > 0 {
-            if l == Locale::ZhCn {
-                format!("圆桌信箱 ({unread_inbox})")
-            } else {
-                format!("Inbox ({unread_inbox})")
-            }
+            l.f("concierge.inbox_unread", &[("count", &unread_inbox)])
         } else {
-            tr(l, "圆桌信箱", "Roundtable Inbox").to_string()
+            l.s("concierge.roundtable_inbox").to_string()
         };
 
         let header_bar = div()
@@ -298,7 +291,7 @@ impl FuliAppView {
                 vec![
                     spring_segment_slot(
                         "concierge-tab-main",
-                        tr(l, "FULI 大管家", "FULI Concierge"),
+                        l.s("concierge.fuli_concierge"),
                         132.0,
                         self.concierge_sub == ConciergeSubTab::Commander,
                     )
@@ -328,12 +321,12 @@ impl FuliAppView {
                     .child(tag_chip(format!(
                         "{} {}",
                         self.status.data.bot_session_ledgers.len(),
-                        tr(l, "个 FULI Bot", "FULI Bots")
+                        l.s("concierge.bots_unit")
                     )))
                     .child(tag_chip(format!(
                         "{} {}",
                         self.status.data.sessions.len(),
-                        tr(l, "条已记会话", "Sessions")
+                        l.s("concierge.sessions_unit")
                     ))),
             );
 
@@ -378,29 +371,16 @@ impl FuliAppView {
         };
 
         let status_headline = if running > 0 {
-            if l == Locale::ZhCn {
-                format!("正在协同执行 {running} 项任务，完成后自动汇报")
-            } else {
-                format!("Orchestrating {running} live task(s)...")
-            }
+            l.f("concierge.status_running", &[("count", &running)])
         } else if self.concierge_preview.is_some() {
-            tr(
-                l,
-                "已为你规划好项目、工作目录与会话，确认无误即可派发（错了点一下就能改）",
-                "Route ready — confirm or click any Bot / Client pill to adjust",
-            )
-            .to_string()
-        } else if l == Locale::ZhCn {
-            format!(
-                "只跟我说话就行 · 我记着 {} 个 FULI Bot 和 {} 条会话上下文",
-                data.bot_session_ledgers.len(),
-                data.sessions.len()
-            )
+            l.s("concierge.status_preview").to_string()
         } else {
-            format!(
-                "One calm entry point across {} FULI Bots & {} remembered sessions",
-                data.bot_session_ledgers.len(),
-                data.sessions.len()
+            l.f(
+                "concierge.status_idle",
+                &[
+                    ("bots", &data.bot_session_ledgers.len()),
+                    ("sessions", &data.sessions.len()),
+                ],
             )
         };
 
@@ -426,15 +406,15 @@ impl FuliAppView {
                                     .text_size(px(17.0))
                                     .font_weight(typography::WEIGHT_STRONG)
                                     .text_color(colors::ink())
-                                    .child(tr(l, "FULI 大管家", "FULI Concierge")),
+                                    .child(l.s("concierge.fuli_concierge")),
                             )
                             .child(status_badge(
                                 if running > 0 {
-                                    tr(l, "执行中", "Running")
+                                    l.s("concierge.running")
                                 } else if self.concierge_preview.is_some() {
-                                    tr(l, "待确认分配", "Preview Ready")
+                                    l.s("concierge.preview_ready")
                                 } else {
-                                    tr(l, "随时待命", "Ready")
+                                    l.s("concierge.ready")
                                 },
                                 if running > 0 {
                                     BadgeTone::Warning
@@ -455,7 +435,7 @@ impl FuliAppView {
 
         let preview_btn = secondary_button(
             "btn-concierge-preview",
-            tr(l, "预览分配", "Preview"),
+            l.s("concierge.preview"),
             ControlSize::Lg,
         )
         .on_click(cx.listener(|this, _, _, cx| {
@@ -468,7 +448,7 @@ impl FuliAppView {
         }));
         let send_btn = primary_button(
             "btn-concierge-send",
-            tr(l, "直接派发", "Dispatch"),
+            l.s("concierge.dispatch"),
             ControlSize::Lg,
         )
         .on_click(cx.listener(|this, _, window, cx| {
@@ -492,28 +472,18 @@ impl FuliAppView {
             .child(
                 ghost_button(
                     "qp-overview",
-                    tr(l, "✦ 看看所有项目最近在干嘛", "✦ Status of all projects"),
+                    l.s("concierge.quick_overview"),
                     ControlSize::Sm,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.prefill_concierge_prompt(
-                        "看看所有项目最近在干嘛",
-                        None,
-                        None,
-                        None,
-                        window,
-                        cx,
-                    );
+                    let prompt = this.locale().s("concierge.prompt_overview");
+                    this.prefill_concierge_prompt(prompt, None, None, None, window, cx);
                 })),
             )
             .child(
                 ghost_button(
                     "qp-switch-codex",
-                    tr(
-                        l,
-                        "⇄ 切到 Codex 继续最近项目",
-                        "⇄ Switch latest Bot to Codex",
-                    ),
+                    l.s("concierge.quick_switch_codex"),
                     ControlSize::Sm,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -523,11 +493,13 @@ impl FuliAppView {
                         .bot_session_ledgers
                         .first()
                         .map(|b| (b.agent_id.clone(), b.agent_name.clone()));
+                    let l = this.locale();
                     let (aid, prompt) = match top_bot {
-                        Some((id, name)) => {
-                            (Some(id), format!("切到 Codex 继续推进 {name} 的当前工作线"))
-                        }
-                        None => (None, "切到 Codex 继续最近的工作线".to_string()),
+                        Some((id, name)) => (
+                            Some(id),
+                            l.f("concierge.prompt_switch_codex_bot", &[("name", &name)]),
+                        ),
+                        None => (None, l.s("concierge.prompt_switch_codex").to_string()),
                     };
                     this.prefill_concierge_prompt(
                         &prompt,
@@ -542,11 +514,7 @@ impl FuliAppView {
             .child(
                 ghost_button(
                     "qp-resume-claude",
-                    tr(
-                        l,
-                        "↻ 续跑 Claude Code 最近会话",
-                        "↻ Resume latest Claude session",
-                    ),
+                    l.s("concierge.quick_resume_claude"),
                     ControlSize::Sm,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -562,10 +530,11 @@ impl FuliAppView {
                                 )
                             })
                     });
+                    let l = this.locale();
                     match found {
                         Some((aid, name, sid)) => {
                             this.prefill_concierge_prompt(
-                                &format!("继续 {name} 上次的进展，先简短汇报当前卡点"),
+                                &l.f("concierge.prompt_resume_claude_bot", &[("name", &name)]),
                                 Some(aid),
                                 Some("claude-code".to_string()),
                                 Some(sid),
@@ -575,7 +544,7 @@ impl FuliAppView {
                         }
                         None => {
                             this.prefill_concierge_prompt(
-                                "检查最近的进展和待办事项",
+                                l.s("concierge.prompt_check_progress"),
                                 None,
                                 Some("claude-code".to_string()),
                                 None,
@@ -609,21 +578,17 @@ impl FuliAppView {
         let mut feed_rows = div().flex().flex_col().gap(px(10.0));
         if data.concierge_tasks.is_empty() {
             feed_rows = feed_rows.child(empty_state(
-                tr(l, "大管家对话记录还是空的", "No Concierge dispatches yet"),
-                tr(
-                    l,
-                    "发一句话试一下：你可以直接问全局进度（0 Token 秒答），也可以指定任意项目或一键切换执行客户端。",
-                    "Try asking for a global status overview (0 tokens), or route a task to any FULI Bot and switch clients seamlessly.",
-                ),
+                l.s("concierge.feed_empty"),
+                l.s("concierge.feed_empty_hint"),
             ));
         } else {
             for (idx, task) in data.concierge_tasks.iter().enumerate() {
                 let is_running = task.status == "running" || task.status == "queued";
                 let (st_label, st_tone) = match task.status.as_str() {
-                    "running" | "queued" => (tr(l, "运行中", "Running"), BadgeTone::Warning),
-                    "completed" => (tr(l, "已完成", "Done"), BadgeTone::Success),
-                    "needs_attention" => (tr(l, "已入收件箱", "Queued Inbox"), BadgeTone::Gold),
-                    _ => (tr(l, "需重试", "Failed"), BadgeTone::Danger),
+                    "running" | "queued" => (l.s("concierge.task_running"), BadgeTone::Warning),
+                    "completed" => (l.s("concierge.done"), BadgeTone::Success),
+                    "needs_attention" => (l.s("concierge.queued_inbox"), BadgeTone::Gold),
+                    _ => (l.s("concierge.failed"), BadgeTone::Danger),
                 };
                 let task_id = task.id.clone();
                 let task_prompt = task.prompt.clone();
@@ -642,20 +607,23 @@ impl FuliAppView {
                     .child(tag_chip(format!("Bot: {}", task.agent_name)))
                     .child(tag_chip(format!(
                         "{} · {}",
-                        client_label(&task.target_client),
-                        short_sess(&task.target_session_id)
+                        client_label(l, &task.target_client),
+                        short_sess(l, &task.target_session_id)
                     )))
                     .child(tag_chip(mode_label(l, &task.mode)));
 
                 if let Some(ref prev_cli) = task.switched_from_client {
                     meta_bar = meta_bar.child(status_badge(
-                        format!("从 {} 接力", client_label(prev_cli)),
+                        l.f(
+                            "concierge.handoff_from",
+                            &[("client", &client_label(l, prev_cli))],
+                        ),
                         BadgeTone::Gold,
                     ));
                 }
                 if task.was_corrected {
                     meta_bar = meta_bar.child(status_badge(
-                        tr(l, "已记住纠偏", "Learned Correction"),
+                        l.s("concierge.learned_correction"),
                         BadgeTone::Success,
                     ));
                 }
@@ -724,7 +692,7 @@ impl FuliAppView {
                         div().flex().flex_wrap().items_center().gap(px(6.0)).child(
                             ghost_button(
                                 format!("btn-retry-{}", task.id),
-                                tr(l, "↻ 重新预演/派发", "↻ Re-run"),
+                                l.s("concierge.re_run"),
                                 ControlSize::Sm,
                             )
                             .on_click(cx.listener(
@@ -746,9 +714,9 @@ impl FuliAppView {
                             ghost_button(
                                 format!("btn-corr-toggle-{}", task.id),
                                 if is_correcting {
-                                    tr(l, "收起纠偏", "Close")
+                                    l.s("concierge.hide_correction")
                                 } else {
-                                    tr(l, "派错项目了？点此纠正", "Wrong project? Correct")
+                                    l.s("concierge.correct_route")
                                 },
                                 ControlSize::Sm,
                             )
@@ -796,13 +764,10 @@ impl FuliAppView {
                                         this.concierge_input
                                             .update(cx, |s, cx| s.set_value(&p_clone, window, cx));
                                         this.request_concierge_preview(cx);
-                                        this.push_toast(
-                                            format!(
-                                                "已记住这类指令属于「{bname}」，下方可一键重派"
-                                            ),
-                                            BadgeTone::Success,
-                                            cx,
-                                        );
+                                        let msg = this
+                                            .locale()
+                                            .f("concierge.correction_learned", &[("bot", &bname)]);
+                                        this.push_toast(msg, BadgeTone::Success, cx);
                                     },
                                 )),
                             );
@@ -822,10 +787,7 @@ impl FuliAppView {
 
         stage_items = stage_items.child(
             section_card()
-                .child(section_header(
-                    tr(l, "大管家派发与汇报记录", "Concierge Dispatch Feed"),
-                    None,
-                ))
+                .child(section_header(l.s("concierge.feed_title"), None))
                 .child(feed_rows),
         );
 
@@ -847,9 +809,12 @@ impl FuliAppView {
         let data = &self.status.data;
 
         let conf_text = if preview.auto_detected {
-            format!("自动判断 · {}% 把握", preview.confidence)
+            l.f(
+                "concierge.auto_confidence",
+                &[("percent", &preview.confidence)],
+            )
         } else {
-            tr(l, "已按你手动指定的项目锁定", "Locked to your choice").to_string()
+            l.s("concierge.locked_choice").to_string()
         };
 
         let mut bot_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
@@ -890,9 +855,9 @@ impl FuliAppView {
                 .find(|c| c.client == *cli)
                 .is_some_and(|c| c.cli_available);
             let label = if cli_ready {
-                format!("{} ●", client_label(cli))
+                format!("{} ●", client_label(l, cli))
             } else {
-                client_label(cli).to_string()
+                client_label(l, cli).to_string()
             };
             let btn = if is_sel {
                 primary_button(format!("prev-cli-{cli}"), label, ControlSize::Sm)
@@ -908,12 +873,9 @@ impl FuliAppView {
         }
 
         let modes = [
-            ("memory_answer", tr(l, "先 0 Token 查记忆", "Memory First")),
-            (
-                "resume_latest_session",
-                tr(l, "续跑/拉起 CLI", "Run CLI Session"),
-            ),
-            ("queue_client_inbox", tr(l, "放进收件箱", "Queue Inbox")),
+            ("memory_answer", l.s("concierge.memory_first")),
+            ("resume_latest_session", l.s("concierge.run_cli_session")),
+            ("queue_client_inbox", l.s("concierge.queue_inbox")),
         ];
         let mut mode_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
         for (m_key, m_lbl) in modes {
@@ -941,21 +903,13 @@ impl FuliAppView {
                 div()
                     .text_size(typography::meta_size())
                     .text_color(colors::muted())
-                    .child(tr(l, "执行权限：", "Safety:")),
+                    .child(l.s("concierge.safety")),
             )
             .child(
                 if !self.concierge_allow_write {
-                    primary_button(
-                        "prev-safe-ro",
-                        tr(l, "只读安全（默认）", "Read-Only (Default)"),
-                        ControlSize::Sm,
-                    )
+                    primary_button("prev-safe-ro", l.s("concierge.read_only"), ControlSize::Sm)
                 } else {
-                    ghost_button(
-                        "prev-safe-ro",
-                        tr(l, "只读安全（默认）", "Read-Only (Default)"),
-                        ControlSize::Sm,
-                    )
+                    ghost_button("prev-safe-ro", l.s("concierge.read_only"), ControlSize::Sm)
                 }
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.concierge_allow_write = false;
@@ -966,13 +920,13 @@ impl FuliAppView {
                 if self.concierge_allow_write {
                     primary_button(
                         "prev-safe-rw",
-                        tr(l, "允许改项目代码", "Allow Workspace Writes"),
+                        l.s("concierge.allow_writes"),
                         ControlSize::Sm,
                     )
                 } else {
                     ghost_button(
                         "prev-safe-rw",
-                        tr(l, "允许改项目代码", "Allow Workspace Writes"),
+                        l.s("concierge.allow_writes"),
                         ControlSize::Sm,
                     )
                 }
@@ -983,12 +937,9 @@ impl FuliAppView {
             );
 
         let cli_status_badge = if preview.client_cli_available {
-            status_badge(tr(l, "本机 CLI 就绪", "CLI Ready"), BadgeTone::Success)
+            status_badge(l.s("concierge.cli_ready"), BadgeTone::Success)
         } else {
-            status_badge(
-                tr(l, "未检出 CLI · 将走收件箱", "No CLI · Inbox Fallback"),
-                BadgeTone::Warning,
-            )
+            status_badge(l.s("concierge.cli_missing"), BadgeTone::Warning)
         };
 
         let mut session_box = inset_panel()
@@ -1007,9 +958,9 @@ impl FuliAppView {
                             .text_color(colors::ink())
                             .child(format!(
                                 "{}：{} ({})",
-                                tr(l, "将接续的会话", "Target Session"),
-                                client_label(&preview.target_client),
-                                short_sess(&preview.target_session_id)
+                                l.s("concierge.target_session"),
+                                client_label(l, &preview.target_client),
+                                short_sess(l, &preview.target_session_id)
                             )),
                     )
                     .child(
@@ -1040,7 +991,7 @@ impl FuliAppView {
                 div()
                     .text_size(typography::meta_size())
                     .text_color(colors::muted())
-                    .child(format!("{}：{wd}", tr(l, "工作目录", "Working Dir"))),
+                    .child(format!("{}：{wd}", l.s("concierge.working_dir"))),
             );
         }
 
@@ -1063,11 +1014,7 @@ impl FuliAppView {
                                     .text_size(typography::control_size())
                                     .font_weight(typography::WEIGHT_STRONG)
                                     .text_color(colors::ink())
-                                    .child(tr(
-                                        l,
-                                        "先给你看派发方案 · 错了点一下就能改",
-                                        "Route Preview — click any pill to adjust",
-                                    )),
+                                    .child(l.s("concierge.preview_title")),
                             ),
                     )
                     .child(status_badge(
@@ -1095,7 +1042,7 @@ impl FuliAppView {
                             .text_size(typography::meta_size())
                             .font_weight(typography::WEIGHT_MEDIUM)
                             .text_color(colors::muted())
-                            .child(tr(l, "1. 执行项目（FULI Bot）", "1. Target FULI Bot")),
+                            .child(l.s("concierge.step_target_bot")),
                     )
                     .child(bot_pills),
             )
@@ -1109,11 +1056,7 @@ impl FuliAppView {
                             .text_size(typography::meta_size())
                             .font_weight(typography::WEIGHT_MEDIUM)
                             .text_color(colors::muted())
-                            .child(tr(
-                                l,
-                                "2. 执行客户端（带 ● 表示本机 CLI 就绪，随时可切）",
-                                "2. Execution Client (● = local CLI ready)",
-                            )),
+                            .child(l.s("concierge.step_client")),
                     )
                     .child(client_pills),
             )
@@ -1122,11 +1065,7 @@ impl FuliAppView {
 
         if preview.can_answer_from_memory {
             card = card.child(status_badge(
-                tr(
-                    l,
-                    "✦ 记忆库已有现成答案 · 可 0 Token 直接回复，不打扰运行中会话",
-                    "✦ Memory hit ready — can answer in 0 tokens without waking live sessions",
-                ),
+                l.s("concierge.memory_hit"),
                 BadgeTone::Success,
             ));
         }
@@ -1147,11 +1086,7 @@ impl FuliAppView {
                             .text_size(typography::meta_size())
                             .font_weight(typography::WEIGHT_STRONG)
                             .text_color(colors::gold())
-                            .child(tr(
-                                l,
-                                "⇄ 跨端无缝切换 · 将自动携带以下精简进度与红线（不灌流水账）",
-                                "⇄ Cross-Client Switch · Compact Handoff Brief",
-                            )),
+                            .child(l.s("concierge.handoff_brief")),
                     )
                     .child(
                         div()
@@ -1175,22 +1110,18 @@ impl FuliAppView {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            ghost_button(
-                                "btn-prev-cancel",
-                                tr(l, "取消", "Cancel"),
-                                ControlSize::Md,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.concierge_preview = None;
-                                this.concierge_was_corrected = false;
-                                this.concierge_allow_write = false;
-                                cx.notify();
-                            })),
+                            ghost_button("btn-prev-cancel", l.s("common.cancel"), ControlSize::Md)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.concierge_preview = None;
+                                    this.concierge_was_corrected = false;
+                                    this.concierge_allow_write = false;
+                                    cx.notify();
+                                })),
                         )
                         .child(
                             primary_button(
                                 "btn-prev-confirm",
-                                tr(l, "确认并派发", "Confirm & Dispatch"),
+                                l.s("concierge.confirm_dispatch"),
                                 ControlSize::Md,
                             )
                             .on_click(cx.listener(
@@ -1224,22 +1155,14 @@ impl FuliAppView {
                                     .text_size(typography::control_size())
                                     .font_weight(typography::WEIGHT_MEDIUM)
                                     .text_color(colors::ink())
-                                    .child(tr(
-                                        l,
-                                        "当前安静运行，无阻塞任务",
-                                        "All quiet — no running tasks",
-                                    )),
+                                    .child(l.s("concierge.no_running")),
                             ),
                     )
                     .child(
                         div()
                             .text_size(typography::meta_size())
                             .text_color(colors::muted())
-                            .child(tr(
-                                l,
-                                "在左侧发一句话，这里会实时显示每个正在跑的任务阶段、所属 Bot 与会话。",
-                                "Dispatch anything on the left to see live running steps, Bots, and sessions here.",
-                            )),
+                            .child(l.s("concierge.no_running_hint")),
                     ),
             );
         } else {
@@ -1281,7 +1204,7 @@ impl FuliAppView {
                                                 .child(task.agent_name.clone()),
                                         ),
                                 )
-                                .child(tag_chip(client_label(&task.target_client))),
+                                .child(tag_chip(client_label(l, &task.target_client))),
                         )
                         .child(
                             div()
@@ -1310,11 +1233,7 @@ impl FuliAppView {
                 div()
                     .text_size(typography::meta_size())
                     .text_color(colors::muted())
-                    .child(tr(
-                        l,
-                        "还没有注册任何 FULI Bot，去「项目」页新建后会自动出现在这里。",
-                        "No FULI Bots yet — create one in Projects to see its sessions here.",
-                    )),
+                    .child(l.s("concierge.no_bots_hint")),
             );
         } else {
             for ledger in &data.bot_session_ledgers {
@@ -1335,21 +1254,24 @@ impl FuliAppView {
                 let session_line = match &ledger.latest_session {
                     Some(s) => format!(
                         "{} ({}) · {}",
-                        client_label(&s.client_id),
-                        short_sess(&s.session_id),
+                        client_label(l, &s.client_id),
+                        short_sess(l, &s.session_id),
                         s.summary
                     ),
-                    None => {
-                        tr(l, "暂无历史会话 · 点右上角可扫描导入", "No sessions yet").to_string()
-                    }
+                    None => l.s("concierge.no_sessions_yet").to_string(),
                 };
 
                 let ws_line = match (
                     &ledger.active_workstream_title,
                     &ledger.active_workstream_state,
                 ) {
-                    (Some(title), Some(st)) => Some(format!("工作线「{title}」：{st}")),
-                    (Some(title), None) => Some(format!("进行中工作线：{title}")),
+                    (Some(title), Some(st)) => Some(l.f(
+                        "concierge.workstream_state",
+                        &[("title", title), ("state", st)],
+                    )),
+                    (Some(title), None) => {
+                        Some(l.f("concierge.workstream_active", &[("title", title)]))
+                    }
                     _ => None,
                 };
 
@@ -1361,7 +1283,7 @@ impl FuliAppView {
                 let aid_switch = aid.clone();
                 let aname_switch = aname.clone();
                 let alt_cli = pick_alternate_client(&latest_cli).to_string();
-                let alt_cli_label = client_label(&alt_cli);
+                let alt_cli_label = client_label(l, &alt_cli);
 
                 let mut row = inset_panel()
                     .gap(px(6.0))
@@ -1394,7 +1316,7 @@ impl FuliAppView {
                             .child(tag_chip(format!(
                                 "{} {}",
                                 ledger.recent_sessions.len(),
-                                tr(l, "会话", "sess")
+                                l.s("concierge.session_short")
                             ))),
                     )
                     .child(
@@ -1422,13 +1344,16 @@ impl FuliAppView {
                     .child(
                         secondary_button(
                             format!("btn-radar-resume-{}", ledger.agent_id),
-                            tr(l, "续跑最近会话", "Resume Latest"),
+                            l.s("concierge.resume_latest"),
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.prefill_concierge_prompt(
-                                    &format!("继续 {aname_resume} 最近会话的工作"),
+                                    &this.locale().f(
+                                        "concierge.prompt_resume_bot",
+                                        &[("name", &aname_resume)],
+                                    ),
                                     Some(aid_resume.clone()),
                                     Some(cli_resume.clone()),
                                     sid_resume.clone(),
@@ -1441,14 +1366,15 @@ impl FuliAppView {
                     .child(
                         ghost_button(
                             format!("btn-radar-switch-{}", ledger.agent_id),
-                            format!("切到 {alt_cli_label}"),
+                            l.f("concierge.switch_to", &[("client", &alt_cli_label)]),
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.prefill_concierge_prompt(
-                                    &format!(
-                                        "切到 {alt_cli_label} 继续推进 {aname_switch} 的工作线"
+                                    &this.locale().f(
+                                        "concierge.prompt_switch_bot",
+                                        &[("client", &alt_cli_label), ("name", &aname_switch)],
                                     ),
                                     Some(aid_switch.clone()),
                                     Some(alt_cli.clone()),
@@ -1465,16 +1391,12 @@ impl FuliAppView {
                     btn_row = btn_row.child(
                         ghost_button(
                             format!("btn-radar-copy-{}", ledger.agent_id),
-                            tr(l, "复制命令", "Copy CLI"),
+                            l.s("concierge.copy_cli"),
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(cmd_str.clone()));
-                            let msg = tr(
-                                this.locale(),
-                                "已复制原生会话续接命令到剪贴板",
-                                "Copied native resume command",
-                            );
+                            let msg = this.locale().s("concierge.resume_copied");
                             this.push_toast(msg, BadgeTone::Success, cx);
                         })),
                     );
@@ -1494,12 +1416,9 @@ impl FuliAppView {
                 section_card()
                     .child(section_header(
                         if running_count > 0 {
-                            format!(
-                                "{} ({running_count})",
-                                tr(l, "正在运行的任务", "Running Tasks")
-                            )
+                            format!("{} ({running_count})", l.s("concierge.running_tasks"))
                         } else {
-                            tr(l, "正在运行与最近任务", "Active & Recent Tasks").to_string()
+                            l.s("concierge.recent_tasks").to_string()
                         },
                         None,
                     ))
@@ -1508,11 +1427,11 @@ impl FuliAppView {
             .child(
                 section_card()
                     .child(section_header(
-                        tr(l, "全部 Bot 与最近会话记忆", "All Bot Sessions"),
+                        l.s("concierge.bot_sessions"),
                         Some(
                             secondary_button(
                                 "btn-sync-local-sessions",
-                                tr(l, "扫描导入", "Sync Local"),
+                                l.s("concierge.sync_local"),
                                 ControlSize::Sm,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {

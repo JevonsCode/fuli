@@ -29,7 +29,7 @@ pub use gpui_kit::component::combobox::ComboboxState;
 pub use gpui_kit::component::input::{InputEvent, InputState};
 pub use gpui_kit::component::scroll::ScrollableElement;
 pub use gpui_kit::component::select::SelectState;
-pub use i18n::{CopyKey, Locale};
+pub use i18n::Locale;
 pub use layout_kit::{
     AvatarPresence, AvatarSize, FuliTitleBar, avatar_group, fuli_avatar, fuli_window_options,
     sidebar_content_layout, sidebar_group_label, sidebar_panel, split_workbench_layout,
