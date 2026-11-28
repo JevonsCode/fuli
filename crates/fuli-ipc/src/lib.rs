@@ -163,7 +163,23 @@ pub fn bind_listener(endpoint: &str) -> io::Result<Listener> {
         }
     }
     let name = socket_name(endpoint)?;
-    ListenerOptions::new().name(name).create_sync()
+    match ListenerOptions::new().name(name.clone()).create_sync() {
+        // On macOS the namespaced socket is a file in /tmp that outlives a crashed or killed
+        // daemon. Take it over only if nothing answers on it, so a live daemon is never
+        // pushed aside.
+        Err(err) if err.kind() == io::ErrorKind::AddrInUse && !endpoint_answers(endpoint) => {
+            ListenerOptions::new()
+                .name(name)
+                .try_overwrite(true)
+                .create_sync()
+        }
+        other => other,
+    }
+}
+
+/// True when something is accepting connections on `endpoint`.
+fn endpoint_answers(endpoint: &str) -> bool {
+    socket_name(endpoint).and_then(Stream::connect).is_ok()
 }
 
 pub fn cleanup_endpoint(endpoint: &str) {
@@ -228,6 +244,31 @@ pub fn read_frame<T: for<'de> Deserialize<'de>, R: io::Read>(reader: &mut R) -> 
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_socket_left_by_a_dead_daemon_is_reclaimed_but_a_live_one_is_not() {
+        let ep = format!("fuli-stale-{}", std::process::id());
+        // A listener that is dropped without cleanup leaves its socket file behind.
+        let first = bind_listener(&ep).expect("first bind");
+        assert!(
+            bind_listener(&ep).is_err(),
+            "a live listener must not be taken over"
+        );
+        std::mem::forget(first);
+        let _ = std::fs::remove_file(format!("/tmp/{ep}.sock"));
+        let ghost = std::os::unix::net::UnixListener::bind(format!("/tmp/{ep}.sock"));
+        drop(ghost);
+        let again = bind_listener(&ep);
+        cleanup_endpoint(&ep);
+        let _ = std::fs::remove_file(format!("/tmp/{ep}.sock"));
+        assert!(
+            again.is_ok(),
+            "stale socket should be reclaimed: {:?}",
+            again.err()
+        );
+    }
+
     use super::*;
     use std::thread;
     use std::time::{SystemTime, UNIX_EPOCH};
