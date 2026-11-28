@@ -15,6 +15,7 @@ enum GallerySection {
     OverlaysAndTours,
     AvatarsAndLayouts,
     RichMotion,
+    CyberEgg,
 }
 
 #[derive(Debug, Clone)]
@@ -1081,6 +1082,79 @@ impl GalleryView {
             .child(body)
     }
 
+    fn render_cyber_egg(&self) -> Div {
+        use fuli_ui_kit::cyber::palette;
+        let stage = div()
+            .rounded(layout::radius_card())
+            .bg(palette::void())
+            .p(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(24.0))
+            .child(cyber_glitch_text(
+                "cy-title",
+                "FULI // 复利协议已上线",
+                28.0,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(28.0))
+                    .items_center()
+                    .child(cyber_orb("cy-orb", 168.0))
+                    .child(
+                        div().flex_1().child(cyber_holo_card(
+                            "cy-card",
+                            "今日复利",
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .text_color(gpui::white())
+                                .child(div().text_size(px(32.0)).child("× 1.37"))
+                                .child(
+                                    div()
+                                        .text_size(typography::meta_size())
+                                        .text_color(palette::acid())
+                                        .child("12 条旧经验被再次用上"),
+                                )
+                                .into_any_element(),
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(cyber_neon_button(
+                        "cy-b1",
+                        "接入",
+                        palette::cyan(),
+                        |_, _, _| {},
+                    ))
+                    .child(cyber_neon_button(
+                        "cy-b2",
+                        "唤醒",
+                        palette::magenta(),
+                        |_, _, _| {},
+                    ))
+                    .child(cyber_neon_button(
+                        "cy-b3",
+                        "回到现实",
+                        palette::acid(),
+                        |_, _, _| {},
+                    )),
+            );
+        div().flex().flex_col().gap(px(16.0)).pb(px(28.0)).child(
+            section_card()
+                .child(section_header(
+                    "彩蛋：同一套组件的赛博朋克版",
+                    Some(status_badge("只在彩蛋里出现", BadgeTone::Neutral).into_any_element()),
+                ))
+                .child(stage),
+        )
+    }
+
     fn render_rich_motion(&mut self, cx: &mut Context<Self>) -> Div {
         // 1. Tooltip
         let tooltip_demo = div()
@@ -1778,6 +1852,17 @@ impl Render for GalleryView {
                     cx.notify();
                 }))
                 .into_any_element(),
+                sidebar_nav_item(
+                    "gn-5",
+                    "彩蛋 · 赛博朋克",
+                    self.section == GallerySection::CyberEgg,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.section = GallerySection::CyberEgg;
+                    cx.notify();
+                }))
+                .into_any_element(),
             ],
             Some(
                 div()
@@ -1814,6 +1899,7 @@ impl Render for GalleryView {
             GallerySection::OverlaysAndTours => self.render_overlays_and_tours(cx),
             GallerySection::AvatarsAndLayouts => self.render_avatars_and_layouts(),
             GallerySection::RichMotion => self.render_rich_motion(cx),
+            GallerySection::CyberEgg => self.render_cyber_egg(),
         };
 
         let animated_main =
