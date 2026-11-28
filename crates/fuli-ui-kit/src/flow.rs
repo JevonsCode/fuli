@@ -318,28 +318,45 @@ pub fn fuli_calendar(
                                     &id_for_hover,
                                     format!("hv{}-{}-{}", date.y, date.m, date.d),
                                 );
+                                // The cell is always a full 32px circle, so hover fill and the
+                                // number never shrink with the selection spring. The ink disc
+                                // that marks a selected day scales on its own layer behind them.
                                 let circle =
                                     crate::motion::hover_transition(hover_id, move |el, h| {
-                                        let base = Hsla::from(colors::ink()).opacity(a);
-                                        let target: Hsla = if a > 0.5 {
-                                            colors::ink_hover().into()
-                                        } else {
-                                            Hsla::from(colors::hover())
-                                        };
+                                        let disc: Hsla = crate::motion::mix_hsla(
+                                            colors::ink(),
+                                            colors::ink_hover(),
+                                            h,
+                                        );
+                                        let fill =
+                                            Hsla::from(colors::hover()).opacity(h * (1.0 - a));
                                         let mut c = el
                                             .relative()
-                                            .size(px(size.max(0.0)))
+                                            .size(px(32.0))
                                             .rounded(layout::radius_pill())
-                                            .bg(crate::motion::mix_hsla(base, target, h))
+                                            .bg(fill)
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .child(
-                                                // Text box as tall as the circle, so the glyphs are
-                                                // centred by the line box rather than by font metrics.
                                                 div()
-                                                    .h(px(size.max(0.0)))
-                                                    .line_height(px(size.max(0.0)))
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        div()
+                                                            .size(px(size.max(0.0)))
+                                                            .rounded(layout::radius_pill())
+                                                            .bg(disc.opacity(a)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .h(px(32.0))
+                                                    .line_height(px(32.0))
                                                     .flex()
                                                     .items_center()
                                                     .text_size(typography::control_size())
