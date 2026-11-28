@@ -63,16 +63,12 @@ pub struct SearchHitData {
     pub item_type: KbItemType,
     pub title: String,
     pub body: String,
-    pub rev: i64,
-    pub score: f64,
     #[serde(default)]
     pub needs_review: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BudgetInfoData {
-    pub limit_bytes: usize,
-    pub used_bytes: usize,
     pub complete: bool,
     pub returned: usize,
     pub total_matched: usize,

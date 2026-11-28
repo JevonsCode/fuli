@@ -2444,22 +2444,25 @@ impl FuliAppView {
         let mut list_content = div().flex().flex_col().gap(px(10.0)).pb(px(12.0));
 
         if let Some(ref sr) = self.search_result {
+            let shown = sr.budget.returned.to_string();
+            let total = sr.budget.total_matched.to_string();
+            let kbs = sr.authorized_kb_count.to_string();
             list_content = list_content.child(notice_banner(
                 BadgeTone::Gold,
-                format!(
-                    "「{}」· {}/{} ({} KBs)",
-                    sr.query, sr.budget.returned, sr.budget.total_matched, sr.authorized_kb_count
+                l.f(
+                    "memory.search_head",
+                    &[
+                        ("query", &sr.query),
+                        ("shown", &shown),
+                        ("total", &total),
+                        ("kbs", &kbs),
+                    ],
                 ),
-                format!(
-                    "Budget: {}/{} B · {}",
-                    sr.budget.used_bytes,
-                    sr.budget.limit_bytes,
-                    if sr.budget.complete {
-                        l.s("memory.results_complete")
-                    } else {
-                        l.s("memory.results_trimmed")
-                    }
-                ),
+                if sr.budget.complete {
+                    l.s("memory.results_complete")
+                } else {
+                    l.s("memory.results_trimmed")
+                },
             ));
             if sr.hits.is_empty() {
                 list_content = list_content.child(empty_state(
@@ -2486,21 +2489,24 @@ impl FuliAppView {
                                                 div()
                                                     .text_size(typography::body_size())
                                                     .font_weight(typography::WEIGHT_MEDIUM)
-                                                    .child(format!("{} (v{})", hit.title, hit.rev)),
+                                                    .child(hit.title.clone()),
                                             )
-                                            .child(tag_chip(format!(
-                                                "{} · hop {}",
-                                                hit.kb_name, hit.hop
-                                            ))),
+                                            .child(tag_chip(if hit.hop > 0 {
+                                                l.f(
+                                                    "memory.from_linked_kb",
+                                                    &[("kb", &hit.kb_name)],
+                                                )
+                                            } else {
+                                                hit.kb_name.clone()
+                                            })),
                                     )
-                                    .child(status_badge(
-                                        format!("{:.2}", hit.score),
-                                        if hit.needs_review {
-                                            BadgeTone::Danger
-                                        } else {
-                                            BadgeTone::Success
-                                        },
-                                    )),
+                                    .children(hit.needs_review.then(|| {
+                                        status_mark(
+                                            format!("hit-stale-{idx}"),
+                                            StatusKind::Warning,
+                                            l.s("memory.hit_may_be_stale"),
+                                        )
+                                    })),
                             )
                             .child(
                                 div()
