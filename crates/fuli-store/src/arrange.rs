@@ -663,8 +663,11 @@ mod tests {
             let conn = rusqlite::Connection::open(&path).unwrap();
             crate::schema::initialize_database(&conn).unwrap();
             // Pretend this database was written before v4.
-            conn.execute_batch("ALTER TABLE agents DROP COLUMN sort_order;")
-                .unwrap();
+            conn.execute_batch(
+                "ALTER TABLE agents DROP COLUMN sort_order;
+                 ALTER TABLE roundtable_exchanges DROP COLUMN fail_reason;",
+            )
+            .unwrap();
             conn.pragma_update(None, "user_version", 3).unwrap();
         }
         let store = FuliStore::open_path(&path).unwrap();
