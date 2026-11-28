@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_control;
 mod dispatch;
 mod memory;
 mod run_trace;

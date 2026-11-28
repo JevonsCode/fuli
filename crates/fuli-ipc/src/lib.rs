@@ -35,7 +35,16 @@ impl MemorySnapshot {
     pub fn private_mib(&self) -> f64 {
         self.private_bytes as f64 / (1024.0 * 1024.0)
     }
+
+    /// The resident budget (`fuli-context` idle < 25 MiB) is judged on private memory
+    /// (macOS phys_footprint / Windows private bytes): working set also counts shared
+    /// system framework pages.
+    pub fn within_resident_budget(&self) -> bool {
+        self.private_mib() < RESIDENT_BUDGET_MIB
+    }
 }
+
+pub const RESIDENT_BUDGET_MIB: f64 = 25.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

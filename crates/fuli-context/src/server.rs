@@ -423,6 +423,26 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
                 session,
                 &arguments,
             );
+            let res = match (tool.as_str(), res) {
+                ("run_doctor", Ok(mut report)) => {
+                    let window = match state.ui.snapshot() {
+                        (Some(p), fuli_ipc::UiLifecycleState::Running) => {
+                            format!("开着（进程 {p}）")
+                        }
+                        (Some(p), fuli_ipc::UiLifecycleState::GraceClosing) => {
+                            format!("正在关闭（进程 {p}）")
+                        }
+                        _ => "没打开，不占内存".to_string(),
+                    };
+                    crate::ai_control::add_daemon_checks(
+                        &mut report,
+                        state.started_at.elapsed().as_secs(),
+                        window,
+                    );
+                    Ok(report)
+                }
+                (_, res) => res,
+            };
             let elapsed_us = t0.elapsed().as_micros() as u64;
             // The UI's own reads (dashboard, run log) are not part of an AI turn.
             if client_id != "fuli-ui" {

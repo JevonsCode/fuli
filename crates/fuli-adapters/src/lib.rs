@@ -138,6 +138,19 @@ pub fn resolve_fuli_cli_path(explicit: Option<&str>) -> String {
 }
 
 /// Inspect all supported AI clients on this machine (pure read-only check).
+impl ClientStatus {
+    /// Plain label shared by `fuli doctor` and the `run_doctor` tool.
+    pub fn connection_label(&self) -> &'static str {
+        if self.fuli_configured {
+            "已接入"
+        } else if self.config_dir_exists {
+            "未接入"
+        } else {
+            "未检测到"
+        }
+    }
+}
+
 pub fn inspect_all_clients() -> Vec<ClientStatus> {
     ClientKind::ALL
         .iter()

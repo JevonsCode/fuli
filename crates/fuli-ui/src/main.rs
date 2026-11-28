@@ -144,8 +144,8 @@ struct FuliAppView {
     intake: Vec<intake::Intake>,
     /// Fetched page titles, by URL (filled in the background; may stay empty).
     intake_titles: std::collections::HashMap<String, String>,
-    /// Settings: fetch a page title when a link is pasted (on by default).
-    fetch_link_titles: bool,
+    /// Built-in template picked in the "new FULI Bot" dialog.
+    new_agent_template: &'static str,
     report_attach_version: bool,
     report_attach_os: bool,
     report_attach_log: bool,
@@ -240,7 +240,7 @@ impl FuliAppView {
             active_modal: ActiveModal::None,
             intake: Vec::new(),
             intake_titles: std::collections::HashMap::new(),
-            fetch_link_titles: true,
+            new_agent_template: fuli_domain::DEFAULT_TEMPLATE_ID,
             report_attach_version: true,
             report_attach_os: true,
             report_attach_log: false,
@@ -428,6 +428,7 @@ impl FuliAppView {
                 .update(cx, |s, cx| s.set_placeholder(c, window, cx));
         }
         self.intake.clear();
+        self.new_agent_template = fuli_domain::DEFAULT_TEMPLATE_ID;
         self.active_modal = modal;
         cx.notify();
     }
@@ -439,7 +440,8 @@ impl FuliAppView {
             if self.intake.contains(&item) {
                 continue;
             }
-            if let (intake::Intake::Link(info), true) = (&item, self.fetch_link_titles) {
+            if let (intake::Intake::Link(info), true) = (&item, self.status.data.fetch_link_titles)
+            {
                 let url = info.url.clone();
                 cx.spawn(async move |this, cx| {
                     let fetch_url = url.clone();
@@ -678,6 +680,7 @@ impl FuliAppView {
                     "name": title,
                     "description": body,
                     "replyLang": self.locale().code(),
+                    "template": self.new_agent_template,
                 });
                 let extra = expand_home(&extra);
                 if !extra.is_empty() {
@@ -2893,10 +2896,14 @@ impl FuliAppView {
                         "set-link-titles",
                         l.s("settings.link_titles"),
                         l.s("settings.link_titles_hint"),
-                        self.fetch_link_titles,
+                        self.status.data.fetch_link_titles,
                         cx.listener(|this, v: &bool, _, cx| {
-                            this.fetch_link_titles = *v;
-                            cx.notify();
+                            this.run_action(
+                                "update_setting",
+                                json!({ "key": "fetch_link_titles", "value": *v }),
+                                this.locale().s("settings.setting_saved"),
+                                cx,
+                            );
                         }),
                     ))
                     .child(divider())
@@ -3424,6 +3431,64 @@ impl FuliAppView {
         )
     }
 
+    /// One row of icon cards for the built-in templates; one click picks, Blank by default.
+    fn render_template_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.locale();
+        let mut row = div().flex().flex_wrap().gap(px(8.0));
+        for (idx, tpl) in fuli_domain::BOT_TEMPLATES.iter().enumerate() {
+            let (icon, label) = match tpl.id {
+                "coding" => ("code", l.s("template.coding")),
+                "debugging" => ("bug", l.s("template.debugging")),
+                "writing" => ("pen-line", l.s("template.writing")),
+                "research" => ("telescope", l.s("template.research")),
+                _ => ("square-dashed", l.s("template.blank")),
+            };
+            let id = tpl.id;
+            let on = self.new_agent_template == id;
+            row = row.child(
+                div()
+                    .id(("bot-template", idx))
+                    .relative()
+                    .w(px(88.0))
+                    .py(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.0))
+                    .rounded(layout::radius_control())
+                    .border_1()
+                    .border_color(if on { colors::ink() } else { colors::border() })
+                    .bg(if on {
+                        colors::surface()
+                    } else {
+                        colors::canvas()
+                    })
+                    .cursor_pointer()
+                    .child(hover_fill(
+                        "hover",
+                        layout::radius_control(),
+                        colors::hover(),
+                    ))
+                    .child(fuli_icon(
+                        icon,
+                        18.0,
+                        if on { colors::ink() } else { colors::muted() },
+                    ))
+                    .child(
+                        div()
+                            .text_size(typography::meta_size())
+                            .text_color(if on { colors::ink() } else { colors::muted() })
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.new_agent_template = id;
+                        cx.notify();
+                    })),
+            );
+        }
+        row.into_any_element()
+    }
+
     fn render_active_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let l = self.locale();
         if self.active_modal == ActiveModal::None {
@@ -3440,6 +3505,11 @@ impl FuliAppView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(self.render_intake_zone(cx))
+                    .child(form_field(
+                        l.s("modal.bot_template"),
+                        None,
+                        self.render_template_picker(cx),
+                    ))
                     .child(form_field(
                         l.s("modal.project_name"),
                         None,

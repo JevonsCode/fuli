@@ -98,9 +98,7 @@ fn cmd_doctor(endpoint: &str) -> i32 {
             ..
         }) => {
             let rtt = t0.elapsed().as_secs_f64() * 1000.0;
-            // Judge the 25 MiB line on private memory (macOS phys_footprint / Windows private
-            // bytes): RSS / working set also count shared system framework pages.
-            let mem_ok = if memory.private_mib() < 25.0 {
+            let mem_ok = if memory.within_resident_budget() {
                 "OK (< 25 MiB)"
             } else {
                 "WARN (>= 25 MiB)"
@@ -127,13 +125,7 @@ fn cmd_doctor(endpoint: &str) -> i32 {
 
     println!("\n  本机 AI 客户端接入与 CLI 状态：");
     for st in inspect_all_clients() {
-        let mark = if st.fuli_configured {
-            "[已接入]"
-        } else if st.config_dir_exists {
-            "[未接入]"
-        } else {
-            "[未检测]"
-        };
+        let mark = format!("[{}]", st.connection_label());
         let cli_tag = if st.cli_available {
             "CLI 就绪"
         } else {
@@ -894,7 +886,15 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "search_knowledge",
     "get_knowledge_item",
     "query_portfolio_summary",
+    "list_templates",
+    "get_settings",
+    "run_doctor",
+    "explain_last_error",
+    "run_dreaming",
 ];
+
+/// Writes that end in the same state however often they run.
+const IDEMPOTENT_TOOLS: &[&str] = &["apply_template", "update_setting", "create_agent"];
 
 fn annotated_tool_definitions() -> Value {
     let mut tools = mcp_tool_definitions();
@@ -903,9 +903,14 @@ fn annotated_tool_definitions() -> Value {
             let read_only = t["name"]
                 .as_str()
                 .is_some_and(|n| READ_ONLY_TOOLS.contains(&n));
+            let idempotent = read_only
+                || t["name"]
+                    .as_str()
+                    .is_some_and(|n| IDEMPOTENT_TOOLS.contains(&n));
             t["annotations"] = json!({
                 "readOnlyHint": read_only,
                 "destructiveHint": false,
+                "idempotentHint": idempotent,
                 "openWorldHint": false,
             });
         }
@@ -1115,6 +1120,86 @@ fn mcp_tool_definitions() -> Value {
                     "replyExchangeId": { "type": "string" },
                     "answer": { "type": "string" }
                 }
+            }
+        },
+        {
+            "name": "create_agent",
+            "description": "Create a FULI Bot (a project with its own knowledge base). Same name returns the existing Bot. Optional template (see list_templates) also sets up an empty workbench and an active workflow.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "replyLang": { "type": "string", "enum": ["zh-CN", "en-US"] },
+                    "dirPath": { "type": "string", "description": "Local project folder to bind." },
+                    "gitRemote": { "type": "string", "description": "Git remote URL to bind." },
+                    "template": { "type": "string", "enum": ["coding", "debugging", "writing", "research", "blank"] }
+                },
+                "required": ["name"]
+            }
+        },
+        {
+            "name": "list_templates",
+            "description": "List the built-in FULI Bot templates (Coding, Debugging, Writing, Research, Blank) with their workbench slots and workflow steps in Chinese and English.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "apply_template",
+            "description": "Give an existing FULI Bot a built-in template: an empty workbench plus an active workflow. Safe to repeat; nothing is duplicated.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agentId": { "type": "string" },
+                    "cwd": { "type": "string", "description": "Used to find the Bot when agentId is omitted." },
+                    "template": { "type": "string", "enum": ["coding", "debugging", "writing", "research", "blank"] }
+                },
+                "required": ["template"]
+            }
+        },
+        {
+            "name": "get_settings",
+            "description": "Read FULI settings: autonomy level, interface language, link-title fetching, and which AI clients are connected. Also lists which keys update_setting accepts and their allowed values.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "update_setting",
+            "description": "Change one FULI setting with the same checks as the desktop app. Keys: autonomy_level (manual|assist|auto_routine), ui_locale (zh-CN|en-US), fetch_link_titles (true|false).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "enum": ["autonomy_level", "ui_locale", "fetch_link_titles"] },
+                    "value": { "type": ["string", "boolean"] }
+                },
+                "required": ["key", "value"]
+            }
+        },
+        {
+            "name": "run_doctor",
+            "description": "Health check, same rules as `fuli doctor`: background service, memory budget, database, desktop window, AI client connections, and errors in the last 24 hours.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "explain_last_error",
+            "description": "Show the most recent failed FULI calls from the run log, newest first, each with a plain next step.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20 },
+                    "onlyClient": { "type": "string", "description": "Only errors from this client, e.g. codex." }
+                }
+            }
+        },
+        {
+            "name": "run_dreaming",
+            "description": "Scan confirmed knowledge and rules for duplicates, stale items, conflicts and promotion candidates. Only reports suggestions; changes nothing.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "sync_local_sessions",
+            "description": "Import recent local Claude Code / Codex / OpenCode sessions into FULI so Bots can find and wake them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }
             }
         }
     ])
@@ -1544,7 +1629,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_cli_flags_and_exposes_exactly_13_clean_mcp_tools() {
+    fn extracts_cli_flags_and_exposes_exactly_22_clean_mcp_tools() {
         let args = vec![
             "hook".into(),
             "--client".into(),
@@ -1561,7 +1646,7 @@ mod tests {
 
         let tools = mcp_tool_definitions();
         let arr = tools.as_array().unwrap();
-        assert_eq!(arr.len(), 13);
+        assert_eq!(arr.len(), 22);
     }
 
     #[test]
@@ -1629,11 +1714,142 @@ mod tests {
         }
     }
 
+    /// Desktop actions whose job an MCP tool with a different name already does.
+    const UI_ACTION_TOOL: &[(&str, &str)] = &[
+        ("create_kb_item", "propose_knowledge"),
+        ("create_rule", "save_rule_or_preference"),
+        ("set_autonomy_level", "update_setting"),
+        ("set_locale", "update_setting"),
+        // The desktop orb routes a prompt to a Bot; AI clients do that with ask_agent.
+        ("concierge_preview", "ask_agent"),
+        ("concierge_dispatch", "ask_agent"),
+    ];
+
+    /// Desktop actions deliberately left without an MCP tool. Adding one here needs a reason.
+    const UI_ONLY_ACTIONS: &[(&str, &str)] = &[
+        // Human review gates (AGENTS.md: rule conflicts, permission changes and major
+        // promotions go to the human). AI proposes via propose_knowledge /
+        // save_rule_or_preference / manage_workflow, and `humanExplicit` covers a user's
+        // own words; the click that accepts or rejects a proposal stays the user's.
+        ("confirm_kb_item", "human review: accept an AI proposal"),
+        ("deprecate_kb_item", "human review: retire knowledge"),
+        (
+            "feedback_kb_item",
+            "human signal; AI reports reuse through checkpoint reusedRefs",
+        ),
+        (
+            "promote_kb_to_hard_rule",
+            "human review: major promotion to a hard rule",
+        ),
+        ("approve_rule", "human review: accept a proposed rule"),
+        ("disable_rule", "human review: turn a rule off"),
+        ("resolve_conflict", "human review: rule conflict"),
+        (
+            "approve_workflow",
+            "human review: accept a proposed workflow",
+        ),
+        (
+            "set_kb_link",
+            "permission change: which knowledge bases may cite each other",
+        ),
+        (
+            "toggle_kb_link",
+            "permission change: which knowledge bases may cite each other",
+        ),
+        (
+            "concierge_correct_route",
+            "the user correcting the orb's own routing guess",
+        ),
+        // Edits another app's config file and runs its CLI. get_settings and run_doctor
+        // report the state; connecting or disconnecting is the user's switch.
+        ("setup_client", "edits another app's config"),
+        ("remove_client", "edits another app's config"),
+        // Run-log viewer for the human watching what AI did; AI reads failures with
+        // explain_last_error.
+        ("run_sessions", "run-log viewer"),
+        ("run_steps", "run-log viewer"),
+        // Dumps the whole database to a file; too large and private for an AI context.
+        ("export_to_file", "whole-database backup to disk"),
+    ];
+
+    /// Every action name the desktop app sends: the first string literal passed to
+    /// `run_action(` / `dispatch_ui_action(` in `crates/fuli-ui/src`.
+    fn desktop_ui_actions() -> std::collections::BTreeSet<String> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuli-ui/src");
+        let mut found = std::collections::BTreeSet::new();
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            for marker in ["run_action(", "dispatch_ui_action("] {
+                for (i, _) in text.match_indices(marker) {
+                    if text[..i].ends_with("fn ") {
+                        continue;
+                    }
+                    let rest = &text[i + marker.len()..];
+                    let Some(q) = rest.find('"') else { continue };
+                    // A `)` before the first quote means the name is a variable
+                    // (the generic `run_action` body), not a literal.
+                    if rest[..q].contains(')') {
+                        continue;
+                    }
+                    if let Some((name, _)) = rest[q + 1..].split_once('"') {
+                        found.insert(name.to_string());
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_desktop_action_has_an_mcp_tool_or_a_stated_reason() {
+        let actions = desktop_ui_actions();
+        assert!(actions.len() >= 20, "scanner found too few: {actions:?}");
+        let tools: Vec<String> = mcp_tool_definitions()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        let mut missing = Vec::new();
+        for action in &actions {
+            let tool = UI_ACTION_TOOL
+                .iter()
+                .find(|(a, _)| a == action)
+                .map_or(action.as_str(), |(_, t)| t);
+            let ui_only = UI_ONLY_ACTIONS.iter().any(|(a, _)| a == action);
+            if !tools.iter().any(|t| t == tool) && !ui_only {
+                missing.push(action.clone());
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "desktop actions with no MCP tool: {missing:?}. Add a tool, map it in \
+             UI_ACTION_TOOL, or put it on UI_ONLY_ACTIONS with a reason."
+        );
+        for (a, t) in UI_ACTION_TOOL {
+            assert!(tools.iter().any(|x| x == t), "{a} maps to missing tool {t}");
+        }
+        // Keep the lists honest: no stale entries for actions the app no longer sends.
+        for (a, _) in UI_ACTION_TOOL.iter().chain(UI_ONLY_ACTIONS) {
+            assert!(
+                actions.contains(*a),
+                "{a} is listed but the desktop app never sends it"
+            );
+        }
+    }
+
     #[test]
     fn since_accepts_relative_and_absolute() {
         assert_eq!(unix_to_rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(unix_to_rfc3339(1_795_000_000), "2026-11-18T11:06:40Z");
         assert!(since_to_rfc3339("2h").ends_with('Z'));
-        assert_eq!(since_to_rfc3339("2026-11-28T00:00:00Z"), "2026-11-28T00:00:00Z");
+        assert_eq!(
+            since_to_rfc3339("2026-11-28T00:00:00Z"),
+            "2026-11-28T00:00:00Z"
+        );
     }
 }

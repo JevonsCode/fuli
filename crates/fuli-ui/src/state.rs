@@ -279,6 +279,10 @@ pub struct DashboardData {
     pub autonomy_level: AutonomyLevel,
     #[serde(default = "default_locale")]
     pub ui_locale: String,
+    /// Settings: fetch a page title when a link is pasted (stored by the background
+    /// service so AI clients can read and change it too).
+    #[serde(default = "default_true")]
+    pub fetch_link_titles: bool,
     #[serde(default)]
     pub clients: Vec<ClientStatusData>,
     #[serde(default)]
@@ -287,6 +291,10 @@ pub struct DashboardData {
 
 fn default_autonomy() -> AutonomyLevel {
     AutonomyLevel::Manual
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_locale() -> String {
@@ -325,6 +333,7 @@ impl Default for DashboardData {
             dreaming: DreamingReportData::default(),
             autonomy_level: AutonomyLevel::Manual,
             ui_locale: "zh-CN".to_string(),
+            fetch_link_titles: true,
             clients: Vec::new(),
             vector_cache: VectorCacheStatsData::default(),
         }

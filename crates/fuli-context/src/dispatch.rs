@@ -26,6 +26,8 @@ use fuli_store::{
 };
 use serde_json::{Value, json};
 
+use crate::ai_control;
+
 pub fn handle_hook_event(
     store: &FuliStore,
     client: &str,
@@ -112,7 +114,7 @@ fn format_hook_summary(packet: &fuli_delivery::EntryContextPacket) -> String {
     parts.join(" · ")
 }
 
-/// Dispatch all 13 core MCP tools cleanly against the local SQLite kernel and pluggable modules.
+/// Dispatch every MCP tool (see `fuli-cli` `mcp_tool_definitions`) against the local SQLite kernel and pluggable modules.
 pub fn dispatch_tool(
     store: &FuliStore,
     vector_cache: &IdleUnloadVectorCache,
@@ -583,9 +585,13 @@ pub fn dispatch_tool(
         }
 
         // Utility CLI/management tools
-        "register_agent" => {
+        "register_agent" | "create_agent" => {
             let name = str_arg(args, &["name"])
                 .ok_or_else(|| StoreError::InvalidInput("name is required".into()))?;
+            // Check the template first so a typo never leaves a half-made Bot behind.
+            let template = str_arg(args, &["template", "templateId", "template_id"])
+                .map(ai_control::template_or_err)
+                .transpose()?;
             let description = str_arg(args, &["description"]).unwrap_or("");
             let reply_lang = str_arg(args, &["replyLang", "reply_lang"]).unwrap_or("zh-CN");
             let persona_note = str_arg(args, &["personaNote", "persona_note"]).unwrap_or("");
@@ -609,7 +615,57 @@ pub fn dispatch_tool(
                 )?;
             }
             let primary_kb = store.primary_kb_for_agent(&agent.id)?;
-            Ok(json!({ "agent": agent, "primary_kb": primary_kb }))
+            let mut out = json!({ "agent": agent, "primary_kb": primary_kb });
+            if let Some(tpl) = template {
+                out["template"] =
+                    ai_control::apply_template(store, &agent.id, tpl.id, client, session_id)?;
+            }
+            Ok(out)
+        }
+
+        "list_templates" => Ok(ai_control::list_templates()),
+
+        "apply_template" => {
+            let template = str_arg(args, &["template", "templateId", "template_id"])
+                .ok_or_else(|| StoreError::InvalidInput("template is required".into()))?;
+            // No fallback to the temporary project: a template belongs on a real Bot.
+            let agent_id = match str_arg(args, &["agentId", "agent_id"]) {
+                Some(id) => id.to_string(),
+                None => str_arg(args, &["cwd", "projectPath"])
+                    .and_then(|cwd| match store.resolve_agent_by_cwd(cwd).ok()?.0 {
+                        AgentResolution::Matched { agent, .. } => Some(agent.id),
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        StoreError::InvalidInput(
+                            "agentId is required (or a cwd that belongs to a FULI Bot)".into(),
+                        )
+                    })?,
+            };
+            ai_control::apply_template(store, &agent_id, template, client, session_id)
+        }
+
+        "get_settings" => ai_control::get_settings(store),
+
+        "update_setting" => {
+            let key = str_arg(args, &["key"])
+                .ok_or_else(|| StoreError::InvalidInput("key is required".into()))?;
+            let value = args
+                .get("value")
+                .ok_or_else(|| StoreError::InvalidInput("value is required".into()))?;
+            ai_control::update_setting(store, key, value)
+        }
+
+        // The IPC server adds uptime and the desktop-window line on top.
+        "run_doctor" => ai_control::doctor_report(store),
+
+        "explain_last_error" => {
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(3) as usize;
+            ai_control::explain_last_errors(
+                store,
+                limit,
+                str_arg(args, &["onlyClient", "only_client"]),
+            )
         }
 
         "run_dreaming" => {
@@ -705,9 +761,8 @@ pub fn build_dashboard_snapshot(
     let merged_concierge_tasks = hydrate_persisted_concierge_tasks(store, concierge_tasks, 25)?;
     let dreaming = run_layer1_scan(store)?;
     let autonomy_level = store.get_autonomy_level()?;
-    let ui_locale = store
-        .get_setting("ui_locale")?
-        .unwrap_or_else(|| "zh-CN".to_string());
+    let ui_locale = ai_control::ui_locale(store)?;
+    let fetch_link_titles = ai_control::fetch_link_titles(store)?;
     let clients = inspect_all_clients();
     let vector_stats = vector_cache.stats();
 
@@ -731,6 +786,7 @@ pub fn build_dashboard_snapshot(
         "dreaming": dreaming,
         "autonomy_level": autonomy_level,
         "ui_locale": ui_locale,
+        "fetch_link_titles": fetch_link_titles,
         "clients": clients,
         "vector_cache": vector_stats,
     }))
@@ -894,21 +950,25 @@ pub fn handle_ui_action(
             )?;
             Ok(json!({ "link": link }))
         }
-        "set_autonomy_level" => {
-            let raw = str_arg(payload, &["level"]).unwrap_or("manual");
-            let level = match raw {
-                "assist" => AutonomyLevel::Assist,
-                "auto_routine" => AutonomyLevel::AutoRoutine,
-                _ => AutonomyLevel::Manual,
-            };
-            store.set_autonomy_level(level)?;
-            Ok(json!({ "autonomy_level": level }))
-        }
-        "set_locale" => {
-            let locale = str_arg(payload, &["locale"]).unwrap_or("zh-CN");
-            store.set_setting("ui_locale", locale)?;
-            Ok(json!({ "ui_locale": locale }))
-        }
+        // Settings share one validator with the `update_setting` MCP tool.
+        "set_autonomy_level" => ai_control::update_setting(
+            store,
+            ai_control::SETTING_AUTONOMY,
+            payload.get("level").unwrap_or(&Value::Null),
+        ),
+        "set_locale" => ai_control::update_setting(
+            store,
+            ai_control::SETTING_LOCALE,
+            payload.get("locale").unwrap_or(&Value::Null),
+        ),
+        "update_setting" => dispatch_tool(
+            store,
+            vector_cache,
+            "update_setting",
+            "fuli-ui",
+            "ui",
+            payload,
+        ),
         "setup_client" | "remove_client" => client_setup_action(action, payload),
         "export_to_file" => {
             let bundle = store.export_portable_bundle()?;
