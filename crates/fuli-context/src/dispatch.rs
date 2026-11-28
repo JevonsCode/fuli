@@ -926,6 +926,25 @@ pub fn handle_ui_action(
             )?;
             Ok(json!({ "workflow": updated }))
         }
+        // The graph page confirms or revokes a specific link type with its own note.
+        "set_kb_link" => {
+            let from_kb_id = str_arg(payload, &["from_kb_id"])
+                .ok_or_else(|| StoreError::InvalidInput("from_kb_id is required".into()))?;
+            let to_kb_id = str_arg(payload, &["to_kb_id"])
+                .ok_or_else(|| StoreError::InvalidInput("to_kb_id is required".into()))?;
+            let relation = str_arg(payload, &["relation_type"]).unwrap_or("cites");
+            let relation = KbLinkType::parse(relation).ok_or_else(|| {
+                StoreError::InvalidInput(format!("unknown relation_type {relation}"))
+            })?;
+            let authority = str_arg(payload, &["authority"]).unwrap_or("human_confirmed");
+            let authority = LinkAuthority::parse(authority).ok_or_else(|| {
+                StoreError::InvalidInput(format!("unknown authority {authority}"))
+            })?;
+            let rationale = str_arg(payload, &["rationale"]).unwrap_or("");
+            let link =
+                store.upsert_kb_link(from_kb_id, to_kb_id, relation, authority, 0.9, rationale)?;
+            Ok(json!({ "link": link }))
+        }
         "toggle_kb_link" => {
             let from_kb_id = str_arg(payload, &["from_kb_id"])
                 .ok_or_else(|| StoreError::InvalidInput("from_kb_id is required".into()))?;
@@ -1302,5 +1321,48 @@ mod temp_project_tests {
             temps[0].description.contains("临时项目"),
             "graph draws it dashed"
         );
+    }
+}
+
+#[cfg(test)]
+mod set_kb_link_tests {
+    use super::*;
+
+    #[test]
+    fn graph_confirm_and_revoke_reach_the_store() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let cache = IdleUnloadVectorCache::new();
+        let a = store.create_kb("甲", "", "zh-CN", false).unwrap();
+        let b = store.create_kb("乙", "", "zh-CN", false).unwrap();
+        let send = |authority: &str| {
+            handle_ui_action(
+                &store,
+                &cache,
+                "set_kb_link",
+                &json!({
+                    "from_kb_id": a.id, "to_kb_id": b.id,
+                    "relation_type": "inherits", "authority": authority,
+                    "rationale": "在关系图谱中确认"
+                }),
+            )
+            .unwrap()
+        };
+        send("human_confirmed");
+        let links = store.list_kb_links().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].relation_type, KbLinkType::Inherits);
+        assert_eq!(links[0].authority, LinkAuthority::HumanConfirmed);
+        send("revoked");
+        assert_eq!(
+            store.list_kb_links().unwrap()[0].authority,
+            LinkAuthority::Revoked
+        );
+        let bad = handle_ui_action(
+            &store,
+            &cache,
+            "set_kb_link",
+            &json!({ "from_kb_id": a.id, "to_kb_id": b.id, "authority": "maybe" }),
+        );
+        assert!(bad.is_err());
     }
 }
