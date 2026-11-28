@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use fuli_domain::{KbLinkType, LinkAuthority, RuleScope, RuleStatus};
 use fuli_ui_kit::{
-    BadgeTone, ControlSize, colors, empty_state, fuli_icon, hover_fill, hover_text, inset_panel,
-    layout, primary_button, scroll_area, secondary_button, section_card, section_header,
-    spring_entrance, stat_tile, status_badge, top_icon_button, typography,
+    BadgeTone, ControlSize, StatusKind, colors, empty_state, fuli_icon, hover_fill, hover_text,
+    inset_panel, layout, primary_button, scroll_area, secondary_button, section_card,
+    section_header, spring_entrance, stat_tile, status_badge, status_mark, top_icon_button,
+    typography, with_tooltip,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -1552,16 +1553,17 @@ impl FuliAppView {
                                                 "{from_name} → {to_name} ({rel_label})"
                                             )),
                                     )
-                                    .child(status_badge(
+                                    .child(status_mark(
+                                        format!("graph-link-mark-{idx}"),
+                                        if is_confirmed {
+                                            StatusKind::Done
+                                        } else {
+                                            StatusKind::Waiting
+                                        },
                                         if is_confirmed {
                                             l.s("graph.shared")
                                         } else {
                                             l.s("graph.pending")
-                                        },
-                                        if is_confirmed {
-                                            BadgeTone::Success
-                                        } else {
-                                            BadgeTone::Gold
                                         },
                                     )),
                             )
@@ -1611,7 +1613,7 @@ impl FuliAppView {
                                 .text_color(colors::ink())
                                 .child(l.s("graph.inspector")),
                         )
-                        .child(
+                        .child(with_tooltip(
                             top_icon_button("graph-inspector-close", "x", false).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1619,7 +1621,9 @@ impl FuliAppView {
                                     cx.notify();
                                 }),
                             ),
-                        ),
+                            l.s("common.close"),
+                            None,
+                        )),
                 )
                 .child(scroll_area("graph-floating-inspector-scroll", right_col));
 

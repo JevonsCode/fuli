@@ -268,6 +268,69 @@ pub fn with_tooltip_key(
     .into_any_element()
 }
 
+/// What a status mark says at a glance. Each kind has one fixed icon and colour so the
+/// same state looks the same on every page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusKind {
+    /// Finished / in effect — green check.
+    Done,
+    /// Working right now — breathing gold dot.
+    Running,
+    /// Waiting for you or for the other side — gold dot in a ring.
+    Waiting,
+    /// On hold — grey pause.
+    Paused,
+    /// Worth a look (may be stale, needs review) — amber triangle.
+    Warning,
+    /// Did not work — red alert.
+    Failed,
+    /// Switched off / retired — grey minus.
+    Off,
+}
+
+/// Icon + colour status (instead of a `状态：已完成` phrase); `label` moves to the tooltip.
+pub fn status_mark(
+    id: impl Into<ElementId>,
+    kind: StatusKind,
+    label: impl Into<SharedString>,
+) -> AnyElement {
+    let id: ElementId = id.into();
+    let glyph = match kind {
+        StatusKind::Running => div()
+            .size(px(14.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::motion::live_pulse_dot(
+                ElementId::NamedChild(id.clone().into(), "pulse".into()),
+                8.0,
+                colors::gold(),
+            ))
+            .into_any_element(),
+        other => {
+            let (icon, color) = match other {
+                StatusKind::Done => ("circle-check", colors::success()),
+                StatusKind::Waiting => ("circle-dot", colors::gold()),
+                StatusKind::Paused => ("circle-pause", colors::muted()),
+                StatusKind::Warning => ("triangle-alert", colors::warning()),
+                StatusKind::Failed => ("circle-alert", colors::danger()),
+                _ => ("circle-minus", colors::muted()),
+            };
+            fuli_icon(icon, 14.0, color)
+        }
+    };
+    with_tooltip(
+        div()
+            .id(id)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .child(glyph),
+        label,
+        None,
+    )
+}
+
 // ============================================================================
 // 7. FLA hover card
 // ============================================================================

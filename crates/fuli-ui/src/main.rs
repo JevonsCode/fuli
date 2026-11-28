@@ -19,17 +19,20 @@ use fuli_ipc::{IpcRequest, resolve_ipc_name, send_request};
 use fuli_ui_kit::{
     AvatarPresence, AvatarSize, BadgeTone, CheckState, ControlSize, FuliAssets, InputEvent,
     InputState, LoadingSize, Locale, ToastPlacement, TourAnchor, apple_stagger_card,
-    apple_view_transition, apply_fuli_theme, colors, conflict_split_card, copy_button,
-    danger_button, detail_drawer, divider, drop_line, drop_target, empty_state,
-    floating_toast_overlay, form_field, fuli_app_icon, fuli_avatar, fuli_brand_lockup,
-    fuli_checkbox, fuli_icon, fuli_loading, fuli_loading_mark, fuli_shell, fuli_window_options,
-    fuli_wordmark_en, fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill,
-    inset_list_row, inset_panel, kbd_chip, kv_row, layout, modal_overlay, notice_banner,
-    orb_mini_indicator, primary_button, progress_bar_animated, scroll_area, search_bar,
-    secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
-    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_floating_dock, spring_segment_slot,
-    spring_segmented_control, stat_tile, status_badge, status_pill_button, tag_chip, text_input,
-    toggle_switch, top_icon_button, typography,
+    apple_view_transition, apply_fuli_theme, colors, conflict_split_card, danger_button,
+    detail_drawer, divider, drop_line, drop_target, empty_state, floating_toast_overlay,
+    form_field, fuli_app_icon, fuli_avatar, fuli_brand_lockup, fuli_checkbox, fuli_icon,
+    fuli_loading, fuli_loading_mark, fuli_shell, fuli_window_options, fuli_wordmark_en,
+    fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill, inset_list_row, inset_panel,
+    kv_row, layout, modal_overlay, notice_banner, orb_mini_indicator, primary_button,
+    progress_bar_animated, scroll_area, search_bar, secondary_button, section_card, section_header,
+    segmented_tab, setting_toggle_row, sidebar_nav_item, sparkline_line, spring_dock_slot,
+    spring_floating_dock, spring_segment_slot, spring_segmented_control, stat_tile, status_badge,
+    status_pill_button, tag_chip, text_input, toggle_switch, top_icon_button, typography,
+};
+use fuli_ui_kit::{
+    StatusKind, copy_icon_button, icon_button, primary_icon_button, status_mark, with_tooltip,
+    with_tooltip_key,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -1179,19 +1182,23 @@ impl FuliAppView {
 
         let mut decisions_card = section_card().child(section_header(
             l.s("today.waiting"),
-            Some(
+            Some(if pending_total == 0 {
+                status_mark(
+                    "today-waiting-mark",
+                    StatusKind::Done,
+                    l.s("today.all_clear"),
+                )
+            } else {
                 status_badge(
                     format!("{pending_total}"),
-                    if pending_total == 0 {
-                        BadgeTone::Success
-                    } else if !data.rule_conflicts.is_empty() {
-                        BadgeTone::Danger
-                    } else {
+                    if data.rule_conflicts.is_empty() {
                         BadgeTone::Warning
+                    } else {
+                        BadgeTone::Danger
                     },
                 )
-                .into_any_element(),
-            ),
+                .into_any_element()
+            }),
         ));
 
         if pending_total == 0 {
@@ -1258,7 +1265,7 @@ impl FuliAppView {
                                     )),
                                 )
                                 .child(
-                                    danger_button(
+                                    ghost_button(
                                         format!("drop-rule-{idx}"),
                                         l.s("common.dismiss"),
                                         ControlSize::Sm,
@@ -1317,7 +1324,7 @@ impl FuliAppView {
                                     )),
                                 )
                                 .child(
-                                    secondary_button(
+                                    ghost_button(
                                         format!("drop-kb-{idx}"),
                                         l.s("common.dismiss"),
                                         ControlSize::Sm,
@@ -1874,7 +1881,7 @@ impl FuliAppView {
             let mut sessions_card = section_card().child(section_header(
                 format!("{} · {}", selected.agent.name, l.s("bots.sessions_title")),
                 Some(
-                    status_badge(format!("{}", agent_sessions.len()), BadgeTone::Success)
+                    status_badge(format!("{}", agent_sessions.len()), BadgeTone::Neutral)
                         .into_any_element(),
                 ),
             ));
@@ -1921,17 +1928,12 @@ impl FuliAppView {
                                             div()
                                                 .text_size(typography::meta_size())
                                                 .text_color(colors::muted())
-                                                .child(format!(
-                                                    "epoch {} · {}",
-                                                    s.context_epoch, s.cwd
-                                                )),
+                                                .child(s.cwd.clone()),
                                         ),
                                 )
-                                .child(
-                                    copy_button(
+                                .child(with_tooltip(
+                                    copy_icon_button(
                                         format!("copy-sess-{idx}"),
-                                        l.s("common.copy_resume"),
-                                        l.s("common.copied"),
                                         is_copied,
                                         ControlSize::Sm,
                                     )
@@ -1948,7 +1950,13 @@ impl FuliAppView {
                                             cx.notify();
                                         },
                                     )),
-                                ),
+                                    if is_copied {
+                                        l.s("common.copied")
+                                    } else {
+                                        l.s("common.copy_resume")
+                                    },
+                                    None,
+                                )),
                         ),
                     );
                 }
@@ -1971,11 +1979,11 @@ impl FuliAppView {
                     l.s("bots.workstreams_hint"),
                 ));
             } else {
-                for ws in &agent_ws {
-                    let (st_label, tone) = match ws.status {
-                        WorkstreamStatus::Active => (l.s("bots.active"), BadgeTone::Success),
-                        WorkstreamStatus::Paused => (l.s("bots.paused"), BadgeTone::Warning),
-                        WorkstreamStatus::Done => (l.s("bots.done"), BadgeTone::Neutral),
+                for (ws_idx, ws) in agent_ws.iter().enumerate() {
+                    let (st_label, kind) = match ws.status {
+                        WorkstreamStatus::Active => (l.s("bots.active"), StatusKind::Running),
+                        WorkstreamStatus::Paused => (l.s("bots.paused"), StatusKind::Paused),
+                        WorkstreamStatus::Done => (l.s("bots.done"), StatusKind::Done),
                     };
                     ws_card = ws_card.child(
                         inset_panel().child(
@@ -2007,7 +2015,7 @@ impl FuliAppView {
                                                 }),
                                         ),
                                 )
-                                .child(status_badge(st_label, tone)),
+                                .child(status_mark(format!("ws-mark-{ws_idx}"), kind, st_label)),
                         ),
                     );
                 }
@@ -2051,11 +2059,23 @@ impl FuliAppView {
                         }))
                         .into_any_element()
                     } else {
-                        status_badge(
-                            format!("{}/{} pass", wf.pass_count, wf.run_count),
-                            BadgeTone::Success,
+                        with_tooltip(
+                            div()
+                                .id(format!("wf-pass-{idx}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .text_size(typography::meta_size())
+                                .font_weight(typography::WEIGHT_MEDIUM)
+                                .text_color(colors::success())
+                                .child(fuli_icon("circle-check", 14.0, colors::success()))
+                                .child(format!("{}/{}", wf.pass_count, wf.run_count)),
+                            l.f(
+                                "bots.workflow_passes",
+                                &[("pass", &wf.pass_count), ("runs", &wf.run_count)],
+                            ),
+                            None,
                         )
-                        .into_any_element()
                     };
                     wf_card = wf_card.child(
                         inset_panel().child(
@@ -2359,17 +2379,17 @@ impl FuliAppView {
             ))
             .child(scroll_area("kb-list-scroll", kb_rows));
 
-        let search_extra = if self.search_result.is_some() {
-            Some(
-                secondary_button("btn-clear-search", l.s("common.clear"), ControlSize::Md)
-                    .on_click(cx.listener(|this, _, window, cx| {
+        let search_extra = self.search_result.is_some().then(|| {
+            with_tooltip(
+                icon_button("btn-clear-search", "x", ControlSize::Md).on_click(cx.listener(
+                    |this, _, window, cx| {
                         this.clear_search(window, cx);
-                    }))
-                    .into_any_element(),
+                    },
+                )),
+                l.s("common.clear"),
+                None,
             )
-        } else {
-            Some(kbd_chip("Enter").into_any_element())
-        };
+        });
 
         // Status filter pills when browsing
         let filter_row = div()
@@ -2532,13 +2552,15 @@ impl FuliAppView {
                     let id_help = item.id.clone();
                     let id_stale = item.id.clone();
                     let id_ver = item.id.clone();
-                    let (st_label, tone) = match (item.status, item.needs_review) {
+                    let (st_label, kind) = match (item.status, item.needs_review) {
                         (KbItemStatus::Deprecated, _) => {
-                            (l.s("memory.deprecated"), BadgeTone::Neutral)
+                            (l.s("memory.deprecated"), StatusKind::Off)
                         }
-                        (KbItemStatus::Proposal, _) => (l.s("memory.proposal"), BadgeTone::Warning),
-                        (_, true) => (l.s("memory.needs_review"), BadgeTone::Danger),
-                        _ => (l.s("memory.confirmed"), BadgeTone::Success),
+                        (KbItemStatus::Proposal, _) => {
+                            (l.s("memory.proposal"), StatusKind::Waiting)
+                        }
+                        (_, true) => (l.s("memory.needs_review"), StatusKind::Warning),
+                        _ => (l.s("memory.confirmed"), StatusKind::Done),
                     };
                     let dragged_item = arrange::DraggedKbItem {
                         id: item.id.clone(),
@@ -2563,7 +2585,7 @@ impl FuliAppView {
                                             .font_weight(typography::WEIGHT_MEDIUM)
                                             .child(format!("{} (v{})", item.title, item.revision)),
                                     )
-                                    .child(status_badge(st_label, tone)),
+                                    .child(status_mark(format!("kb-mark-{idx}"), kind, st_label)),
                             )
                             .child(
                                 div()
@@ -2592,8 +2614,9 @@ impl FuliAppView {
                                         div()
                                             .flex()
                                             .gap(px(6.0))
+                                            .items_center()
                                             .child(
-                                                secondary_button(
+                                                ghost_button(
                                                     format!("kb-ver-{idx}"),
                                                     l.s("common.versions"),
                                                     ControlSize::Sm,
@@ -2602,10 +2625,10 @@ impl FuliAppView {
                                                     this.open_item_drawer(&id_ver, cx);
                                                 })),
                                             )
-                                            .child(
-                                                secondary_button(
+                                            .child(with_tooltip(
+                                                icon_button(
                                                     format!("kb-helpful-{idx}"),
-                                                    l.s("common.helpful"),
+                                                    "thumbs-up",
                                                     ControlSize::Sm,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2616,9 +2639,11 @@ impl FuliAppView {
                                                         cx,
                                                     );
                                                 })),
-                                            )
+                                                l.s("common.helpful"),
+                                                None,
+                                            ))
                                             .child(
-                                                secondary_button(
+                                                ghost_button(
                                                     format!("kb-stale-{idx}"),
                                                     l.s("common.mark_stale"),
                                                     ControlSize::Sm,
@@ -2644,11 +2669,16 @@ impl FuliAppView {
             .min_h(px(0.0))
             .child(search_bar(
                 &self.search_input,
-                primary_button("btn-run-search", l.s("common.search"), ControlSize::Md)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.execute_search(cx);
-                    }))
-                    .into_any_element(),
+                with_tooltip_key(
+                    primary_icon_button("btn-run-search", "search", ControlSize::Md).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.execute_search(cx);
+                        }),
+                    ),
+                    l.s("common.search"),
+                    None,
+                    Some("Enter".into()),
+                ),
                 search_extra,
             ))
             .child(filter_row)
@@ -2810,11 +2840,11 @@ impl FuliAppView {
                 l.s("roundtable.empty_hint"),
             ));
         } else {
-            for ex in &data.roundtable {
-                let (st, tone) = match ex.wake_status {
-                    WakeStatus::WokenReplied => (l.s("roundtable.replied"), BadgeTone::Success),
-                    WakeStatus::QueuedInbox => (l.s("roundtable.inbox"), BadgeTone::Warning),
-                    WakeStatus::Failed => (l.s("roundtable.failed"), BadgeTone::Danger),
+            for (ex_idx, ex) in data.roundtable.iter().enumerate() {
+                let (st, kind) = match ex.wake_status {
+                    WakeStatus::WokenReplied => (l.s("roundtable.replied"), StatusKind::Done),
+                    WakeStatus::QueuedInbox => (l.s("roundtable.inbox"), StatusKind::Waiting),
+                    WakeStatus::Failed => (l.s("roundtable.failed"), StatusKind::Failed),
                 };
                 rows = rows.child(
                     inset_panel()
@@ -2835,7 +2865,7 @@ impl FuliAppView {
                                             ex.to_session_id
                                         )),
                                 )
-                                .child(status_badge(st, tone)),
+                                .child(status_mark(format!("rt-mark-{ex_idx}"), kind, st)),
                         )
                         .child(
                             div()
@@ -3261,16 +3291,7 @@ impl FuliAppView {
                     .count();
 
                 let mut card = section_card()
-                    .child(section_header(
-                        l.s("settings.shared_title"),
-                        Some(
-                            status_badge(
-                                format!("~{} {}", data.tokens_saved, l.s("settings.tokens_saved")),
-                                BadgeTone::Success,
-                            )
-                            .into_any_element(),
-                        ),
-                    ))
+                    .child(section_header(l.s("settings.shared_title"), None))
                     .child(
                         div()
                             .text_size(typography::meta_size())
@@ -4193,7 +4214,7 @@ impl Render for FuliAppView {
                         }),
                     ),
                 )
-                .child(
+                .child(with_tooltip(
                     top_icon_button("top-guide", "info", self.tour_step.is_some()).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.tour_step = if this.tour_step.is_some() {
@@ -4204,8 +4225,10 @@ impl Render for FuliAppView {
                             cx.notify();
                         }),
                     ),
-                )
-                .child(
+                    l.s("shell.guide"),
+                    None,
+                ))
+                .child(with_tooltip(
                     top_icon_button(
                         "top-audit",
                         "zap",
@@ -4215,28 +4238,36 @@ impl Render for FuliAppView {
                         this.settings_sub = SettingsSubTab::Audit;
                         this.switch_tab(NavTab::Settings, cx);
                     })),
-                )
-                .child(
+                    l.s("nav.inspector"),
+                    None,
+                ))
+                .child(with_tooltip(
                     top_icon_button("top-runlog", "list-clock", self.tab == NavTab::RunLog)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.switch_tab(NavTab::RunLog, cx);
                         })),
-                )
-                .child(
-                    top_icon_button("top-refresh", "activity", false).on_click(cx.listener(
+                    l.s("runlog.title"),
+                    None,
+                ))
+                .child(with_tooltip(
+                    top_icon_button("top-refresh", "refresh-cw", false).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.refresh(cx);
                             let msg = this.locale().s("shell.refreshed");
                             this.push_toast(msg, BadgeTone::Success, cx);
                         },
                     )),
-                )
-                .child(
+                    l.s("shell.refresh"),
+                    None,
+                ))
+                .child(with_tooltip(
                     top_icon_button("top-settings", "settings", self.tab == NavTab::Settings)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.switch_tab(NavTab::Settings, cx);
                         })),
-                )
+                    l.s("shell.settings"),
+                    None,
+                ))
                 .into_any_element();
 
         let dock_idx = match self.tab {

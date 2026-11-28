@@ -11,11 +11,12 @@
 use std::time::Duration;
 
 use fuli_ui_kit::{
-    AvatarPresence, AvatarSize, BadgeTone, ControlSize, Locale, OrbState, apple_stagger_card,
-    colors, control_group, empty_state, fuli_avatar, fuli_concierge_orb, fuli_icon, ghost_button,
-    inset_panel, layout, orb_mini_indicator, primary_button, progress_bar_animated, scroll_area,
-    secondary_button, section_card, section_header, spring_entrance, spring_segment_slot,
-    spring_segmented_control, status_badge, tag_chip, text_input, typography,
+    AvatarPresence, AvatarSize, BadgeTone, ControlSize, Locale, OrbState, StatusKind,
+    apple_stagger_card, colors, control_group, empty_state, fuli_avatar, fuli_concierge_orb,
+    fuli_icon, ghost_button, icon_button, inset_panel, layout, orb_mini_indicator, primary_button,
+    progress_bar_animated, scroll_area, secondary_button, section_card, section_header,
+    spring_entrance, spring_segment_slot, spring_segmented_control, status_badge, status_mark,
+    tag_chip, text_input, typography, with_tooltip,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -398,32 +399,10 @@ impl FuliAppView {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(17.0))
-                                    .font_weight(typography::WEIGHT_STRONG)
-                                    .text_color(colors::ink())
-                                    .child(l.s("concierge.fuli_concierge")),
-                            )
-                            .child(status_badge(
-                                if running > 0 {
-                                    l.s("concierge.running")
-                                } else if self.concierge_preview.is_some() {
-                                    l.s("concierge.preview_ready")
-                                } else {
-                                    l.s("concierge.ready")
-                                },
-                                if running > 0 {
-                                    BadgeTone::Warning
-                                } else if self.concierge_preview.is_some() {
-                                    BadgeTone::Gold
-                                } else {
-                                    BadgeTone::Success
-                                },
-                            )),
+                            .text_size(px(17.0))
+                            .font_weight(typography::WEIGHT_STRONG)
+                            .text_color(colors::ink())
+                            .child(l.s("concierge.fuli_concierge")),
                     )
                     .child(
                         div()
@@ -584,11 +563,11 @@ impl FuliAppView {
         } else {
             for (idx, task) in data.concierge_tasks.iter().enumerate() {
                 let is_running = task.status == "running" || task.status == "queued";
-                let (st_label, st_tone) = match task.status.as_str() {
-                    "running" | "queued" => (l.s("concierge.task_running"), BadgeTone::Warning),
-                    "completed" => (l.s("concierge.done"), BadgeTone::Success),
-                    "needs_attention" => (l.s("concierge.queued_inbox"), BadgeTone::Gold),
-                    _ => (l.s("concierge.failed"), BadgeTone::Danger),
+                let (st_label, st_kind) = match task.status.as_str() {
+                    "running" | "queued" => (l.s("concierge.task_running"), StatusKind::Running),
+                    "completed" => (l.s("concierge.done"), StatusKind::Done),
+                    "needs_attention" => (l.s("concierge.queued_inbox"), StatusKind::Waiting),
+                    _ => (l.s("concierge.failed"), StatusKind::Failed),
                 };
                 let task_id = task.id.clone();
                 let task_prompt = task.prompt.clone();
@@ -654,7 +633,11 @@ impl FuliAppView {
                                             .child(task.prompt.clone()),
                                     ),
                             )
-                            .child(status_badge(st_label, st_tone)),
+                            .child(status_mark(
+                                format!("feed-mark-{}", task.id),
+                                st_kind,
+                                st_label,
+                            )),
                     )
                     .child(meta_bar)
                     .child(
@@ -688,11 +671,15 @@ impl FuliAppView {
                     let retry_agent = task_agent.clone();
                     let retry_client = task_client.clone();
 
-                    let mut action_row =
-                        div().flex().flex_wrap().items_center().gap(px(6.0)).child(
-                            ghost_button(
+                    let mut action_row = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(with_tooltip(
+                            icon_button(
                                 format!("btn-retry-{}", task.id),
-                                l.s("concierge.re_run"),
+                                "rotate-cw",
                                 ControlSize::Sm,
                             )
                             .on_click(cx.listener(
@@ -707,7 +694,9 @@ impl FuliAppView {
                                     );
                                 },
                             )),
-                        );
+                            l.s("concierge.re_run"),
+                            None,
+                        ));
 
                     if !data.agents.is_empty() {
                         action_row = action_row.child(
@@ -1388,10 +1377,10 @@ impl FuliAppView {
 
                 if let Some(ref sid_for_copy) = latest_sid {
                     let cmd_str = session_resume_command(&latest_cli, sid_for_copy);
-                    btn_row = btn_row.child(
-                        ghost_button(
+                    btn_row = btn_row.child(with_tooltip(
+                        icon_button(
                             format!("btn-radar-copy-{}", ledger.agent_id),
-                            l.s("concierge.copy_cli"),
+                            "copy",
                             ControlSize::Sm,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1399,7 +1388,9 @@ impl FuliAppView {
                             let msg = this.locale().s("concierge.resume_copied");
                             this.push_toast(msg, BadgeTone::Success, cx);
                         })),
-                    );
+                        l.s("concierge.copy_cli"),
+                        None,
+                    ));
                 }
 
                 row = row.child(btn_row);

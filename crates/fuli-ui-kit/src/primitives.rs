@@ -1165,6 +1165,94 @@ pub fn top_icon_button(id: impl Into<ElementId>, icon_name: &str, active: bool) 
     base.child(crate::brand::fuli_icon(icon_name, 16.0, icon_color))
 }
 
+/// Square icon-only quiet button on the `ControlSize` scale, for icons everyone already
+/// reads (copy, search, close, refresh…). Wrap it in `with_tooltip` so it keeps a name.
+pub fn icon_button(id: impl Into<ElementId>, icon_name: &str, size: ControlSize) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .size(size.height())
+        .flex_shrink_0()
+        .rounded(layout::radius_control())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .relative()
+        .active(|style| style.pt(px(1.0)))
+        .child(
+            hover_fill("hover", layout::radius_control(), colors::hover()).pressed(rgb(0xe6e4dd)),
+        )
+        .child(crate::brand::fuli_icon(
+            icon_name,
+            icon_size(size),
+            colors::muted(),
+        ))
+}
+
+/// Ink-filled `icon_button` for the one main action of a row (e.g. run search).
+pub fn primary_icon_button(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    size: ControlSize,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .size(size.height())
+        .flex_shrink_0()
+        .rounded(layout::radius_control())
+        .bg(colors::ink())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .relative()
+        .active(|style| style.pt(px(1.0)))
+        .child(
+            hover_fill("hover", layout::radius_control(), colors::ink_hover())
+                .pressed(rgb(0x0b0b0d)),
+        )
+        .child(crate::brand::fuli_icon(
+            icon_name,
+            icon_size(size),
+            colors::surface(),
+        ))
+}
+
+/// Copy `icon_button` that turns into a green check right after copying.
+pub fn copy_icon_button(
+    id: impl Into<ElementId>,
+    copied: bool,
+    size: ControlSize,
+) -> Stateful<Div> {
+    if copied {
+        div()
+            .id(id.into())
+            .size(size.height())
+            .flex_shrink_0()
+            .rounded(layout::radius_control())
+            .bg(colors::success_bg())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(crate::brand::fuli_icon(
+                "check",
+                icon_size(size),
+                colors::success(),
+            ))
+    } else {
+        icon_button(id, "copy", size)
+    }
+}
+
+fn icon_size(size: ControlSize) -> f32 {
+    match size {
+        ControlSize::Sm => 14.0,
+        ControlSize::Md => 16.0,
+        ControlSize::Lg => 18.0,
+    }
+}
+
 /// Top-bar warm floating status pill (`● 有 N 件事需要你`), clickable to jump straight to decisions.
 /// Features a calm breathing gold dot when items need attention and drag-safe click handling.
 pub fn status_pill_button(
