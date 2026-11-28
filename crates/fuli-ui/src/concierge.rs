@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use fuli_ui_kit::{
     AvatarPresence, AvatarSize, BadgeTone, ControlSize, Locale, OrbState, apple_stagger_card,
-    colors, empty_state, fuli_avatar, fuli_concierge_orb, fuli_icon, ghost_button, inset_panel,
-    layout, orb_mini_indicator, primary_button, progress_bar_animated, scroll_area,
+    colors, control_group, empty_state, fuli_avatar, fuli_concierge_orb, fuli_icon, ghost_button,
+    inset_panel, layout, orb_mini_indicator, primary_button, progress_bar_animated, scroll_area,
     secondary_button, section_card, section_header, spring_entrance, spring_segment_slot,
     spring_segmented_control, status_badge, tag_chip, text_input, typography,
 };
@@ -453,41 +453,36 @@ impl FuliAppView {
                     ),
             );
 
-        let composer_row = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(text_input(&self.concierge_input, ControlSize::Lg)),
-            )
-            .child(
-                secondary_button(
-                    "btn-concierge-preview",
-                    tr(l, "预览分配", "Preview"),
-                    ControlSize::Lg,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.concierge_override_agent_id = None;
-                    this.concierge_override_client = None;
-                    this.concierge_override_session_id = None;
-                    this.concierge_override_mode = None;
-                    this.concierge_was_corrected = false;
-                    this.request_concierge_preview(cx);
-                })),
-            )
-            .child(
-                primary_button(
-                    "btn-concierge-send",
-                    tr(l, "直接派发", "Dispatch"),
-                    ControlSize::Lg,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.dispatch_concierge_now(window, cx);
-                })),
-            );
+        let preview_btn = secondary_button(
+            "btn-concierge-preview",
+            tr(l, "预览分配", "Preview"),
+            ControlSize::Lg,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.concierge_override_agent_id = None;
+            this.concierge_override_client = None;
+            this.concierge_override_session_id = None;
+            this.concierge_override_mode = None;
+            this.concierge_was_corrected = false;
+            this.request_concierge_preview(cx);
+        }));
+        let send_btn = primary_button(
+            "btn-concierge-send",
+            tr(l, "直接派发", "Dispatch"),
+            ControlSize::Lg,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.dispatch_concierge_now(window, cx);
+        }));
+        let composer_row = control_group(
+            ControlSize::Lg,
+            Some(0),
+            vec![
+                text_input(&self.concierge_input, ControlSize::Lg).into_any_element(),
+                preview_btn.into_any_element(),
+                send_btn.into_any_element(),
+            ],
+        );
 
         let quick_prompts = div()
             .flex()

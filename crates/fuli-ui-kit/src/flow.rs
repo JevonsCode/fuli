@@ -305,33 +305,47 @@ pub fn fuli_calendar(
                             move |el, p| {
                                 let a = p.clamp(0.0, 1.0);
                                 let size = 32.0 * (0.55 + 0.45 * p);
-                                let mut dot = div().size(px(4.0)).rounded(layout::radius_pill());
+                                // The number is the only flow child, so it sits dead centre in
+                                // the circle; today's dot is absolute so it can't push it up.
+                                let mut circle = div()
+                                    .relative()
+                                    .size(px(size.max(0.0)))
+                                    .rounded(layout::radius_pill())
+                                    .bg(Hsla::from(colors::ink()).opacity(a))
+                                    .hover(|s| s.bg(colors::hover()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .line_height(px(16.0))
+                                            .text_size(typography::control_size())
+                                            .text_color(mix(text_color, colors::surface(), a))
+                                            .font_weight(if is_today {
+                                                typography::WEIGHT_STRONG
+                                            } else {
+                                                typography::WEIGHT_REGULAR
+                                            })
+                                            .child(date.d.to_string()),
+                                    );
                                 if is_today {
-                                    dot = dot.bg(colors::gold());
+                                    circle = circle.child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(3.0))
+                                            .left_0()
+                                            .right_0()
+                                            .flex()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .size(px(4.0))
+                                                    .rounded(layout::radius_pill())
+                                                    .bg(mix(colors::gold(), colors::surface(), a)),
+                                            ),
+                                    );
                                 }
-                                el.child(
-                                    div()
-                                        .size(px(size.max(0.0)))
-                                        .rounded(layout::radius_pill())
-                                        .bg(Hsla::from(colors::ink()).opacity(a))
-                                        .hover(|s| s.bg(colors::hover()))
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .text_size(typography::control_size())
-                                                .text_color(mix(text_color, colors::surface(), a))
-                                                .font_weight(if is_today {
-                                                    typography::WEIGHT_STRONG
-                                                } else {
-                                                    typography::WEIGHT_REGULAR
-                                                })
-                                                .child(date.d.to_string()),
-                                        )
-                                        .child(dot),
-                                )
+                                el.child(circle)
                             },
                         ),
                 );

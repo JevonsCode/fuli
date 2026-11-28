@@ -378,11 +378,33 @@ pub fn copy_button(
 
 /// Native CN/EN IME text input styled with FULI's `ControlSize` height & hairline borders.
 pub fn text_input(state: &Entity<InputState>, size: ControlSize) -> Input {
-    Input::new(state)
-        .h(size.height())
+    let input = Input::new(state)
         .bordered(true)
         .focus_bordered(true)
-        .cleanable(true)
+        .cleanable(true);
+    // `Input::h` is an inherent method that only applies to multi-line inputs, so the
+    // height must go through the `Styled` trait (applied last via `refine_style`).
+    // Without this a single-line input fell back to its own default height and sat
+    // shorter than the `ControlSize` buttons next to it.
+    Styled::h(input, size.height())
+}
+
+/// Controls that belong together on one row (an input and its buttons, a button set).
+/// Every slot gets the same `ControlSize` height and they share one baseline, so the
+/// row reads as one unit. `grow` marks the slot (usually the input) that takes the
+/// leftover width. Build each child with the same `size`.
+pub fn control_group(size: ControlSize, grow: Option<usize>, children: Vec<AnyElement>) -> Div {
+    let mut row = div().flex().items_center().gap(px(8.0)).h(size.height());
+    for (i, child) in children.into_iter().enumerate() {
+        let slot = div().h(size.height()).flex().items_center();
+        let slot = if grow == Some(i) {
+            slot.flex_1().min_w(px(0.0))
+        } else {
+            slot.flex_shrink_0()
+        };
+        row = row.child(slot.child(child));
+    }
+    row
 }
 
 /// Composed search bar pairing `text_input` + primary submit button + optional right slot.
@@ -391,23 +413,14 @@ pub fn search_bar(
     submit_btn: AnyElement,
     extra: Option<AnyElement>,
 ) -> Div {
-    let mut row = div()
+    let mut slots = vec![
+        text_input(state, ControlSize::Md).into_any_element(),
+        submit_btn,
+    ];
+    slots.extend(extra);
+    control_group(ControlSize::Md, Some(0), slots)
         .w_full()
         .min_w(px(0.0))
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(text_input(state, ControlSize::Md)),
-        )
-        .child(submit_btn);
-    if let Some(el) = extra {
-        row = row.child(el);
-    }
-    row
 }
 
 /// Label + optional helper hint + form control stack.

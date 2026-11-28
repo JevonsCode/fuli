@@ -1091,11 +1091,12 @@ impl GalleryView {
                 "这是 FULI 的轻提示",
                 Some("停留 0.3 秒出现，弹簧淡入，移开就收起".into()),
             ))
-            .child(
-                top_icon_button("rt-tip-2", "zap", false)
-                    .tooltip(fuli_tooltip("立即整理", None, Some("⌘R".into())))
-                    .tooltip_show_delay(Duration::from_millis(280)),
-            )
+            .child(with_tooltip_key(
+                top_icon_button("rt-tip-2", "zap", false),
+                "立即整理",
+                None,
+                Some("⌘R".into()),
+            ))
             .into_any_element();
 
         // 7. FLA hover card

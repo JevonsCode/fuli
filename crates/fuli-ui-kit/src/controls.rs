@@ -179,12 +179,11 @@ pub fn search_input_box(state: &Entity<InputState>, size: ControlSize) -> AnyEle
         .gap(px(8.0))
         .child(fuli_icon("search", 14.0, colors::muted()))
         .child(
-            div().flex_1().child(
-                Input::new(state)
-                    .appearance(false)
-                    .cleanable(true)
-                    .h(px(f32::from(size.height()) - 4.0)),
-            ),
+            // `Input::h` only sizes multi-line inputs; go through `Styled` for one line.
+            div().flex_1().child(Styled::h(
+                Input::new(state).appearance(false).cleanable(true),
+                px(f32::from(size.height()) - 4.0),
+            )),
         )
         .into_any_element()
 }

@@ -410,7 +410,7 @@ pub fn fuli_avatar(
     let label = initials_for(name);
     let elem_id: ElementId = id.into();
 
-    let mut circle = div()
+    let circle = div()
         .size(px(dim))
         .rounded(layout::radius_pill())
         .bg(rgb(bg_hex))
@@ -429,53 +429,60 @@ pub fn fuli_avatar(
                 .child(label),
         );
 
+    // The dot sits in a sibling layer above the circle, never inside it: a child of the
+    // circle is painted under the circle's border, which used to cover the dot's edge.
+    // A ring of the surface colour separates it from the avatar.
     let dot_size = (dim * 0.28).clamp(7.0, 11.0);
-    match presence {
-        AvatarPresence::Online => {
-            circle = circle.child(
-                div()
-                    .absolute()
-                    .bottom(px(-1.0))
-                    .right(px(-1.0))
-                    .size(px(dot_size))
-                    .rounded(layout::radius_pill())
-                    .bg(colors::success())
-                    .border_2()
-                    .border_color(colors::surface()),
-            );
-        }
-        AvatarPresence::Attention => {
-            circle = circle.child(
-                div()
-                    .absolute()
-                    .bottom(px(-1.0))
-                    .right(px(-1.0))
-                    .size(px(dot_size))
-                    .rounded(layout::radius_pill())
-                    .bg(colors::gold())
-                    .border_2()
-                    .border_color(colors::surface()),
-            );
-        }
-        AvatarPresence::Working => {
-            circle = circle.child(div().absolute().bottom(px(-1.0)).right(px(-1.0)).child(
-                live_pulse_dot(
-                    ElementId::NamedChild(elem_id.clone().into(), "dot".into()),
-                    dot_size,
-                    colors::gold(),
-                ),
-            ));
-            return working_ring_wrap(
-                ElementId::NamedChild(elem_id.into(), "ring".into()),
-                dim + 6.0,
-                colors::gold(),
-                circle.into_any_element(),
-            );
-        }
-        AvatarPresence::None => {}
+    let ring = 2.0;
+    let dot: Option<AnyElement> = match presence {
+        AvatarPresence::Online => Some(
+            div()
+                .size(px(dot_size))
+                .rounded(layout::radius_pill())
+                .bg(colors::success())
+                .into_any_element(),
+        ),
+        AvatarPresence::Attention => Some(
+            div()
+                .size(px(dot_size))
+                .rounded(layout::radius_pill())
+                .bg(colors::gold())
+                .into_any_element(),
+        ),
+        AvatarPresence::Working => Some(live_pulse_dot(
+            ElementId::NamedChild(elem_id.clone().into(), "dot".into()),
+            dot_size,
+            colors::gold(),
+        )),
+        AvatarPresence::None => None,
+    };
+    let Some(dot) = dot else {
+        return circle.into_any_element();
+    };
+    let with_dot = div()
+        .relative()
+        .size(px(dim))
+        .flex_shrink_0()
+        .child(circle)
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-ring))
+                .right(px(-ring))
+                .p(px(ring))
+                .rounded(layout::radius_pill())
+                .bg(colors::surface())
+                .child(dot),
+        );
+    if presence == AvatarPresence::Working {
+        return working_ring_wrap(
+            ElementId::NamedChild(elem_id.into(), "ring".into()),
+            dim + 6.0,
+            colors::gold(),
+            with_dot.into_any_element(),
+        );
     }
-
-    circle.into_any_element()
+    with_dot.into_any_element()
 }
 
 /// Overlapping Avatar stack showing collaborating project agents (with `+N` overflow badge).

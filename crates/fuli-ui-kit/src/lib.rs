@@ -6,6 +6,7 @@ pub mod layout_kit;
 pub mod motion;
 pub mod orb;
 pub mod overlays;
+pub mod popover;
 pub mod primitives;
 pub mod rich;
 pub mod theme;
@@ -44,21 +45,22 @@ pub use orb::{OrbState, fuli_concierge_orb, orb_mini_indicator};
 pub use overlays::{
     ToastPlacement, TourAnchor, alert_dialog, floating_toast_overlay, guided_tour_popover,
 };
+pub use popover::{AnchoredHover, ArrowStyle, PopSide};
 pub use primitives::{
-    BadgeTone, conflict_split_card, copy_button, danger_button, detail_drawer, divider,
-    dock_icon_item, dock_item, empty_state, floating_dock, form_field, fuli_shell, ghost_button,
-    growth_loading, inset_list_row, inset_panel, kbd_chip, kv_row, modal_overlay, notice_banner,
-    primary_button, progress_bar, scroll_area, search_bar, secondary_button, section_card,
-    section_header, segmented_tab, setting_toggle_row, sidebar_nav_item, skeleton_card,
-    skeleton_line, sparkline_bars, sparkline_line, stat_tile, status_badge, status_pill_button,
-    tag_chip, text_input, toast_pill, toggle_switch, top_icon_button,
+    BadgeTone, conflict_split_card, control_group, copy_button, danger_button, detail_drawer,
+    divider, dock_icon_item, dock_item, empty_state, floating_dock, form_field, fuli_shell,
+    ghost_button, growth_loading, inset_list_row, inset_panel, kbd_chip, kv_row, modal_overlay,
+    notice_banner, primary_button, progress_bar, scroll_area, search_bar, secondary_button,
+    section_card, section_header, segmented_tab, setting_toggle_row, sidebar_nav_item,
+    skeleton_card, skeleton_line, sparkline_bars, sparkline_line, stat_tile, status_badge,
+    status_pill_button, tag_chip, text_input, toast_pill, toggle_switch, top_icon_button,
 };
 pub use rich::{
     ActionHandler, CheckState, DialogTone, FlaHoverCard, FlaProfile, FuliTooltip, ProgressSegment,
     ProgressValue, dialog_callout, dialog_field, dialog_footer, dialog_kv, dialog_scroll_body,
     dialog_section, fla_hover_card, fuli_breadcrumb, fuli_checkbox, fuli_dialog, fuli_progress,
     fuli_switch, fuli_tooltip, segmented_progress, tone_colors, tone_fill, with_fla_hover_card,
-    with_tooltip,
+    with_tooltip, with_tooltip_key,
 };
 pub use theme::apply_fuli_theme;
 pub use tokens::{ControlSize, colors, layout, typography};

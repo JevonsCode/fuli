@@ -17,6 +17,7 @@ use gpui_kit::{
 use crate::brand::fuli_icon;
 use crate::layout_kit::{AvatarPresence, AvatarSize, fuli_avatar};
 use crate::motion::{FuliSpring, apple_ease_out, spring_entrance};
+use crate::popover::{AnchoredHover, ArrowStyle};
 use crate::primitives::{BadgeTone, divider, ghost_button};
 use crate::tokens::{ControlSize, colors, layout, typography};
 
@@ -147,32 +148,6 @@ fn floating_entrance(id: &'static str, child: Div) -> AnyElement {
         .into_any_element()
 }
 
-fn up_arrow(fill: Hsla, left: f32) -> AnyElement {
-    div()
-        .pl(px(left))
-        .h(px(6.0))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let ox = f32::from(bounds.origin.x);
-                    let oy = f32::from(bounds.origin.y);
-                    let mut b = PathBuilder::fill();
-                    b.move_to(point(px(ox), px(oy + 6.0)));
-                    b.line_to(point(px(ox + 6.0), px(oy)));
-                    b.line_to(point(px(ox + 12.0), px(oy + 6.0)));
-                    b.close();
-                    if let Ok(path) = b.build() {
-                        window.paint_path(path, fill);
-                    }
-                },
-            )
-            .w(px(12.0))
-            .h(px(6.0)),
-        )
-        .into_any_element()
-}
-
 // ============================================================================
 // 1. Hover tooltip
 // ============================================================================
@@ -184,49 +159,61 @@ pub struct FuliTooltip {
     shortcut: Option<SharedString>,
 }
 
+fn tooltip_bubble(
+    title: &SharedString,
+    hint: &Option<SharedString>,
+    shortcut: &Option<SharedString>,
+) -> Div {
+    let ink = Hsla::from(colors::ink());
+    let mut head = div().flex().items_center().gap(px(8.0)).child(
+        div()
+            .text_size(typography::control_size())
+            .font_weight(typography::WEIGHT_MEDIUM)
+            .text_color(colors::surface())
+            .child(title.clone()),
+    );
+    if let Some(key) = shortcut.clone() {
+        head = head.child(
+            div()
+                .px(px(5.0))
+                .rounded(px(4.0))
+                .bg(Hsla::from(colors::surface()).opacity(0.16))
+                .text_size(typography::meta_size())
+                .text_color(colors::surface())
+                .child(key),
+        );
+    }
+    let mut bubble = div()
+        .max_w(px(260.0))
+        .bg(ink)
+        .rounded(layout::radius_control())
+        .px(px(10.0))
+        .py(px(7.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .shadow(float_shadow(0.22, 6.0, 18.0))
+        .child(head);
+    if let Some(hint) = hint.clone() {
+        bubble = bubble.child(
+            div()
+                .text_size(typography::meta_size())
+                .text_color(Hsla::from(colors::surface()).opacity(0.72))
+                .child(hint),
+        );
+    }
+    bubble
+}
+
+/// GPUI-native tooltip (placed at the mouse). No arrow: it can't point at the trigger.
+/// Prefer `with_tooltip`, which anchors to the trigger and animates both ways.
 impl Render for FuliTooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let ink = Hsla::from(colors::ink());
-        let mut head = div().flex().items_center().gap(px(8.0)).child(
-            div()
-                .text_size(typography::control_size())
-                .font_weight(typography::WEIGHT_MEDIUM)
-                .text_color(colors::surface())
-                .child(self.title.clone()),
-        );
-        if let Some(key) = self.shortcut.clone() {
-            head = head.child(
-                div()
-                    .px(px(5.0))
-                    .rounded(px(4.0))
-                    .bg(Hsla::from(colors::surface()).opacity(0.16))
-                    .text_size(typography::meta_size())
-                    .text_color(colors::surface())
-                    .child(key),
-            );
-        }
-        let mut bubble = div()
-            .max_w(px(260.0))
-            .bg(ink)
-            .rounded(layout::radius_control())
-            .px(px(10.0))
-            .py(px(7.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .shadow(float_shadow(0.22, 6.0, 18.0))
-            .child(head);
-        if let Some(hint) = self.hint.clone() {
-            bubble = bubble.child(
-                div()
-                    .text_size(typography::meta_size())
-                    .text_color(Hsla::from(colors::surface()).opacity(0.72))
-                    .child(hint),
-            );
-        }
         floating_entrance(
             "fuli-tooltip-in",
-            div().pt(px(4.0)).child(up_arrow(ink, 12.0)).child(bubble),
+            div()
+                .pt(px(4.0))
+                .child(tooltip_bubble(&self.title, &self.hint, &self.shortcut)),
         )
     }
 }
@@ -248,14 +235,37 @@ pub fn fuli_tooltip(
     }
 }
 
-/// Attach a FULI tooltip with a short (280 ms) hover delay.
+/// Tooltip anchored under the trigger: arrow on the trigger's center, grows out of it
+/// after 280 ms and folds back when the pointer leaves.
 pub fn with_tooltip(
     el: Stateful<Div>,
     title: impl Into<SharedString>,
     hint: Option<SharedString>,
-) -> Stateful<Div> {
-    el.tooltip(fuli_tooltip(title, hint, None))
-        .tooltip_show_delay(Duration::from_millis(280))
+) -> AnyElement {
+    with_tooltip_key(el, title, hint, None)
+}
+
+/// `with_tooltip` plus a shortcut key chip (e.g. `⌘R`).
+pub fn with_tooltip_key(
+    mut el: Stateful<Div>,
+    title: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    shortcut: Option<SharedString>,
+) -> AnyElement {
+    let id = el
+        .interactivity()
+        .element_id
+        .clone()
+        .unwrap_or_else(|| ElementId::Name("fuli-tip".into()));
+    let title = title.into();
+    AnchoredHover::new((id, "tip"), el, move || {
+        tooltip_bubble(&title, &hint, &shortcut).into_any_element()
+    })
+    .arrow(ArrowStyle {
+        fill: colors::ink().into(),
+        border: None,
+    })
+    .into_any_element()
 }
 
 // ============================================================================
@@ -291,7 +301,17 @@ fn presence_tone(p: AvatarPresence) -> BadgeTone {
 
 impl Render for FlaHoverCard {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &self.profile;
+        floating_entrance(
+            "fla-hover-card-in",
+            div()
+                .pt(px(6.0))
+                .child(fla_card_body(&self.profile, self.on_action.clone())),
+        )
+    }
+}
+
+fn fla_card_body(p: &FlaProfile, on_action: Option<ActionHandler>) -> Div {
+    {
         let (status_bg, status_fg) = tone_colors(presence_tone(p.presence));
         let mut doing = div().flex().flex_col().gap(px(6.0));
         for (i, line) in p.doing.iter().enumerate() {
@@ -324,7 +344,7 @@ impl Render for FlaHoverCard {
         }
         let mut actions = div().flex().flex_wrap().gap(px(6.0));
         for (i, label) in p.actions.iter().enumerate() {
-            let handler = self.on_action.clone();
+            let handler = on_action.clone();
             actions = actions.child(
                 ghost_button(format!("fla-card-act-{i}"), label.clone(), ControlSize::Sm)
                     .border_1()
@@ -336,7 +356,7 @@ impl Render for FlaHoverCard {
                     }),
             );
         }
-        let card = div()
+        div()
             .w(px(300.0))
             .bg(colors::surface())
             .border_1()
@@ -413,8 +433,7 @@ impl Render for FlaHoverCard {
                     .child("最近在做"),
             )
             .child(doing)
-            .child(actions);
-        floating_entrance("fla-hover-card-in", div().pt(px(6.0)).child(card))
+            .child(actions)
     }
 }
 
@@ -432,14 +451,28 @@ pub fn fla_hover_card(
     }
 }
 
-/// Attach an FLA hover card (350 ms delay, stays open while hovered).
+/// FLA hover card anchored under the trigger; stays open while the pointer is inside
+/// it so its buttons can be clicked, and folds back toward the trigger on leave.
 pub fn with_fla_hover_card(
-    el: Stateful<Div>,
+    mut el: Stateful<Div>,
     profile: FlaProfile,
     on_action: Option<ActionHandler>,
-) -> Stateful<Div> {
-    el.hoverable_tooltip(fla_hover_card(profile, on_action))
-        .tooltip_show_delay(Duration::from_millis(350))
+) -> AnyElement {
+    let id = el
+        .interactivity()
+        .element_id
+        .clone()
+        .unwrap_or_else(|| ElementId::Name("fla-card".into()));
+    AnchoredHover::new((id, "card"), el, move || {
+        fla_card_body(&profile, on_action.clone()).into_any_element()
+    })
+    .hoverable(true)
+    .delays(Duration::from_millis(350), Duration::from_millis(160))
+    .arrow(ArrowStyle {
+        fill: colors::surface().into(),
+        border: Some(colors::border().into()),
+    })
+    .into_any_element()
 }
 
 // ============================================================================
