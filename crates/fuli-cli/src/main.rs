@@ -1163,11 +1163,11 @@ fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "update_setting",
-            "description": "Change one FULI setting with the same checks as the desktop app. Keys: autonomy_level (manual|assist|auto_routine), ui_locale (zh-CN|en-US), fetch_link_titles (true|false).",
+            "description": "Change one FULI setting with the same checks as the desktop app. Keys: autonomy_level (manual|assist|auto_routine), ui_locale (zh-CN|en-US), fetch_link_titles (true|false), concierge_client (auto|claude-code|codex|opencode: which client the concierge starts tasks in), concierge_model (model name such as sonnet or gpt-5.5; empty = the client default).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "enum": ["autonomy_level", "ui_locale", "fetch_link_titles"] },
+                    "key": { "type": "string", "enum": ["autonomy_level", "ui_locale", "fetch_link_titles", "concierge_client", "concierge_model"] },
                     "value": { "type": ["string", "boolean"] }
                 },
                 "required": ["key", "value"]

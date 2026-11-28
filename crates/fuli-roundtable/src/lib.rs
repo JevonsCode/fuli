@@ -85,6 +85,33 @@ pub struct AskAgentInput {
     /// When false (default), enforces read-only safe execution; when true, permits workspace writes.
     #[serde(default)]
     pub allow_write: bool,
+    /// Model for the launched CLI (`--model`); `None` keeps the client's own default.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// A model name we pass to a CLI as one argument: letters, digits and `._:/-`, not starting
+/// with `-` (so it can never be read as another flag), at most 80 characters.
+pub fn clean_model_name(raw: &str) -> Option<String> {
+    let m = raw.trim();
+    let ok = !m.is_empty()
+        && m.len() <= 80
+        && !m.starts_with('-')
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'));
+    ok.then(|| m.to_string())
+}
+
+/// Put `--model <name>` just before the prompt (the last argument). Claude Code, Codex
+/// and OpenCode all accept `--model` for a one-off run.
+fn with_model(mut cmd: NativeWakeCommand, model: Option<&str>) -> NativeWakeCommand {
+    if let Some(m) = model.and_then(clean_model_name) {
+        let at = cmd.args.len().saturating_sub(1);
+        cmd.args.insert(at, m.clone());
+        cmd.args.insert(at, "--model".to_string());
+        cmd.display_cli = cmd.display_cli.replacen(' ', &format!(" --model {m} "), 1);
+    }
+    cmd
 }
 
 fn default_true() -> bool {
@@ -375,7 +402,8 @@ pub fn prepare_ask_agent(
         &input.question,
         input.allow_fresh_session,
         input.allow_write,
-    );
+    )
+    .map(|cmd| with_model(cmd, input.model.as_deref()));
     let native_wake_cli = wake_cmd.as_ref().map(|c| c.display_cli.clone());
 
     if input.attempt_native_wake {
@@ -1045,6 +1073,7 @@ mod tests {
                 cwd: None,
                 allow_fresh_session: false,
                 allow_write: false,
+                model: None,
             },
         )
         .unwrap();
@@ -1073,6 +1102,7 @@ mod tests {
                 cwd: None,
                 allow_fresh_session: false,
                 allow_write: false,
+                model: None,
             },
         )
         .unwrap();
@@ -1098,6 +1128,7 @@ mod tests {
                 cwd: None,
                 allow_fresh_session: false,
                 allow_write: false,
+                model: None,
             },
         )
         .unwrap();
@@ -1153,5 +1184,21 @@ mod tests {
         );
         assert_eq!(txt, "已完成检查");
         assert_eq!(sid.as_deref(), Some("cc-new-778"));
+    }
+
+    #[test]
+    fn model_goes_in_as_one_flag_before_the_prompt() {
+        let cmd = build_native_wake_command_opts("codex", "*", "接力", true, false).unwrap();
+        let cmd = with_model(cmd, Some("gpt-5.5"));
+        let n = cmd.args.len();
+        assert_eq!(&cmd.args[n - 3..n - 1], &["--model", "gpt-5.5"]);
+        assert!(cmd.args[n - 1].contains("接力"), "prompt stays last");
+        assert!(cmd.display_cli.contains("--model gpt-5.5"));
+        // Anything that could be read as another flag or holds spaces is dropped.
+        for bad in ["-rf", "--sandbox=danger", "a b", ""] {
+            assert_eq!(clean_model_name(bad), None, "{bad}");
+        }
+        let plain = build_native_wake_command_opts("claude-code", "*", "x", true, false).unwrap();
+        assert_eq!(with_model(plain.clone(), Some("--evil")).args, plain.args);
     }
 }

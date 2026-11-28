@@ -279,6 +279,11 @@ pub struct DashboardData {
     /// service so AI clients can read and change it too).
     #[serde(default = "default_true")]
     pub fetch_link_titles: bool,
+    /// Client the concierge starts tasks in (`auto` = pick per task) and the model it asks for.
+    #[serde(default = "default_auto")]
+    pub concierge_client: String,
+    #[serde(default)]
+    pub concierge_model: String,
     #[serde(default)]
     pub clients: Vec<ClientStatusData>,
     #[serde(default)]
@@ -291,6 +296,10 @@ fn default_autonomy() -> AutonomyLevel {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_auto() -> String {
+    "auto".to_string()
 }
 
 fn default_locale() -> String {
@@ -330,6 +339,8 @@ impl Default for DashboardData {
             autonomy_level: AutonomyLevel::Manual,
             ui_locale: "zh-CN".to_string(),
             fetch_link_titles: true,
+            concierge_client: default_auto(),
+            concierge_model: String::new(),
             clients: Vec::new(),
             vector_cache: VectorCacheStatsData::default(),
         }

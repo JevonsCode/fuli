@@ -1535,3 +1535,24 @@ pub fn dock_item(
             ))
     }
 }
+
+/// One chat message bubble. The person's own messages sit on the right in ink; the
+/// concierge's on the left in the plain surface colour. No border: the bubble shape is
+/// enough, and the thread itself is the only frame.
+pub fn chat_bubble(mine: bool) -> Div {
+    let bubble = div()
+        .max_w(px(560.0))
+        .min_w(px(0.0))
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .text_size(typography::body_size());
+    if mine {
+        bubble.bg(colors::ink()).text_color(colors::surface())
+    } else {
+        bubble.bg(colors::subtle()).text_color(colors::ink())
+    }
+}

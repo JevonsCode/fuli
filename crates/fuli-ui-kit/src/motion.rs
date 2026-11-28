@@ -615,3 +615,39 @@ mod hover_fill_tests {
         assert_eq!(full.pressed, Some(Hsla::from(rgb(0xe4e1d8))));
     }
 }
+
+/// Hand-off line between the concierge and a FULI Bot: while `active`, a gold dot keeps
+/// travelling from left to right along a thin track; once done the track turns solid.
+pub fn handoff_beam(id: impl Into<ElementId>, width_px: f32, active: bool) -> AnyElement {
+    let track = div()
+        .w(px(width_px))
+        .h(px(2.0))
+        .rounded(layout::radius_pill())
+        .flex_shrink_0()
+        .relative();
+    if !active {
+        return track.bg(colors::gold().opacity(0.55)).into_any_element();
+    }
+    let travel = (width_px - 8.0).max(0.0);
+    track
+        .bg(colors::border())
+        .child(
+            div()
+                .absolute()
+                .top(px(-3.0))
+                .size(px(8.0))
+                .rounded(layout::radius_pill())
+                .bg(colors::gold())
+                .with_animation(
+                    id.into(),
+                    Animation::new(Duration::from_millis(1100)).repeat(),
+                    move |el, t| {
+                        let x = apple_ease_out(t) * travel;
+                        // Fade in at the start and out at the end of each trip.
+                        let fade = (t * 6.0).min(1.0) * ((1.0 - t) * 6.0).min(1.0);
+                        el.left(px(x)).opacity(fade)
+                    },
+                ),
+        )
+        .into_any_element()
+}

@@ -559,7 +559,7 @@ fn handle_concierge_dispatch(
     payload: &serde_json::Value,
     t0: Instant,
 ) -> IpcResponse {
-    let req = match parse_concierge_preview_request(payload) {
+    let mut req = match parse_concierge_preview_request(payload) {
         Ok(r) => r,
         Err(err) => {
             return IpcResponse::Error {
@@ -584,6 +584,12 @@ fn handle_concierge_dispatch(
                 };
             }
         };
+        if let Err(err) = crate::ai_control::apply_concierge_defaults(&guard, &mut req) {
+            return IpcResponse::Error {
+                code: "ui_action_error".into(),
+                message: err.to_string(),
+            };
+        }
         let preview = match preview_concierge_route(&guard, Some(&state.vector_cache), &req) {
             Ok(p) => p,
             Err(err) => {

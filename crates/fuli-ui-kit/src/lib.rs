@@ -41,7 +41,7 @@ pub use layout_kit::{
 };
 pub use motion::{
     FuliSpring, HoverFill, HoverText, HoverTransition, apple_ease_out, apple_stagger_card,
-    apple_view_transition, backdrop_fade, collapsible_reveal, hover_fill, hover_text,
+    apple_view_transition, backdrop_fade, collapsible_reveal, handoff_beam, hover_fill, hover_text,
     hover_transition, lerp_px, live_pulse_dot, mix_hsla, progress_bar_animated,
     sheet_spring_entrance, spring_dock_indicator, spring_entrance, spring_segmented_pill,
     toast_countdown_bar, working_ring_wrap,
@@ -52,14 +52,14 @@ pub use overlays::{
 };
 pub use popover::{AnchoredHover, ArrowStyle, PopSide};
 pub use primitives::{
-    BadgeTone, conflict_split_card, control_group, copy_button, copy_icon_button, danger_button,
-    detail_drawer, divider, dock_icon_item, dock_item, empty_state, floating_dock, form_field,
-    fuli_shell, ghost_button, growth_loading, icon_button, inset_list_row, inset_panel, kbd_chip,
-    kv_row, modal_overlay, notice_banner, primary_button, primary_icon_button, progress_bar,
-    scroll_area, search_bar, secondary_button, section_card, section_header, segmented_tab,
-    setting_toggle_row, sidebar_nav_item, skeleton_card, skeleton_line, sparkline_bars,
-    sparkline_line, stat_tile, status_badge, status_pill_button, tag_chip, text_input, toast_pill,
-    toggle_switch, top_icon_button,
+    BadgeTone, chat_bubble, conflict_split_card, control_group, copy_button, copy_icon_button,
+    danger_button, detail_drawer, divider, dock_icon_item, dock_item, empty_state, floating_dock,
+    form_field, fuli_shell, ghost_button, growth_loading, icon_button, inset_list_row, inset_panel,
+    kbd_chip, kv_row, modal_overlay, notice_banner, primary_button, primary_icon_button,
+    progress_bar, scroll_area, search_bar, secondary_button, section_card, section_header,
+    segmented_tab, setting_toggle_row, sidebar_nav_item, skeleton_card, skeleton_line,
+    sparkline_bars, sparkline_line, stat_tile, status_badge, status_pill_button, tag_chip,
+    text_input, toast_pill, toggle_switch, top_icon_button,
 };
 pub use rich::{
     ActionHandler, CheckState, DialogTone, FlaHoverCard, FlaProfile, FuliTooltip, ProgressSegment,

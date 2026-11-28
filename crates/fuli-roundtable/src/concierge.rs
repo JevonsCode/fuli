@@ -115,6 +115,9 @@ pub struct ConciergePreviewRequest {
     /// Explicit write opt-in (default false = safe read-only sandbox).
     #[serde(default)]
     pub allow_write: bool,
+    /// Model the launched client should use; `None` = the client's own default.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +148,8 @@ pub struct ConciergeRoutePreview {
     pub can_answer_from_memory: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_brief_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -625,6 +630,7 @@ pub fn preview_concierge_route(
         mode,
         can_answer_from_memory,
         handoff_brief_preview,
+        model: req.model.clone(),
     })
 }
 
@@ -784,6 +790,7 @@ pub fn prepare_concierge_dispatch(
             cwd: preview.working_dir.clone(),
             allow_fresh_session,
             allow_write: preview.allow_write,
+            model: preview.model.clone(),
         },
     )?;
 
@@ -1165,6 +1172,7 @@ mod tests {
                 override_session_id: None,
                 override_mode: None,
                 allow_write: false,
+                model: None,
             },
         )
         .unwrap();
@@ -1186,6 +1194,7 @@ mod tests {
                 override_session_id: None,
                 override_mode: None,
                 allow_write: true,
+                model: None,
             },
         )
         .unwrap();
@@ -1209,6 +1218,7 @@ mod tests {
                 override_session_id: None,
                 override_mode: None,
                 allow_write: false,
+                model: None,
             },
         )
         .unwrap();
@@ -1240,6 +1250,7 @@ mod tests {
                 override_session_id: None,
                 override_mode: None,
                 allow_write: false,
+                model: None,
             },
         )
         .unwrap();

@@ -15,6 +15,10 @@ use crate::memory::current_process_memory;
 pub const SETTING_AUTONOMY: &str = "autonomy_level";
 pub const SETTING_LOCALE: &str = "ui_locale";
 pub const SETTING_LINK_TITLES: &str = "fetch_link_titles";
+pub const SETTING_CONCIERGE_CLIENT: &str = "concierge_client";
+pub const SETTING_CONCIERGE_MODEL: &str = "concierge_model";
+/// Where the concierge runs work: `auto` lets it pick per task (the project's latest session).
+pub const CONCIERGE_CLIENTS: &[&str] = &["auto", "claude-code", "codex", "opencode"];
 
 pub const SUPPORTED_LOCALES: &[&str] = &["zh-CN", "en-US"];
 
@@ -36,6 +40,35 @@ pub fn fetch_link_titles(store: &FuliStore) -> StoreResult<bool> {
     Ok(store.get_setting(SETTING_LINK_TITLES)?.as_deref() != Some("false"))
 }
 
+/// The client the concierge starts tasks in; `None` means pick per task.
+pub fn concierge_client(store: &FuliStore) -> StoreResult<Option<String>> {
+    Ok(store
+        .get_setting(SETTING_CONCIERGE_CLIENT)?
+        .filter(|c| c != "auto" && CONCIERGE_CLIENTS.contains(&c.as_str())))
+}
+
+/// The model the concierge asks for; `None` means the client's own default.
+pub fn concierge_model(store: &FuliStore) -> StoreResult<Option<String>> {
+    Ok(store
+        .get_setting(SETTING_CONCIERGE_MODEL)?
+        .and_then(|m| fuli_roundtable::clean_model_name(&m)))
+}
+
+/// Fill what the request left open with the concierge's saved client and model.
+/// A client or model named in the request itself always wins.
+pub fn apply_concierge_defaults(
+    store: &FuliStore,
+    req: &mut fuli_roundtable::ConciergePreviewRequest,
+) -> StoreResult<()> {
+    if req.override_client.is_none() {
+        req.override_client = concierge_client(store)?;
+    }
+    if req.model.is_none() {
+        req.model = concierge_model(store)?;
+    }
+    Ok(())
+}
+
 pub fn get_settings(store: &FuliStore) -> StoreResult<Value> {
     let clients: Vec<Value> = inspect_all_clients()
         .into_iter()
@@ -53,6 +86,8 @@ pub fn get_settings(store: &FuliStore) -> StoreResult<Value> {
         SETTING_AUTONOMY: store.get_autonomy_level()?,
         SETTING_LOCALE: ui_locale(store)?,
         SETTING_LINK_TITLES: fetch_link_titles(store)?,
+        SETTING_CONCIERGE_CLIENT: concierge_client(store)?.unwrap_or_else(|| "auto".into()),
+        SETTING_CONCIERGE_MODEL: concierge_model(store)?.unwrap_or_default(),
         "clients": clients,
         "changeable": [
             {
@@ -69,6 +104,16 @@ pub fn get_settings(store: &FuliStore) -> StoreResult<Value> {
                 "key": SETTING_LINK_TITLES,
                 "values": [true, false],
                 "meaning": "在桌面窗口粘贴链接时，是否在后台取一次网页标题"
+            },
+            {
+                "key": SETTING_CONCIERGE_CLIENT,
+                "values": CONCIERGE_CLIENTS,
+                "meaning": "大管家派活默认用哪个客户端；auto 按项目最近的会话挑"
+            },
+            {
+                "key": SETTING_CONCIERGE_MODEL,
+                "values": "模型名，如 sonnet、opus、gpt-5.5；空字符串 = 用客户端自己的默认模型",
+                "meaning": "大管家拉起客户端时指定的模型"
             }
         ],
         "not_changeable_here": "接入或断开 AI 客户端会改别的软件的配置文件，请让用户在「设置 · AI 客户端」里点开关"
@@ -119,8 +164,28 @@ pub fn update_setting(store: &FuliStore, key: &str, value: &Value) -> StoreResul
             store.set_setting(SETTING_LINK_TITLES, if on { "true" } else { "false" })?;
             Ok(json!({ "key": SETTING_LINK_TITLES, "value": on, "saved": true }))
         }
+        SETTING_CONCIERGE_CLIENT => {
+            let raw = value.as_str().map(str::trim).unwrap_or("");
+            let client = CONCIERGE_CLIENTS
+                .iter()
+                .find(|c| c.eq_ignore_ascii_case(raw))
+                .ok_or_else(|| bad(&CONCIERGE_CLIENTS.join(" / ")))?;
+            store.set_setting(SETTING_CONCIERGE_CLIENT, client)?;
+            Ok(json!({ "key": SETTING_CONCIERGE_CLIENT, "value": client, "saved": true }))
+        }
+        SETTING_CONCIERGE_MODEL => {
+            let raw = value.as_str().map(str::trim).unwrap_or("");
+            let model = if raw.is_empty() {
+                String::new()
+            } else {
+                fuli_roundtable::clean_model_name(raw)
+                    .ok_or_else(|| bad("模型名（字母、数字和 . _ : / -，不以 - 开头）或空字符串"))?
+            };
+            store.set_setting(SETTING_CONCIERGE_MODEL, &model)?;
+            Ok(json!({ "key": SETTING_CONCIERGE_MODEL, "value": model, "saved": true }))
+        }
         other => Err(StoreError::InvalidInput(format!(
-            "没有叫 {other} 的设置，可改的有：{SETTING_AUTONOMY} / {SETTING_LOCALE} / {SETTING_LINK_TITLES}"
+            "没有叫 {other} 的设置，可改的有：{SETTING_AUTONOMY} / {SETTING_LOCALE} / {SETTING_LINK_TITLES} / {SETTING_CONCIERGE_CLIENT} / {SETTING_CONCIERGE_MODEL}"
         ))),
     }
 }
@@ -646,5 +711,43 @@ mod tests {
             .unwrap();
         assert_eq!(errors_line["status"], "warn");
         assert_ne!(report["summary"], "一切正常");
+    }
+
+    #[test]
+    fn concierge_client_and_model_fill_only_what_the_request_left_open() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let req = |client: Option<&str>| fuli_roundtable::ConciergePreviewRequest {
+            prompt: "看看进度".into(),
+            override_agent_id: None,
+            override_client: client.map(Into::into),
+            override_session_id: None,
+            override_mode: None,
+            allow_write: false,
+            model: None,
+        };
+        // Nothing saved: auto client, client's own model.
+        let mut r = req(None);
+        apply_concierge_defaults(&store, &mut r).unwrap();
+        assert_eq!((r.override_client, r.model), (None, None));
+
+        update_setting(&store, SETTING_CONCIERGE_CLIENT, &json!("codex")).unwrap();
+        update_setting(&store, SETTING_CONCIERGE_MODEL, &json!("gpt-5.5")).unwrap();
+        let mut r = req(None);
+        apply_concierge_defaults(&store, &mut r).unwrap();
+        assert_eq!(r.override_client.as_deref(), Some("codex"));
+        assert_eq!(r.model.as_deref(), Some("gpt-5.5"));
+        // A client picked for this one request wins over the saved one.
+        let mut r = req(Some("claude-code"));
+        apply_concierge_defaults(&store, &mut r).unwrap();
+        assert_eq!(r.override_client.as_deref(), Some("claude-code"));
+
+        assert!(update_setting(&store, SETTING_CONCIERGE_CLIENT, &json!("cursor")).is_err());
+        assert!(update_setting(&store, SETTING_CONCIERGE_MODEL, &json!("--yolo")).is_err());
+        // Empty model = back to the client default; auto = pick per task.
+        update_setting(&store, SETTING_CONCIERGE_MODEL, &json!("")).unwrap();
+        update_setting(&store, SETTING_CONCIERGE_CLIENT, &json!("auto")).unwrap();
+        let s = get_settings(&store).unwrap();
+        assert_eq!(s[SETTING_CONCIERGE_CLIENT], "auto");
+        assert_eq!(s[SETTING_CONCIERGE_MODEL], "");
     }
 }

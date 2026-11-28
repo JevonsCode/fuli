@@ -705,7 +705,8 @@ pub fn dispatch_tool(
         }
 
         "concierge_preview" => {
-            let req = parse_concierge_preview_request(args)?;
+            let mut req = parse_concierge_preview_request(args)?;
+            ai_control::apply_concierge_defaults(store, &mut req)?;
             let preview = preview_concierge_route(store, Some(vector_cache), &req)?;
             Ok(serde_json::to_value(preview)?)
         }
@@ -808,6 +809,8 @@ pub fn build_dashboard_snapshot(
     let autonomy_level = store.get_autonomy_level()?;
     let ui_locale = ai_control::ui_locale(store)?;
     let fetch_link_titles = ai_control::fetch_link_titles(store)?;
+    let concierge_client = ai_control::concierge_client(store)?.unwrap_or_else(|| "auto".into());
+    let concierge_model = ai_control::concierge_model(store)?.unwrap_or_default();
     let clients = inspect_all_clients();
     let vector_stats = vector_cache.stats();
 
@@ -832,6 +835,8 @@ pub fn build_dashboard_snapshot(
         "autonomy_level": autonomy_level,
         "ui_locale": ui_locale,
         "fetch_link_titles": fetch_link_titles,
+        "concierge_client": concierge_client,
+        "concierge_model": concierge_model,
         "clients": clients,
         "vector_cache": vector_stats,
     }))
@@ -1103,7 +1108,8 @@ pub fn handle_ui_action(
             dispatch_tool(store, vector_cache, action, "fuli-ui", "ui", payload)
         }
         "concierge_preview" => {
-            let req = parse_concierge_preview_request(payload)?;
+            let mut req = parse_concierge_preview_request(payload)?;
+            ai_control::apply_concierge_defaults(store, &mut req)?;
             let preview = preview_concierge_route(store, Some(vector_cache), &req)?;
             Ok(serde_json::to_value(preview)?)
         }
@@ -1182,6 +1188,7 @@ pub fn parse_concierge_preview_request(payload: &Value) -> StoreResult<Concierge
         override_session_id,
         override_mode,
         allow_write,
+        model: str_arg(payload, &["model"]).and_then(fuli_roundtable::clean_model_name),
     })
 }
 
@@ -1269,6 +1276,7 @@ fn parse_ask_agent_input(
         cwd,
         allow_fresh_session,
         allow_write,
+        model: str_arg(args, &["model"]).and_then(fuli_roundtable::clean_model_name),
     })
 }
 

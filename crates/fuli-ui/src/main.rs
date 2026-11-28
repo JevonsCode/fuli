@@ -263,6 +263,12 @@ struct FuliAppView {
     pub(crate) concierge_was_corrected: bool,
     pub(crate) concierge_polling_active: bool,
     pub(crate) concierge_correcting_task_id: Option<String>,
+    /// Message being quoted in the next send: (task id, quoted text).
+    pub(crate) concierge_quote: Option<(String, String)>,
+    /// Task whose bot, client and session the next send continues ("回复").
+    pub(crate) concierge_reply_to: Option<String>,
+    pub(crate) concierge_switcher_open: bool,
+    pub(crate) concierge_model_input: Entity<InputState>,
     detail_item: Option<ItemDetailData>,
     active_modal: ActiveModal,
     /// Files, folders and links dropped or pasted into the open "new" dialog.
@@ -301,6 +307,8 @@ impl FuliAppView {
             cx.new(|cx| InputState::new(window, cx).placeholder(l.s("memory.search_placeholder")));
         let concierge_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(l.s("concierge.input_placeholder")));
+        let concierge_model_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(l.s("concierge.model_placeholder")));
         let form_title =
             cx.new(|cx| InputState::new(window, cx).placeholder(l.s("modal.title_placeholder")));
         let form_body =
@@ -320,9 +328,19 @@ impl FuliAppView {
         let concierge_sub_ev = cx.subscribe_in(
             &concierge_input,
             window,
-            |this, _state, ev: &InputEvent, _, cx| {
+            |this, _state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.request_concierge_preview(cx);
+                    this.dispatch_concierge_now(window, cx);
+                }
+            },
+        );
+        let concierge_model_ev = cx.subscribe_in(
+            &concierge_model_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let model = state.read(cx).value().trim().to_string();
+                    this.set_concierge_model(&model, cx);
                 }
             },
         );
@@ -364,6 +382,10 @@ impl FuliAppView {
             concierge_was_corrected: false,
             concierge_polling_active: false,
             concierge_correcting_task_id: None,
+            concierge_quote: None,
+            concierge_reply_to: None,
+            concierge_switcher_open: false,
+            concierge_model_input,
             detail_item: None,
             active_modal: ActiveModal::None,
             intake: Vec::new(),
@@ -378,7 +400,7 @@ impl FuliAppView {
             rule_scope: RuleScope::Agent,
             rule_class: ConstraintClass::HardRule,
             status,
-            _subscriptions: vec![search_sub, concierge_sub_ev],
+            _subscriptions: vec![search_sub, concierge_sub_ev, concierge_model_ev],
         }
     }
 

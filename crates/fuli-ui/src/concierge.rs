@@ -11,12 +11,12 @@
 use std::time::Duration;
 
 use fuli_ui_kit::{
-    AvatarPresence, AvatarSize, BadgeTone, ControlSize, Locale, OrbState, StatusKind,
-    apple_stagger_card, colors, control_group, empty_state, fuli_avatar, fuli_concierge_orb,
-    fuli_icon, ghost_button, icon_button, inset_panel, layout, orb_mini_indicator, primary_button,
-    progress_bar_animated, scroll_area, secondary_button, section_card, section_header,
-    spring_entrance, spring_segment_slot, spring_segmented_control, status_badge, status_mark,
-    tag_chip, text_input, typography, with_tooltip,
+    AvatarPresence, AvatarSize, BadgeTone, ControlSize, Locale, OrbState, StatusKind, chat_bubble,
+    colors, control_group, divider, empty_state, fuli_avatar, fuli_concierge_orb, ghost_button,
+    handoff_beam, icon_button, layout, orb_mini_indicator, primary_button, primary_icon_button,
+    progress_bar_animated, scroll_area, secondary_button, section_header, spring_entrance,
+    spring_segment_slot, spring_segmented_control, status_mark, tag_chip, text_input, typography,
+    with_tooltip,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -35,32 +35,44 @@ fn client_label(l: Locale, client: &str) -> &'static str {
     }
 }
 
-fn short_sess(l: Locale, sid: &str) -> String {
-    let s = sid.trim();
-    if s.is_empty() || s == "*" || s == "default" {
-        l.s("concierge.new_session_auto").to_string()
-    } else if s.chars().count() <= 12 {
-        s.to_string()
+/// `> ` quote lines for a quoted message (first 3 lines, 160 characters at most).
+fn quote_block(text: &str) -> String {
+    let short: String = text.chars().take(160).collect();
+    short
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(3)
+        .map(|l| format!("> {}", l.trim()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Split a sent prompt back into (quoted text, own words).
+fn split_quote(prompt: &str) -> (Option<String>, String) {
+    let mut quoted = Vec::new();
+    let mut rest = Vec::new();
+    let mut in_quote = true;
+    for line in prompt.lines() {
+        if in_quote && let Some(q) = line.strip_prefix("> ") {
+            quoted.push(q.to_string());
+            continue;
+        }
+        in_quote = false;
+        rest.push(line);
+    }
+    let own = rest.join("\n").trim().to_string();
+    if quoted.is_empty() {
+        (None, own)
     } else {
-        format!("{}…", s.chars().take(10).collect::<String>())
+        (Some(quoted.join("\n")), own)
     }
 }
 
-fn mode_label(l: Locale, mode: &str) -> &'static str {
-    match mode {
-        "memory_answer" => l.s("concierge.mode_memory_answer"),
-        "resume_latest_session" => l.s("concierge.mode_resume_session"),
-        "switch_client_handoff" => l.s("concierge.mode_handoff"),
-        _ => l.s("concierge.mode_inbox"),
-    }
-}
-
-fn pick_alternate_client(current: &str) -> &'static str {
-    match current.to_lowercase().as_str() {
-        "claude-code" | "claude" => "codex",
-        "codex" => "claude-code",
-        "opencode" => "claude-code",
-        _ => "claude-code",
+/// Model choices offered per client; `""` = the client's own default.
+fn model_presets(client: &str) -> &'static [&'static str] {
+    match client {
+        "claude-code" => &["", "sonnet", "opus", "haiku"],
+        _ => &[""],
     }
 }
 
@@ -121,17 +133,40 @@ impl FuliAppView {
     }
 
     pub(crate) fn dispatch_concierge_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = self
+        let typed = self
             .concierge_preview
             .as_ref()
             .map(|p| p.prompt.clone())
             .unwrap_or_else(|| self.concierge_input.read(cx).value().trim().to_string());
-        if prompt.is_empty() {
+        if typed.is_empty() {
             let msg = self.locale().s("concierge.need_request");
             self.push_toast(msg, BadgeTone::Warning, cx);
             return;
         }
 
+        // "回复" continues the same bot, client and session as the message replied to.
+        if let Some(reply_id) = self.concierge_reply_to.clone()
+            && let Some(t) = self
+                .status
+                .data
+                .concierge_tasks
+                .iter()
+                .find(|t| t.id == reply_id)
+        {
+            if self.concierge_override_agent_id.is_none() {
+                self.concierge_override_agent_id = t.agent_id.clone();
+            }
+            if self.concierge_override_client.is_none() {
+                self.concierge_override_client = Some(t.target_client.clone());
+            }
+            if self.concierge_override_session_id.is_none() {
+                self.concierge_override_session_id = Some(t.target_session_id.clone());
+            }
+        }
+        let prompt = match &self.concierge_quote {
+            Some((_, quoted)) => format!("{}\n\n{typed}", quote_block(quoted)),
+            None => typed,
+        };
         let mut payload = json!({
             "prompt": prompt,
             "was_corrected": self.concierge_was_corrected,
@@ -162,13 +197,9 @@ impl FuliAppView {
                 self.concierge_override_mode = None;
                 self.concierge_allow_write = false;
                 self.concierge_was_corrected = false;
+                self.concierge_quote = None;
+                self.concierge_reply_to = None;
                 self.refresh(cx);
-                let msg = if is_async {
-                    self.locale().s("concierge.dispatched_async")
-                } else {
-                    self.locale().s("concierge.completed")
-                };
-                self.push_toast(msg, BadgeTone::Success, cx);
                 if is_async || self.running_concierge_count() > 0 {
                     self.ensure_concierge_polling(cx);
                 }
@@ -358,6 +389,148 @@ impl FuliAppView {
             )
     }
 
+    pub(crate) fn set_concierge_client(&mut self, client: &str, cx: &mut Context<Self>) {
+        let msg = self.locale().s("settings.setting_saved");
+        self.run_action(
+            "update_setting",
+            json!({ "key": "concierge_client", "value": client }),
+            msg,
+            cx,
+        );
+    }
+
+    pub(crate) fn set_concierge_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        let msg = self.locale().s("settings.setting_saved");
+        self.run_action(
+            "update_setting",
+            json!({ "key": "concierge_model", "value": model }),
+            msg,
+            cx,
+        );
+    }
+
+    /// Where the concierge itself runs: "自动 · 默认模型" or "Codex · gpt-5.5". Click to change.
+    fn render_concierge_switcher(&self, cx: &mut Context<Self>) -> Div {
+        let l = self.locale();
+        let data = &self.status.data;
+        let client = data.concierge_client.as_str();
+        let client_name = if client == "auto" {
+            l.s("concierge.client_auto")
+        } else {
+            client_label(l, client)
+        };
+        let model_name = if data.concierge_model.is_empty() {
+            l.s("concierge.model_default").to_string()
+        } else {
+            data.concierge_model.clone()
+        };
+        let open = self.concierge_switcher_open;
+        let trigger = secondary_button(
+            "concierge-switcher",
+            format!("{client_name} · {model_name}"),
+            ControlSize::Sm,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.concierge_switcher_open = !this.concierge_switcher_open;
+            cx.notify();
+        }));
+
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.0))
+            .child(trigger);
+        if !open {
+            return col;
+        }
+
+        let mut client_row = div().flex().flex_wrap().gap(px(6.0));
+        for c in fuli_ui_kit_clients() {
+            let ready = c == "auto"
+                || data
+                    .clients
+                    .iter()
+                    .any(|s| s.client == c && s.cli_available);
+            let label = if c == "auto" {
+                l.s("concierge.client_auto").to_string()
+            } else if ready {
+                client_label(l, c).to_string()
+            } else {
+                format!("{} · {}", client_label(l, c), l.s("concierge.cli_absent"))
+            };
+            let id = format!("concierge-client-{c}");
+            let btn = if c == client {
+                primary_button(id, label, ControlSize::Sm)
+            } else {
+                ghost_button(id, label, ControlSize::Sm)
+            };
+            let owned = c.to_string();
+            client_row = client_row.child(btn.on_click(cx.listener(move |this, _, _, cx| {
+                this.set_concierge_client(&owned, cx);
+            })));
+        }
+
+        let mut model_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+        for m in model_presets(client) {
+            let label = if m.is_empty() {
+                l.s("concierge.model_default").to_string()
+            } else {
+                (*m).to_string()
+            };
+            let id = format!(
+                "concierge-model-{}",
+                if m.is_empty() { "default" } else { m }
+            );
+            let btn = if *m == data.concierge_model {
+                primary_button(id, label, ControlSize::Sm)
+            } else {
+                ghost_button(id, label, ControlSize::Sm)
+            };
+            let owned = (*m).to_string();
+            model_row = model_row.child(btn.on_click(cx.listener(move |this, _, _, cx| {
+                this.set_concierge_model(&owned, cx);
+            })));
+        }
+
+        let label = |t: &'static str| {
+            div()
+                .text_size(typography::meta_size())
+                .text_color(colors::muted())
+                .child(t)
+        };
+        col = col.child(spring_entrance(
+            "concierge-switcher-pop",
+            0.0,
+            -6.0,
+            div()
+                .w(px(340.0))
+                .p(px(14.0))
+                .rounded(layout::radius_card())
+                .bg(colors::surface())
+                .border_1()
+                .border_color(colors::border())
+                .shadow(vec![BoxShadow {
+                    inset: false,
+                    color: hsla(0.08, 0.14, 0.10, 0.12),
+                    offset: point(px(0.0), px(8.0)),
+                    blur_radius: px(24.0),
+                    spread_radius: px(0.0),
+                }])
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(label(l.s("concierge.runs_in")))
+                .child(client_row)
+                .child(label(l.s("concierge.model")))
+                .child(model_row)
+                .child(text_input(&self.concierge_model_input, ControlSize::Sm))
+                .child(label(l.s("concierge.switch_hint")))
+                .into_any_element(),
+        ));
+        col
+    }
+
     fn render_concierge_main_stage(&self, cx: &mut Context<Self>) -> Div {
         let l = self.locale();
         let data = &self.status.data;
@@ -365,16 +538,11 @@ impl FuliAppView {
 
         let orb_state = if running > 0 {
             OrbState::Running
-        } else if self.concierge_preview.is_some() {
-            OrbState::Attention
         } else {
             OrbState::Idle
         };
-
-        let status_headline = if running > 0 {
+        let status_line = if running > 0 {
             l.f("concierge.status_running", &[("count", &running)])
-        } else if self.concierge_preview.is_some() {
-            l.s("concierge.status_preview").to_string()
         } else {
             l.f(
                 "concierge.status_idle",
@@ -385,400 +553,52 @@ impl FuliAppView {
             )
         };
 
-        let hero_header = div()
+        let header = div()
             .flex()
-            .items_center()
-            .gap(px(16.0))
-            .child(fuli_concierge_orb("concierge-hero-orb", orb_state, 74.0))
+            .items_start()
+            .justify_between()
+            .gap(px(12.0))
+            .pb(px(12.0))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(17.0))
-                            .font_weight(typography::WEIGHT_STRONG)
-                            .text_color(colors::ink())
-                            .child(l.s("concierge.fuli_concierge")),
-                    )
-                    .child(
-                        div()
-                            .text_size(typography::body_size())
-                            .text_color(colors::muted())
-                            .child(status_headline),
-                    ),
-            );
-
-        let preview_btn = secondary_button(
-            "btn-concierge-preview",
-            l.s("concierge.preview"),
-            ControlSize::Lg,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.concierge_override_agent_id = None;
-            this.concierge_override_client = None;
-            this.concierge_override_session_id = None;
-            this.concierge_override_mode = None;
-            this.concierge_was_corrected = false;
-            this.request_concierge_preview(cx);
-        }));
-        let send_btn = primary_button(
-            "btn-concierge-send",
-            l.s("concierge.dispatch"),
-            ControlSize::Lg,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.dispatch_concierge_now(window, cx);
-        }));
-        let composer_row = control_group(
-            ControlSize::Lg,
-            Some(0),
-            vec![
-                text_input(&self.concierge_input, ControlSize::Lg).into_any_element(),
-                preview_btn.into_any_element(),
-                send_btn.into_any_element(),
-            ],
-        );
-
-        let quick_prompts = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                ghost_button(
-                    "qp-overview",
-                    l.s("concierge.quick_overview"),
-                    ControlSize::Sm,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let prompt = this.locale().s("concierge.prompt_overview");
-                    this.prefill_concierge_prompt(prompt, None, None, None, window, cx);
-                })),
-            )
-            .child(
-                ghost_button(
-                    "qp-switch-codex",
-                    l.s("concierge.quick_switch_codex"),
-                    ControlSize::Sm,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let top_bot = this
-                        .status
-                        .data
-                        .bot_session_ledgers
-                        .first()
-                        .map(|b| (b.agent_id.clone(), b.agent_name.clone()));
-                    let l = this.locale();
-                    let (aid, prompt) = match top_bot {
-                        Some((id, name)) => (
-                            Some(id),
-                            l.f("concierge.prompt_switch_codex_bot", &[("name", &name)]),
-                        ),
-                        None => (None, l.s("concierge.prompt_switch_codex").to_string()),
-                    };
-                    this.prefill_concierge_prompt(
-                        &prompt,
-                        aid,
-                        Some("codex".to_string()),
-                        None,
-                        window,
-                        cx,
-                    );
-                })),
-            )
-            .child(
-                ghost_button(
-                    "qp-resume-claude",
-                    l.s("concierge.quick_resume_claude"),
-                    ControlSize::Sm,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let found = this.status.data.bot_session_ledgers.iter().find_map(|b| {
-                        b.recent_sessions
-                            .iter()
-                            .find(|s| s.client_id.contains("claude"))
-                            .map(|s| {
-                                (
-                                    b.agent_id.clone(),
-                                    b.agent_name.clone(),
-                                    s.session_id.clone(),
-                                )
-                            })
-                    });
-                    let l = this.locale();
-                    match found {
-                        Some((aid, name, sid)) => {
-                            this.prefill_concierge_prompt(
-                                &l.f("concierge.prompt_resume_claude_bot", &[("name", &name)]),
-                                Some(aid),
-                                Some("claude-code".to_string()),
-                                Some(sid),
-                                window,
-                                cx,
-                            );
-                        }
-                        None => {
-                            this.prefill_concierge_prompt(
-                                l.s("concierge.prompt_check_progress"),
-                                None,
-                                Some("claude-code".to_string()),
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                    }
-                })),
-            );
-
-        let mut stage_items = div().flex().flex_col().gap(px(12.0)).pb(px(16.0));
-        stage_items = stage_items.child(
-            section_card()
-                .gap(px(12.0))
-                .child(hero_header)
-                .child(composer_row)
-                .child(quick_prompts),
-        );
-
-        if let Some(ref preview) = self.concierge_preview {
-            stage_items = stage_items.child(spring_entrance(
-                "concierge-preview-card",
-                0.0,
-                8.0,
-                self.render_route_preview_card(preview, cx)
-                    .into_any_element(),
-            ));
-        }
-
-        let mut feed_rows = div().flex().flex_col().gap(px(10.0));
-        if data.concierge_tasks.is_empty() {
-            feed_rows = feed_rows.child(empty_state(
-                l.s("concierge.feed_empty"),
-                l.s("concierge.feed_empty_hint"),
-            ));
-        } else {
-            for (idx, task) in data.concierge_tasks.iter().enumerate() {
-                let is_running = task.status == "running" || task.status == "queued";
-                let (st_label, st_kind) = match task.status.as_str() {
-                    "running" | "queued" => (l.s("concierge.task_running"), StatusKind::Running),
-                    "completed" => (l.s("concierge.done"), StatusKind::Done),
-                    "needs_attention" => (l.s("concierge.queued_inbox"), StatusKind::Waiting),
-                    _ => (l.s("concierge.failed"), StatusKind::Failed),
-                };
-                let task_id = task.id.clone();
-                let task_prompt = task.prompt.clone();
-                let task_agent = task.agent_id.clone();
-                let task_client = task.target_client.clone();
-                let is_correcting = self
-                    .concierge_correcting_task_id
-                    .as_deref()
-                    .is_some_and(|cid| cid == task.id);
-
-                let mut meta_bar = div()
-                    .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(tag_chip(format!("Bot: {}", task.agent_name)))
-                    .child(tag_chip(format!(
-                        "{} · {}",
-                        client_label(l, &task.target_client),
-                        short_sess(l, &task.target_session_id)
-                    )))
-                    .child(tag_chip(mode_label(l, &task.mode)));
-
-                if let Some(ref prev_cli) = task.switched_from_client {
-                    meta_bar = meta_bar.child(status_badge(
-                        l.f(
-                            "concierge.handoff_from",
-                            &[("client", &client_label(l, prev_cli))],
-                        ),
-                        BadgeTone::Gold,
-                    ));
-                }
-                if task.was_corrected {
-                    meta_bar = meta_bar.child(status_badge(
-                        l.s("concierge.learned_correction"),
-                        BadgeTone::Success,
-                    ));
-                }
-
-                let mut card = inset_panel()
-                    .gap(px(8.0))
+                    .gap(px(12.0))
+                    .min_w(px(0.0))
+                    .child(fuli_concierge_orb("concierge-hero-orb", orb_state, 40.0))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
+                            .flex_col()
+                            .min_w(px(0.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .min_w(px(0.0))
-                                    .child(orb_mini_indicator(
-                                        format!("feed-orb-{}", task.id),
-                                        is_running,
-                                    ))
-                                    .child(
-                                        div()
-                                            .text_size(typography::control_size())
-                                            .font_weight(typography::WEIGHT_MEDIUM)
-                                            .text_color(colors::ink())
-                                            .child(task.prompt.clone()),
-                                    ),
+                                    .text_size(px(15.0))
+                                    .font_weight(typography::WEIGHT_STRONG)
+                                    .text_color(colors::ink())
+                                    .child(l.s("concierge.fuli_concierge")),
                             )
-                            .child(status_mark(
-                                format!("feed-mark-{}", task.id),
-                                st_kind,
-                                st_label,
-                            )),
-                    )
-                    .child(meta_bar)
-                    .child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .text_color(colors::muted())
-                            .child(if task.elapsed_ms > 0 {
-                                format!("{} · {} ms", task.step_label, task.elapsed_ms)
-                            } else {
-                                task.step_label.clone()
-                            }),
-                    );
+                            .child(
+                                div()
+                                    .text_size(typography::meta_size())
+                                    .text_color(colors::muted())
+                                    .child(status_line),
+                            ),
+                    ),
+            )
+            .child(self.render_concierge_switcher(cx));
 
-                if let Some(ref preview_text) = task.result_preview {
-                    card = card.child(
-                        div()
-                            .p(px(10.0))
-                            .rounded(layout::radius_control())
-                            .bg(colors::surface())
-                            .border_1()
-                            .border_color(colors::border())
-                            .text_size(typography::body_size())
-                            .text_color(colors::ink())
-                            .child(preview_text.clone()),
-                    );
-                }
-
-                if !is_running {
-                    let toggle_id = task_id.clone();
-                    let retry_prompt = task_prompt.clone();
-                    let retry_agent = task_agent.clone();
-                    let retry_client = task_client.clone();
-
-                    let mut action_row = div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(with_tooltip(
-                            icon_button(
-                                format!("btn-retry-{}", task.id),
-                                "rotate-cw",
-                                ControlSize::Sm,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.prefill_concierge_prompt(
-                                        &retry_prompt,
-                                        retry_agent.clone(),
-                                        Some(retry_client.clone()),
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            )),
-                            l.s("concierge.re_run"),
-                            None,
-                        ));
-
-                    if !data.agents.is_empty() {
-                        action_row = action_row.child(
-                            ghost_button(
-                                format!("btn-corr-toggle-{}", task.id),
-                                if is_correcting {
-                                    l.s("concierge.hide_correction")
-                                } else {
-                                    l.s("concierge.correct_route")
-                                },
-                                ControlSize::Sm,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if this.concierge_correcting_task_id.as_deref()
-                                        == Some(toggle_id.as_str())
-                                    {
-                                        this.concierge_correcting_task_id = None;
-                                    } else {
-                                        this.concierge_correcting_task_id = Some(toggle_id.clone());
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        );
-                    }
-
-                    if is_correcting {
-                        for bot in &data.agents {
-                            let bid = bot.agent.id.clone();
-                            let bname = bot.agent.name.clone();
-                            let p_clone = task_prompt.clone();
-                            action_row = action_row.child(
-                                secondary_button(
-                                    format!("btn-corr-{}-{}", task.id, bot.agent.id),
-                                    format!("→ {}", bot.agent.name),
-                                    ControlSize::Sm,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        let _ = dispatch_ui_action(
-                                            &this.endpoint,
-                                            "concierge_correct_route",
-                                            json!({
-                                                "prompt": p_clone,
-                                                "agent_id": bid,
-                                            }),
-                                        );
-                                        this.concierge_correcting_task_id = None;
-                                        this.concierge_override_agent_id = Some(bid.clone());
-                                        this.concierge_override_client = None;
-                                        this.concierge_override_session_id = None;
-                                        this.concierge_was_corrected = true;
-                                        this.concierge_input
-                                            .update(cx, |s, cx| s.set_value(&p_clone, window, cx));
-                                        this.request_concierge_preview(cx);
-                                        let msg = this
-                                            .locale()
-                                            .f("concierge.correction_learned", &[("bot", &bname)]);
-                                        this.push_toast(msg, BadgeTone::Success, cx);
-                                    },
-                                )),
-                            );
-                        }
-                    }
-
-                    card = card.child(action_row);
-                }
-
-                feed_rows = feed_rows.child(apple_stagger_card(
-                    format!("concierge-feed-{}", task.id),
-                    idx,
-                    card.into_any_element(),
-                ));
-            }
+        // Thread: oldest at the top, newest just above the composer.
+        let mut thread = div().flex().flex_col().gap(px(14.0)).py(px(8.0));
+        if data.concierge_tasks.is_empty() {
+            thread = thread.child(empty_state(
+                l.s("concierge.feed_empty"),
+                l.s("concierge.feed_empty_hint"),
+            ));
         }
-
-        stage_items = stage_items.child(
-            section_card()
-                .child(section_header(l.s("concierge.feed_title"), None))
-                .child(feed_rows),
-        );
+        for task in data.concierge_tasks.iter().rev() {
+            thread = thread.child(self.render_concierge_turn(task, cx));
+        }
 
         div()
             .flex_1()
@@ -786,45 +606,378 @@ impl FuliAppView {
             .min_h(px(0.0))
             .flex()
             .flex_col()
-            .child(scroll_area("concierge-main-scroll", stage_items))
+            .child(header)
+            .child(divider())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(scroll_area("concierge-thread-scroll", thread)),
+            )
+            .child(self.render_concierge_composer(cx))
     }
 
-    fn render_route_preview_card(
+    /// One exchange: the person's message on the right, then the concierge handing it to a
+    /// FULI Bot (animated while running) and the reply on the left.
+    fn render_concierge_turn(
+        &self,
+        task: &crate::state::ConciergeTaskData,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let l = self.locale();
+        let is_running = task.status == "running" || task.status == "queued";
+        let (quoted, own) = split_quote(&task.prompt);
+
+        let mut mine = chat_bubble(true);
+        if let Some(q) = quoted {
+            mine = mine.child(
+                div()
+                    .pl(px(8.0))
+                    .border_l_2()
+                    .border_color(colors::surface().opacity(0.4))
+                    .text_size(typography::meta_size())
+                    .text_color(colors::surface().opacity(0.72))
+                    .child(q),
+            );
+        }
+        mine = mine.child(own.clone());
+        let user_row = div().flex().justify_end().child(mine);
+
+        let (st_label, st_kind) = match task.status.as_str() {
+            "running" | "queued" => (l.s("concierge.task_running"), StatusKind::Running),
+            "completed" => (l.s("concierge.done"), StatusKind::Done),
+            "needs_attention" => (l.s("concierge.queued_inbox"), StatusKind::Waiting),
+            _ => (l.s("concierge.failed"), StatusKind::Failed),
+        };
+        // concierge orb ──•──▶ bot avatar · client
+        let handoff = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(orb_mini_indicator(
+                format!("turn-orb-{}", task.id),
+                is_running,
+            ))
+            .child(handoff_beam(
+                format!("turn-beam-{}", task.id),
+                56.0,
+                is_running,
+            ))
+            .child(fuli_avatar(
+                format!("turn-bot-{}", task.id),
+                &task.agent_name,
+                AvatarSize::Sm,
+                if is_running {
+                    AvatarPresence::Online
+                } else {
+                    AvatarPresence::None
+                },
+            ))
+            .child(
+                div()
+                    .text_size(typography::meta_size())
+                    .text_color(colors::muted())
+                    .child(l.f(
+                        "concierge.handed_to",
+                        &[
+                            ("bot", &task.agent_name),
+                            ("client", &client_label(l, &task.target_client)),
+                        ],
+                    )),
+            )
+            .child(status_mark(
+                format!("turn-mark-{}", task.id),
+                st_kind,
+                st_label,
+            ));
+
+        let reply_text = task
+            .result_preview
+            .clone()
+            .unwrap_or_else(|| task.step_label.clone());
+        let mut reply = chat_bubble(false).child(reply_text.clone());
+        if is_running {
+            reply = reply.child(progress_bar_animated(
+                format!("turn-bar-{}", task.id),
+                0.62,
+                colors::gold(),
+            ));
+        }
+
+        let quote_id = task.id.clone();
+        let quote_text = reply_text.clone();
+        let reply_id = task.id.clone();
+        let retry_prompt = own;
+        let retry_agent = task.agent_id.clone();
+        let retry_client = task.target_client.clone();
+        let mut actions =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(with_tooltip(
+                    icon_button(format!("turn-quote-{}", task.id), "quote", ControlSize::Sm)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.concierge_quote = Some((quote_id.clone(), quote_text.clone()));
+                            this.concierge_input.update(cx, |s, cx| s.focus(window, cx));
+                            cx.notify();
+                        })),
+                    l.s("concierge.quote"),
+                    None,
+                ))
+                .child(with_tooltip(
+                    icon_button(format!("turn-reply-{}", task.id), "reply", ControlSize::Sm)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.concierge_reply_to = Some(reply_id.clone());
+                            this.concierge_input.update(cx, |s, cx| s.focus(window, cx));
+                            cx.notify();
+                        })),
+                    l.s("concierge.reply"),
+                    None,
+                ));
+        let correcting = self.concierge_correcting_task_id.as_deref() == Some(task.id.as_str());
+        if !is_running && !self.status.data.agents.is_empty() {
+            let toggle_id = task.id.clone();
+            actions = actions.child(with_tooltip(
+                icon_button(
+                    format!("turn-correct-{}", task.id),
+                    "route",
+                    ControlSize::Sm,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.concierge_correcting_task_id =
+                        if this.concierge_correcting_task_id.as_deref() == Some(&toggle_id) {
+                            None
+                        } else {
+                            Some(toggle_id.clone())
+                        };
+                    cx.notify();
+                })),
+                l.s("concierge.correct_route"),
+                None,
+            ));
+        }
+        if !is_running {
+            actions = actions.child(with_tooltip(
+                icon_button(
+                    format!("turn-retry-{}", task.id),
+                    "rotate-cw",
+                    ControlSize::Sm,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.prefill_concierge_prompt(
+                        &retry_prompt,
+                        retry_agent.clone(),
+                        Some(retry_client.clone()),
+                        None,
+                        window,
+                        cx,
+                    );
+                })),
+                l.s("concierge.re_run"),
+                None,
+            ));
+        }
+
+        let mut correction = div().flex().flex_wrap().items_center().gap(px(6.0));
+        if correcting {
+            let prompt = split_quote(&task.prompt).1;
+            for bot in &self.status.data.agents {
+                let bid = bot.agent.id.clone();
+                let bname = bot.agent.name.clone();
+                let p_clone = prompt.clone();
+                correction = correction.child(
+                    ghost_button(
+                        format!("btn-corr-{}-{}", task.id, bot.agent.id),
+                        format!("→ {}", bot.agent.name),
+                        ControlSize::Sm,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let _ = dispatch_ui_action(
+                            &this.endpoint,
+                            "concierge_correct_route",
+                            json!({ "prompt": p_clone, "agent_id": bid }),
+                        );
+                        this.concierge_correcting_task_id = None;
+                        this.concierge_override_agent_id = Some(bid.clone());
+                        this.concierge_override_client = None;
+                        this.concierge_override_session_id = None;
+                        this.concierge_was_corrected = true;
+                        this.concierge_input
+                            .update(cx, |s, cx| s.set_value(&p_clone, window, cx));
+                        this.request_concierge_preview(cx);
+                        let msg = this
+                            .locale()
+                            .f("concierge.correction_learned", &[("bot", &bname)]);
+                        this.push_toast(msg, BadgeTone::Success, cx);
+                    })),
+                );
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(user_row)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(6.0))
+                    .child(handoff)
+                    .child(reply)
+                    .child(actions)
+                    .child(correction),
+            )
+            .into_any_element()
+    }
+
+    fn render_concierge_composer(&self, cx: &mut Context<Self>) -> Div {
+        let l = self.locale();
+        let data = &self.status.data;
+        let mut col = div().flex().flex_col().gap(px(8.0)).pt(px(10.0));
+
+        // What the next send carries: a quote and/or "continue that conversation".
+        let reply_task = self
+            .concierge_reply_to
+            .as_deref()
+            .and_then(|id| data.concierge_tasks.iter().find(|t| t.id == id));
+        if self.concierge_quote.is_some() || reply_task.is_some() {
+            let text = match (&self.concierge_quote, reply_task) {
+                (Some((_, q)), _) => l.f(
+                    "concierge.quoting",
+                    &[("text", &q.chars().take(60).collect::<String>())],
+                ),
+                (None, Some(t)) => l.f(
+                    "concierge.replying_to",
+                    &[
+                        ("bot", &t.agent_name),
+                        ("client", &client_label(l, &t.target_client)),
+                    ],
+                ),
+                _ => String::new(),
+            };
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .pl(px(10.0))
+                    .border_l_2()
+                    .border_color(colors::gold())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(typography::meta_size())
+                            .text_color(colors::muted())
+                            .child(text),
+                    )
+                    .child(
+                        icon_button("composer-clear-quote", "x", ControlSize::Sm).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.concierge_quote = None;
+                                this.concierge_reply_to = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
+
+        if data.concierge_tasks.is_empty() {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .child(
+                        ghost_button(
+                            "qp-overview",
+                            l.s("concierge.quick_overview"),
+                            ControlSize::Sm,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let prompt = this.locale().s("concierge.prompt_overview");
+                            this.prefill_concierge_prompt(prompt, None, None, None, window, cx);
+                        })),
+                    )
+                    .child(
+                        ghost_button(
+                            "qp-progress",
+                            l.s("concierge.quick_progress"),
+                            ControlSize::Sm,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let prompt = this.locale().s("concierge.prompt_check_progress");
+                            this.prefill_concierge_prompt(prompt, None, None, None, window, cx);
+                        })),
+                    ),
+            );
+        }
+
+        if let Some(ref preview) = self.concierge_preview {
+            col = col.child(self.render_route_line(preview, cx));
+        }
+
+        let route_btn = with_tooltip(
+            icon_button("btn-concierge-preview", "route", ControlSize::Lg).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if this.concierge_preview.is_some() {
+                        this.concierge_preview = None;
+                        cx.notify();
+                    } else {
+                        this.request_concierge_preview(cx);
+                    }
+                },
+            )),
+            l.s("concierge.preview"),
+            None,
+        );
+        let send_btn = primary_icon_button("btn-concierge-send", "send", ControlSize::Lg).on_click(
+            cx.listener(|this, _, window, cx| {
+                this.dispatch_concierge_now(window, cx);
+            }),
+        );
+        col.child(control_group(
+            ControlSize::Lg,
+            Some(0),
+            vec![
+                text_input(&self.concierge_input, ControlSize::Lg).into_any_element(),
+                route_btn.into_any_element(),
+                send_btn.into_any_element(),
+            ],
+        ))
+    }
+
+    /// "交给 [Bot] 在 [客户端] · [只读|可改]" — one line, each part a click to change.
+    fn render_route_line(
         &self,
         preview: &ConciergeRoutePreviewData,
         cx: &mut Context<Self>,
     ) -> Div {
         let l = self.locale();
         let data = &self.status.data;
-
-        let conf_text = if preview.auto_detected {
-            l.f(
-                "concierge.auto_confidence",
-                &[("percent", &preview.confidence)],
-            )
-        } else {
-            l.s("concierge.locked_choice").to_string()
-        };
-
-        let mut bot_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
+        let mut row = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
+            div()
+                .text_size(typography::meta_size())
+                .text_color(colors::muted())
+                .child(l.s("concierge.will_hand_to")),
+        );
         for bot in &data.agents {
             let is_sel = preview.selected_agent_id.as_deref() == Some(bot.agent.id.as_str());
             let bid = bot.agent.id.clone();
             let auto_id = preview.selected_agent_id.clone();
+            let id = format!("prev-bot-{}", bot.agent.id);
             let btn = if is_sel {
-                primary_button(
-                    format!("prev-bot-{}", bot.agent.id),
-                    bot.agent.name.clone(),
-                    ControlSize::Sm,
-                )
+                primary_button(id, bot.agent.name.clone(), ControlSize::Sm)
             } else {
-                secondary_button(
-                    format!("prev-bot-{}", bot.agent.id),
-                    bot.agent.name.clone(),
-                    ControlSize::Sm,
-                )
+                ghost_button(id, bot.agent.name.clone(), ControlSize::Sm)
             };
-            bot_pills = bot_pills.child(btn.on_click(cx.listener(move |this, _, _, cx| {
+            row = row.child(btn.on_click(cx.listener(move |this, _, _, cx| {
                 if auto_id.as_deref() != Some(bid.as_str()) {
                     this.concierge_was_corrected = true;
                 }
@@ -833,613 +986,303 @@ impl FuliAppView {
                 this.request_concierge_preview(cx);
             })));
         }
-
-        let mut client_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
+        row = row.child(
+            div()
+                .text_size(typography::meta_size())
+                .text_color(colors::muted())
+                .child(l.s("concierge.in_client")),
+        );
         for cli in &preview.available_clients {
             let is_sel = preview.target_client == *cli;
-            let cli_owned = cli.clone();
-            let cli_ready = data
-                .clients
-                .iter()
-                .find(|c| c.client == *cli)
-                .is_some_and(|c| c.cli_available);
-            let label = if cli_ready {
-                format!("{} ●", client_label(l, cli))
-            } else {
-                client_label(l, cli).to_string()
-            };
+            let owned = cli.clone();
+            let id = format!("prev-cli-{cli}");
             let btn = if is_sel {
-                primary_button(format!("prev-cli-{cli}"), label, ControlSize::Sm)
+                primary_button(id, client_label(l, cli), ControlSize::Sm)
             } else {
-                secondary_button(format!("prev-cli-{cli}"), label, ControlSize::Sm)
+                ghost_button(id, client_label(l, cli), ControlSize::Sm)
             };
-            client_pills = client_pills.child(btn.on_click(cx.listener(move |this, _, _, cx| {
-                this.concierge_override_client = Some(cli_owned.clone());
+            row = row.child(btn.on_click(cx.listener(move |this, _, _, cx| {
+                this.concierge_override_client = Some(owned.clone());
                 this.concierge_override_session_id = None;
                 this.concierge_override_mode = None;
                 this.request_concierge_preview(cx);
             })));
         }
-
-        let modes = [
-            ("memory_answer", l.s("concierge.memory_first")),
-            ("resume_latest_session", l.s("concierge.run_cli_session")),
-            ("queue_client_inbox", l.s("concierge.queue_inbox")),
-        ];
-        let mut mode_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
-        for (m_key, m_lbl) in modes {
-            let is_sel = preview.mode == m_key
-                || (m_key == "resume_latest_session" && preview.mode == "switch_client_handoff");
-            let m_owned = m_key.to_string();
-            let btn = if is_sel {
-                primary_button(format!("prev-mode-{m_key}"), m_lbl, ControlSize::Sm)
+        let write = self.concierge_allow_write;
+        row = row.child(
+            if write {
+                primary_button("prev-safe", l.s("concierge.allow_writes"), ControlSize::Sm)
             } else {
-                ghost_button(format!("prev-mode-{m_key}"), m_lbl, ControlSize::Sm)
-            };
-            mode_pills = mode_pills.child(btn.on_click(cx.listener(move |this, _, _, cx| {
-                this.concierge_override_mode = Some(m_owned.clone());
+                ghost_button("prev-safe", l.s("concierge.read_only"), ControlSize::Sm)
+            }
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.concierge_allow_write = !this.concierge_allow_write;
                 this.request_concierge_preview(cx);
-            })));
+            })),
+        );
+        if preview.can_answer_from_memory {
+            row = row.child(status_mark(
+                "prev-memory-hit",
+                StatusKind::Done,
+                l.s("concierge.memory_hit_short"),
+            ));
         }
+        row
+    }
 
-        // Explicit human safety control (Read-Only default vs Workspace-Write opt-in)
-        let safety_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .text_size(typography::meta_size())
-                    .text_color(colors::muted())
-                    .child(l.s("concierge.safety")),
-            )
-            .child(
-                if !self.concierge_allow_write {
-                    primary_button("prev-safe-ro", l.s("concierge.read_only"), ControlSize::Sm)
-                } else {
-                    ghost_button("prev-safe-ro", l.s("concierge.read_only"), ControlSize::Sm)
-                }
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.concierge_allow_write = false;
-                    this.request_concierge_preview(cx);
-                })),
-            )
-            .child(
-                if self.concierge_allow_write {
-                    primary_button(
-                        "prev-safe-rw",
-                        l.s("concierge.allow_writes"),
-                        ControlSize::Sm,
-                    )
-                } else {
-                    ghost_button(
-                        "prev-safe-rw",
-                        l.s("concierge.allow_writes"),
-                        ControlSize::Sm,
-                    )
-                }
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.concierge_allow_write = true;
-                    this.request_concierge_preview(cx);
-                })),
-            );
+    /// Right column: what is running now (new ones slide in from the chat side), then each
+    /// Bot's latest session. Rows sit on the page with dividers, no boxes.
+    fn render_concierge_task_sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let l = self.locale();
+        let data = &self.status.data;
+        let running: Vec<_> = data
+            .concierge_tasks
+            .iter()
+            .filter(|t| t.status == "running" || t.status == "queued")
+            .collect();
+        let recent: Vec<_> = data
+            .concierge_tasks
+            .iter()
+            .filter(|t| t.status != "running" && t.status != "queued")
+            .take(4)
+            .collect();
 
-        let cli_status_badge = if preview.client_cli_available {
-            status_badge(l.s("concierge.cli_ready"), BadgeTone::Success)
-        } else {
-            status_badge(l.s("concierge.cli_missing"), BadgeTone::Warning)
-        };
-
-        let mut session_box = inset_panel()
-            .gap(px(4.0))
-            .child(
+        let mut col = div().flex().flex_col().gap(px(10.0)).pb(px(16.0));
+        col = col.child(section_header(
+            if running.is_empty() {
+                l.s("concierge.running_tasks").to_string()
+            } else {
+                format!("{} ({})", l.s("concierge.running_tasks"), running.len())
+            },
+            None,
+        ));
+        if running.is_empty() {
+            col = col.child(empty_state(
+                l.s("concierge.no_running"),
+                l.s("concierge.no_running_hint"),
+            ));
+        }
+        for task in &running {
+            col = col.child(spring_entrance(
+                format!("side-run-{}", task.id),
+                -48.0,
+                0.0,
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
                     .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .font_weight(typography::WEIGHT_MEDIUM)
-                            .text_color(colors::ink())
-                            .child(format!(
-                                "{}：{} ({})",
-                                l.s("concierge.target_session"),
-                                client_label(l, &preview.target_client),
-                                short_sess(l, &preview.target_session_id)
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(cli_status_badge)
-                            .child(status_badge(
-                                mode_label(l, &preview.mode),
-                                if preview.mode == "switch_client_handoff" {
-                                    BadgeTone::Warning
-                                } else {
-                                    BadgeTone::Neutral
-                                },
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(typography::meta_size())
-                    .text_color(colors::muted())
-                    .child(preview.target_session_summary.clone()),
-            );
-
-        if let Some(ref wd) = preview.working_dir {
-            session_box = session_box.child(
-                div()
-                    .text_size(typography::meta_size())
-                    .text_color(colors::muted())
-                    .child(format!("{}：{wd}", l.s("concierge.working_dir"))),
-            );
-        }
-
-        let mut card = section_card()
-            .border_color(colors::gold())
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                    .py(px(4.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(fuli_icon("sparkles", 15.0, colors::gold()))
+                            .child(fuli_avatar(
+                                format!("side-run-av-{}", task.id),
+                                &task.agent_name,
+                                AvatarSize::Sm,
+                                AvatarPresence::Online,
+                            ))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .text_size(typography::control_size())
-                                    .font_weight(typography::WEIGHT_STRONG)
+                                    .font_weight(typography::WEIGHT_MEDIUM)
                                     .text_color(colors::ink())
-                                    .child(l.s("concierge.preview_title")),
+                                    .child(task.agent_name.clone()),
+                            )
+                            .child(tag_chip(client_label(l, &task.target_client))),
+                    )
+                    .child(
+                        div()
+                            .text_size(typography::meta_size())
+                            .text_color(colors::muted())
+                            .child(
+                                split_quote(&task.prompt)
+                                    .1
+                                    .chars()
+                                    .take(48)
+                                    .collect::<String>(),
                             ),
                     )
-                    .child(status_badge(
-                        conf_text,
-                        if preview.auto_detected {
-                            BadgeTone::Gold
-                        } else {
-                            BadgeTone::Success
-                        },
-                    )),
-            )
-            .child(
+                    .child(progress_bar_animated(
+                        format!("side-run-bar-{}", task.id),
+                        0.62,
+                        colors::gold(),
+                    ))
+                    .into_any_element(),
+            ));
+        }
+        if !recent.is_empty() {
+            col = col.child(divider()).child(
                 div()
                     .text_size(typography::meta_size())
                     .text_color(colors::muted())
-                    .child(preview.reason.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .font_weight(typography::WEIGHT_MEDIUM)
-                            .text_color(colors::muted())
-                            .child(l.s("concierge.step_target_bot")),
-                    )
-                    .child(bot_pills),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .font_weight(typography::WEIGHT_MEDIUM)
-                            .text_color(colors::muted())
-                            .child(l.s("concierge.step_client")),
-                    )
-                    .child(client_pills),
-            )
-            .child(session_box)
-            .child(safety_row);
-
-        if preview.can_answer_from_memory {
-            card = card.child(status_badge(
-                l.s("concierge.memory_hit"),
-                BadgeTone::Success,
-            ));
-        }
-
-        if let Some(ref brief) = preview.handoff_brief_preview {
-            card = card.child(
-                div()
-                    .p(px(10.0))
-                    .rounded(layout::radius_control())
-                    .bg(colors::subtle())
-                    .border_1()
-                    .border_color(colors::gold())
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .font_weight(typography::WEIGHT_STRONG)
-                            .text_color(colors::gold())
-                            .child(l.s("concierge.handoff_brief")),
-                    )
-                    .child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .text_color(colors::ink())
-                            .child(brief.clone()),
-                    ),
+                    .child(l.s("concierge.recent_done")),
             );
-        }
-
-        card.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pt(px(4.0))
-                .child(mode_pills)
-                .child(
+            for task in recent {
+                let kind = match task.status.as_str() {
+                    "completed" => StatusKind::Done,
+                    "needs_attention" => StatusKind::Waiting,
+                    _ => StatusKind::Failed,
+                };
+                col = col.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            ghost_button("btn-prev-cancel", l.s("common.cancel"), ControlSize::Md)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.concierge_preview = None;
-                                    this.concierge_was_corrected = false;
-                                    this.concierge_allow_write = false;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            primary_button(
-                                "btn-prev-confirm",
-                                l.s("concierge.confirm_dispatch"),
-                                ControlSize::Md,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.dispatch_concierge_now(window, cx);
-                                },
-                            )),
-                        ),
-                ),
-        )
-    }
-
-    fn render_concierge_task_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let l = self.locale();
-        let data = &self.status.data;
-        let running_count = self.running_concierge_count();
-
-        let mut active_list = div().flex().flex_col().gap(px(8.0));
-        if data.concierge_tasks.is_empty() {
-            active_list = active_list.child(
-                inset_panel()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(orb_mini_indicator("side-idle-orb", false))
-                            .child(
-                                div()
-                                    .text_size(typography::control_size())
-                                    .font_weight(typography::WEIGHT_MEDIUM)
-                                    .text_color(colors::ink())
-                                    .child(l.s("concierge.no_running")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .text_color(colors::muted())
-                            .child(l.s("concierge.no_running_hint")),
-                    ),
-            );
-        } else {
-            for task in data.concierge_tasks.iter().take(5) {
-                let is_running = task.status == "running" || task.status == "queued";
-                let ratio = if is_running { 0.62 } else { 1.0 };
-                let bar_color = if is_running {
-                    colors::gold()
-                } else if task.status == "completed" {
-                    colors::success()
-                } else {
-                    colors::warning()
-                };
-
-                active_list = active_list.child(
-                    inset_panel()
-                        .gap(px(6.0))
+                        .child(status_mark(format!("side-done-{}", task.id), kind, ""))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .min_w(px(0.0))
-                                        .child(orb_mini_indicator(
-                                            format!("side-task-orb-{}", task.id),
-                                            is_running,
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_size(typography::control_size())
-                                                .font_weight(typography::WEIGHT_MEDIUM)
-                                                .text_color(colors::ink())
-                                                .child(task.agent_name.clone()),
-                                        ),
-                                )
-                                .child(tag_chip(client_label(l, &task.target_client))),
-                        )
-                        .child(
-                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
                                 .text_size(typography::meta_size())
                                 .text_color(colors::ink())
-                                .child(task.prompt.chars().take(48).collect::<String>()),
-                        )
-                        .child(progress_bar_animated(
-                            format!("side-task-bar-{}", task.id),
-                            ratio,
-                            bar_color,
-                        ))
-                        .child(
-                            div()
-                                .text_size(typography::meta_size())
-                                .text_color(colors::muted())
-                                .child(task.step_label.clone()),
+                                .child(format!(
+                                    "{} · {}",
+                                    task.agent_name,
+                                    split_quote(&task.prompt)
+                                        .1
+                                        .chars()
+                                        .take(28)
+                                        .collect::<String>()
+                                )),
                         ),
                 );
             }
         }
 
-        let mut radar_list = div().flex().flex_col().gap(px(8.0));
-        if data.bot_session_ledgers.is_empty() {
-            radar_list = radar_list.child(
-                div()
-                    .text_size(typography::meta_size())
-                    .text_color(colors::muted())
-                    .child(l.s("concierge.no_bots_hint")),
-            );
-        } else {
-            for ledger in &data.bot_session_ledgers {
-                let presence = if ledger.latest_session.is_some() {
-                    AvatarPresence::Online
-                } else {
-                    AvatarPresence::None
-                };
-                let aid = ledger.agent_id.clone();
-                let aname = ledger.agent_name.clone();
-                let latest_cli = ledger
-                    .latest_session
-                    .as_ref()
-                    .map(|s| s.client_id.clone())
-                    .unwrap_or_else(|| "claude-code".to_string());
-                let latest_sid = ledger.latest_session.as_ref().map(|s| s.session_id.clone());
-
-                let session_line = match &ledger.latest_session {
-                    Some(s) => format!(
-                        "{} ({}) · {}",
-                        client_label(l, &s.client_id),
-                        short_sess(l, &s.session_id),
-                        s.summary
+        col = col.child(divider()).child(section_header(
+            l.s("concierge.bot_sessions"),
+            Some(
+                with_tooltip(
+                    icon_button("btn-sync-local-sessions", "refresh-cw", ControlSize::Sm).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.sync_local_sessions_now(cx);
+                        }),
                     ),
-                    None => l.s("concierge.no_sessions_yet").to_string(),
-                };
-
-                let ws_line = match (
-                    &ledger.active_workstream_title,
-                    &ledger.active_workstream_state,
-                ) {
-                    (Some(title), Some(st)) => Some(l.f(
-                        "concierge.workstream_state",
-                        &[("title", title), ("state", st)],
-                    )),
-                    (Some(title), None) => {
-                        Some(l.f("concierge.workstream_active", &[("title", title)]))
-                    }
-                    _ => None,
-                };
-
-                let aid_resume = aid.clone();
-                let aname_resume = aname.clone();
-                let cli_resume = latest_cli.clone();
-                let sid_resume = latest_sid.clone();
-
-                let aid_switch = aid.clone();
-                let aname_switch = aname.clone();
-                let alt_cli = pick_alternate_client(&latest_cli).to_string();
-                let alt_cli_label = client_label(l, &alt_cli);
-
-                let mut row = inset_panel()
-                    .gap(px(6.0))
+                    l.s("concierge.sync_local"),
+                    None,
+                )
+                .into_any_element(),
+            ),
+        ));
+        if data.bot_session_ledgers.is_empty() {
+            col = col.child(empty_state(
+                l.s("bots.empty"),
+                l.s("concierge.no_bots_hint"),
+            ));
+        }
+        for (idx, ledger) in data.bot_session_ledgers.iter().enumerate() {
+            if idx > 0 {
+                col = col.child(divider());
+            }
+            let latest_cli = ledger
+                .latest_session
+                .as_ref()
+                .map(|s| s.client_id.clone())
+                .unwrap_or_else(|| "claude-code".to_string());
+            let latest_sid = ledger.latest_session.as_ref().map(|s| s.session_id.clone());
+            let session_line = match &ledger.latest_session {
+                Some(s) => format!("{} · {}", client_label(l, &s.client_id), s.summary),
+                None => l.s("concierge.no_sessions_yet").to_string(),
+            };
+            let aid = ledger.agent_id.clone();
+            let aname = ledger.agent_name.clone();
+            let cli_resume = latest_cli.clone();
+            let sid_resume = latest_sid.clone();
+            let mut buttons = div().flex().items_center().gap(px(2.0)).child(with_tooltip(
+                icon_button(
+                    format!("btn-radar-resume-{}", ledger.agent_id),
+                    "play",
+                    ControlSize::Sm,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let prompt = this
+                        .locale()
+                        .f("concierge.prompt_resume_bot", &[("name", &aname)]);
+                    this.prefill_concierge_prompt(
+                        &prompt,
+                        Some(aid.clone()),
+                        Some(cli_resume.clone()),
+                        sid_resume.clone(),
+                        window,
+                        cx,
+                    );
+                })),
+                l.s("concierge.resume_latest"),
+                None,
+            ));
+            if let Some(ref sid) = latest_sid {
+                let cmd = session_resume_command(&latest_cli, sid);
+                buttons = buttons.child(with_tooltip(
+                    icon_button(
+                        format!("btn-radar-copy-{}", ledger.agent_id),
+                        "copy",
+                        ControlSize::Sm,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                        let msg = this.locale().s("concierge.resume_copied");
+                        this.push_toast(msg, BadgeTone::Success, cx);
+                    })),
+                    l.s("concierge.copy_cli"),
+                    None,
+                ));
+            }
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(fuli_avatar(
+                        format!("radar-av-{}", ledger.agent_id),
+                        &ledger.agent_name,
+                        AvatarSize::Sm,
+                        if ledger.latest_session.is_some() {
+                            AvatarPresence::Online
+                        } else {
+                            AvatarPresence::None
+                        },
+                    ))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .min_w(px(0.0))
-                                    .child(fuli_avatar(
-                                        format!("radar-av-{}", ledger.agent_id),
-                                        &ledger.agent_name,
-                                        AvatarSize::Sm,
-                                        presence,
-                                    ))
-                                    .child(
-                                        div()
-                                            .text_size(typography::control_size())
-                                            .font_weight(typography::WEIGHT_STRONG)
-                                            .text_color(colors::ink())
-                                            .child(ledger.agent_name.clone()),
-                                    ),
+                                    .text_size(typography::control_size())
+                                    .font_weight(typography::WEIGHT_MEDIUM)
+                                    .text_color(colors::ink())
+                                    .child(ledger.agent_name.clone()),
                             )
-                            .child(tag_chip(format!(
-                                "{} {}",
-                                ledger.recent_sessions.len(),
-                                l.s("concierge.session_short")
-                            ))),
+                            .child(
+                                div()
+                                    .text_size(typography::meta_size())
+                                    .text_color(colors::muted())
+                                    .child(session_line.chars().take(40).collect::<String>()),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .text_color(colors::muted())
-                            .child(session_line),
-                    );
-
-                if let Some(wl) = ws_line {
-                    row = row.child(
-                        div()
-                            .text_size(typography::meta_size())
-                            .text_color(colors::ink())
-                            .child(wl),
-                    );
-                }
-
-                let mut btn_row = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.0))
-                    .pt(px(2.0))
-                    .child(
-                        secondary_button(
-                            format!("btn-radar-resume-{}", ledger.agent_id),
-                            l.s("concierge.resume_latest"),
-                            ControlSize::Sm,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.prefill_concierge_prompt(
-                                    &this.locale().f(
-                                        "concierge.prompt_resume_bot",
-                                        &[("name", &aname_resume)],
-                                    ),
-                                    Some(aid_resume.clone()),
-                                    Some(cli_resume.clone()),
-                                    sid_resume.clone(),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )),
-                    )
-                    .child(
-                        ghost_button(
-                            format!("btn-radar-switch-{}", ledger.agent_id),
-                            l.f("concierge.switch_to", &[("client", &alt_cli_label)]),
-                            ControlSize::Sm,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.prefill_concierge_prompt(
-                                    &this.locale().f(
-                                        "concierge.prompt_switch_bot",
-                                        &[("client", &alt_cli_label), ("name", &aname_switch)],
-                                    ),
-                                    Some(aid_switch.clone()),
-                                    Some(alt_cli.clone()),
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )),
-                    );
-
-                if let Some(ref sid_for_copy) = latest_sid {
-                    let cmd_str = session_resume_command(&latest_cli, sid_for_copy);
-                    btn_row = btn_row.child(with_tooltip(
-                        icon_button(
-                            format!("btn-radar-copy-{}", ledger.agent_id),
-                            "copy",
-                            ControlSize::Sm,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(cmd_str.clone()));
-                            let msg = this.locale().s("concierge.resume_copied");
-                            this.push_toast(msg, BadgeTone::Success, cx);
-                        })),
-                        l.s("concierge.copy_cli"),
-                        None,
-                    ));
-                }
-
-                row = row.child(btn_row);
-                radar_list = radar_list.child(row);
-            }
+                    .child(buttons),
+            );
         }
 
-        let sidebar_col = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .pb(px(16.0))
-            .child(
-                section_card()
-                    .child(section_header(
-                        if running_count > 0 {
-                            format!("{} ({running_count})", l.s("concierge.running_tasks"))
-                        } else {
-                            l.s("concierge.recent_tasks").to_string()
-                        },
-                        None,
-                    ))
-                    .child(active_list),
-            )
-            .child(
-                section_card()
-                    .child(section_header(
-                        l.s("concierge.bot_sessions"),
-                        Some(
-                            secondary_button(
-                                "btn-sync-local-sessions",
-                                l.s("concierge.sync_local"),
-                                ControlSize::Sm,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sync_local_sessions_now(cx);
-                            }))
-                            .into_any_element(),
-                        ),
-                    ))
-                    .child(radar_list),
-            );
-
         div()
-            .w(px(360.0))
+            .w(px(320.0))
             .flex_shrink_0()
             .min_h(px(0.0))
+            .pl(px(16.0))
+            .border_l_1()
+            .border_color(colors::border())
             .flex()
             .flex_col()
-            .child(scroll_area("concierge-side-scroll", sidebar_col))
+            .child(scroll_area("concierge-side-scroll", col))
     }
+}
+
+fn fuli_ui_kit_clients() -> [&'static str; 4] {
+    ["auto", "claude-code", "codex", "opencode"]
 }
