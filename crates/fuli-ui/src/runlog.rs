@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 
 use fuli_ui_kit::{
-    BadgeTone, Locale, TimelineEntry, colors, empty_state, fuli_icon, fuli_timeline, layout,
-    section_card, section_header, typography,
+    BadgeTone, Locale, TimelineEntry, colors, empty_state, fuli_icon, fuli_timeline, hover_fill,
+    layout, section_card, section_header, typography,
 };
 use gpui_kit::*;
 use serde::Deserialize;
@@ -229,11 +229,16 @@ impl FuliAppView {
                 } else {
                     colors::canvas()
                 })
-                .hover(|st| st.bg(colors::hover()))
                 .cursor_pointer()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
+                .relative()
+                .child(hover_fill(
+                    "hover",
+                    layout::radius_control(),
+                    colors::hover(),
+                ))
                 .child(
                     div()
                         .flex()

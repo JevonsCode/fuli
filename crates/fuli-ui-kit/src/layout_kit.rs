@@ -3,7 +3,7 @@
 
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Decorations, ElementId, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Size, Stateful,
+    MouseButton, ParentElement, Pixels, RenderOnce, Rgba, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled, TitlebarOptions, Window, WindowBounds,
     WindowControlArea, WindowOptions,
     component::{Icon, IconName, Sizable as _},
@@ -12,7 +12,8 @@ use gpui_kit::{
 
 use crate::brand::fuli_icon;
 use crate::motion::{
-    live_pulse_dot, spring_dock_indicator, spring_segmented_pill, working_ring_wrap,
+    hover_fill, hover_text, live_pulse_dot, spring_dock_indicator, spring_segmented_pill,
+    working_ring_wrap,
 };
 use crate::primitives::{floating_dock, scroll_area};
 use crate::tokens::{colors, layout, typography};
@@ -72,17 +73,16 @@ fn caption_control_button(
         .items_center()
         .justify_center()
         .text_color(colors::muted())
-        .cursor_pointer();
+        .cursor_pointer()
+        .relative();
 
-    if is_close {
-        btn = btn
-            .hover(|s| s.bg(rgb(0xe81123)).text_color(rgb(0xffffff)))
-            .active(|s| s.bg(rgb(0xc50f1f)).text_color(rgb(0xffffff)));
+    // Square caption buttons: the fill fades in; the glyph colour follows it.
+    let (fill, pressed, glyph): (Rgba, Rgba, Rgba) = if is_close {
+        (rgb(0xe81123), rgb(0xc50f1f), rgb(0xffffff))
     } else {
-        btn = btn
-            .hover(|s| s.bg(colors::hover()).text_color(colors::ink()))
-            .active(|s| s.bg(rgb(0xe4e1d8)).text_color(colors::ink()));
-    }
+        (colors::hover(), rgb(0xe4e1d8), colors::ink())
+    };
+    btn = btn.child(hover_fill("hover", px(0.0), fill).pressed(pressed));
 
     if is_windows {
         btn = btn.window_control_area(area);
@@ -100,7 +100,13 @@ fn caption_control_button(
             });
     }
 
-    btn.child(Icon::new(icon).small()).into_any_element()
+    btn.child(hover_text(
+        "hover",
+        colors::muted(),
+        glyph,
+        Icon::new(icon).small(),
+    ))
+    .into_any_element()
 }
 
 impl RenderOnce for FuliTitleBar {
@@ -305,15 +311,20 @@ pub fn spring_segment_slot(
             colors::muted()
         })
         .cursor_pointer()
-        .hover(move |s| {
-            if active {
-                s
-            } else {
-                s.text_color(colors::ink())
-            }
-        })
+        .relative()
         .active(|s| s.opacity(0.75))
-        .child(label.into())
+        // Text-only hover: a clear fill just carries the hover state for the label.
+        .child(hover_fill("hover", px(7.0), rgba(0x00000000)))
+        .child(hover_text(
+            "hover",
+            if active {
+                colors::ink()
+            } else {
+                colors::muted()
+            },
+            colors::ink(),
+            label.into(),
+        ))
 }
 
 // ============================================================================
@@ -658,8 +669,20 @@ pub fn spring_dock_slot(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| if active { s } else { s.bg(rgba(0x17171a0d)) })
-        .active(|s| s.bg(rgba(0x17171a18)).pt(px(1.0)))
+        .relative()
+        .active(|s| s.pt(px(1.0)))
+        .child(
+            hover_fill(
+                "hover",
+                layout::radius_pill(),
+                if active {
+                    rgba(0x00000000)
+                } else {
+                    rgba(0x17171a0d)
+                },
+            )
+            .pressed(rgba(0x17171a18)),
+        )
         .child(fuli_icon(icon_name, 18.0, icon_color))
 }
 

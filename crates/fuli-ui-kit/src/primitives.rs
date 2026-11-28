@@ -9,7 +9,9 @@ use gpui_kit::{
 };
 
 use crate::layout_kit::FuliTitleBar;
-use crate::motion::{apple_ease_out, backdrop_fade, live_pulse_dot, spring_entrance};
+use crate::motion::{
+    apple_ease_out, backdrop_fade, hover_fill, hover_text, live_pulse_dot, spring_entrance,
+};
 use crate::tokens::{ControlSize, colors, layout, typography};
 
 // ============================================================================
@@ -262,8 +264,12 @@ pub fn primary_button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|style| style.bg(colors::ink_hover()))
-        .active(|style| style.bg(rgb(0x0b0b0d)).pt(px(1.0)))
+        .relative()
+        .active(|style| style.pt(px(1.0)))
+        .child(
+            hover_fill("hover", layout::radius_control(), colors::ink_hover())
+                .pressed(rgb(0x0b0b0d)),
+        )
         .child(label.into())
 }
 
@@ -289,8 +295,13 @@ pub fn secondary_button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|style| style.bg(colors::subtle()).border_color(rgb(0xc7c3b8)))
-        .active(|style| style.bg(colors::hover()).pt(px(1.0)))
+        .relative()
+        .active(|style| style.pt(px(1.0)))
+        .child(
+            hover_fill("hover", layout::radius_control(), colors::subtle())
+                .border(rgb(0xc7c3b8))
+                .pressed(colors::hover()),
+        )
         .child(label.into())
 }
 
@@ -313,9 +324,17 @@ pub fn ghost_button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|style| style.bg(colors::hover()).text_color(colors::ink()))
-        .active(|style| style.bg(rgb(0xe6e4dd)).pt(px(1.0)))
-        .child(label.into())
+        .relative()
+        .active(|style| style.pt(px(1.0)))
+        .child(
+            hover_fill("hover", layout::radius_control(), colors::hover()).pressed(rgb(0xe6e4dd)),
+        )
+        .child(hover_text(
+            "hover",
+            colors::muted(),
+            colors::ink(),
+            label.into(),
+        ))
 }
 
 /// Subtle danger button used strictly for destructive / conflict dismissal choices.
@@ -340,8 +359,9 @@ pub fn danger_button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(0xfee4e2)))
-        .active(|style| style.bg(rgb(0xfecdca)).pt(px(1.0)))
+        .relative()
+        .active(|style| style.pt(px(1.0)))
+        .child(hover_fill("hover", layout::radius_control(), rgb(0xfee4e2)).pressed(rgb(0xfecdca)))
         .child(label.into())
 }
 
@@ -492,9 +512,18 @@ pub fn segmented_tab(
     } else {
         base.bg(colors::subtle())
             .text_color(colors::muted())
-            .hover(|style| style.bg(colors::hover()).text_color(colors::ink()))
-            .active(|style| style.bg(rgb(0xe4e1d8)).pt(px(1.0)))
-            .child(label.into())
+            .relative()
+            .active(|style| style.pt(px(1.0)))
+            .child(
+                hover_fill("hover", layout::radius_control(), colors::hover())
+                    .pressed(rgb(0xe4e1d8)),
+            )
+            .child(hover_text(
+                "hover",
+                colors::muted(),
+                colors::ink(),
+                label.into(),
+            ))
     }
 }
 
@@ -508,6 +537,10 @@ pub fn stat_tile(
     label: impl Into<SharedString>,
     sub: impl Into<SharedString>,
 ) -> Div {
+    let label: SharedString = label.into();
+    // The tile has no id, so its hover state is keyed by its label (tiles in one grid
+    // have distinct labels).
+    let hover_key = ElementId::Name(format!("stat-tile-{label}").into());
     div()
         .w_full()
         .min_w(px(0.0))
@@ -520,7 +553,11 @@ pub fn stat_tile(
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .hover(|s| s.bg(colors::hover()).border_color(colors::border()))
+        .relative()
+        .child(
+            hover_fill(hover_key, layout::radius_control(), colors::hover())
+                .border(colors::border()),
+        )
         .child(
             div()
                 .text_size(typography::title_size())
@@ -533,7 +570,7 @@ pub fn stat_tile(
                 .text_size(typography::body_size())
                 .font_weight(typography::WEIGHT_MEDIUM)
                 .text_color(colors::ink())
-                .child(label.into()),
+                .child(label),
         )
         .child(
             div()
@@ -662,12 +699,26 @@ pub fn inset_list_row(
         .justify_between()
         .gap(px(10.0))
         .cursor_pointer()
-        .hover(|style| {
-            style
-                .bg(colors::subtle())
-                .border_color(colors::control_border())
-        })
-        .active(|style| style.bg(colors::hover()))
+        .relative()
+        // Hovering a selected row keeps its ink border (it used to fade to the plain
+        // hover grey, so the selection vanished) and darkens a step past its subtle fill.
+        .child(
+            hover_fill(
+                "hover",
+                layout::radius_control(),
+                if selected {
+                    colors::hover()
+                } else {
+                    colors::subtle()
+                },
+            )
+            .border(if selected {
+                colors::ink()
+            } else {
+                colors::control_border()
+            })
+            .pressed(colors::hover()),
+        )
         .child(
             div()
                 .flex_1()
@@ -1098,16 +1149,20 @@ pub fn top_icon_button(id: impl Into<ElementId>, icon_name: &str, active: bool) 
             window.prevent_default();
             cx.stop_propagation();
         })
-        .active(|s| s.bg(rgb(0xe4e1d8)).pt(px(1.0)))
-        .child(crate::brand::fuli_icon(icon_name, 16.0, icon_color));
+        .relative()
+        .active(|s| s.pt(px(1.0)));
 
-    if active {
+    let base = if active {
         base.bg(colors::surface())
             .border_1()
             .border_color(colors::control_border())
+            .active(|s| s.bg(rgb(0xe4e1d8)))
     } else {
-        base.hover(|style| style.bg(colors::hover()))
-    }
+        base.child(
+            hover_fill("hover", layout::radius_pill(), colors::hover()).pressed(rgb(0xe4e1d8)),
+        )
+    };
+    base.child(crate::brand::fuli_icon(icon_name, 16.0, icon_color))
 }
 
 /// Top-bar warm floating status pill (`● 有 N 件事需要你`), clickable to jump straight to decisions.
@@ -1149,12 +1204,13 @@ pub fn status_pill_button(
             window.prevent_default();
             cx.stop_propagation();
         })
-        .hover(|style| {
-            style
-                .bg(colors::subtle())
-                .border_color(colors::control_border())
-        })
-        .active(|style| style.bg(colors::hover()).pt(px(1.0)))
+        .relative()
+        .active(|style| style.pt(px(1.0)))
+        .child(
+            hover_fill("hover", layout::radius_pill(), colors::subtle())
+                .border(colors::control_border())
+                .pressed(colors::hover()),
+        )
         .child(dot_el)
         .child(
             div()
@@ -1196,8 +1252,18 @@ pub fn sidebar_nav_item(
     } else {
         base.text_color(colors::muted())
             .font_weight(typography::WEIGHT_REGULAR)
-            .hover(|style| style.bg(colors::hover()).text_color(colors::ink()))
-            .child(label.into())
+            .relative()
+            .child(hover_fill(
+                "hover",
+                layout::radius_control(),
+                colors::hover(),
+            ))
+            .child(hover_text(
+                "hover",
+                colors::muted(),
+                colors::ink(),
+                label.into(),
+            ))
     }
 }
 
@@ -1322,7 +1388,11 @@ pub fn dock_icon_item(
         .justify_center()
         .gap(px(6.0))
         .cursor_pointer()
-        .child(crate::brand::fuli_icon(icon_name, 17.0, icon_color));
+        .relative();
+    if !active {
+        item = item.child(hover_fill("hover", layout::radius_pill(), colors::hover()));
+    }
+    item = item.child(crate::brand::fuli_icon(icon_name, 17.0, icon_color));
 
     if active {
         item = item
@@ -1343,8 +1413,6 @@ pub fn dock_icon_item(
                     .text_color(colors::ink())
                     .child(label.into()),
             );
-    } else {
-        item = item.hover(|style| style.bg(colors::hover()));
     }
     item
 }
@@ -1373,7 +1441,13 @@ pub fn dock_item(
             .child(label.into())
     } else {
         base.text_color(colors::muted())
-            .hover(|style| style.bg(colors::hover()).text_color(colors::ink()))
-            .child(label.into())
+            .relative()
+            .child(hover_fill("hover", layout::radius_pill(), colors::hover()))
+            .child(hover_text(
+                "hover",
+                colors::muted(),
+                colors::ink(),
+                label.into(),
+            ))
     }
 }

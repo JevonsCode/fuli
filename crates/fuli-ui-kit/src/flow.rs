@@ -213,7 +213,12 @@ pub fn fuli_calendar(
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(colors::hover()))
+            .relative()
+            .child(crate::motion::hover_fill(
+                "hover",
+                layout::radius_control(),
+                colors::hover(),
+            ))
             .child(fuli_icon(icon, 15.0, colors::muted()))
             .on_click(move |_, window, cx| f(&delta, window, cx))
     };
@@ -808,15 +813,21 @@ pub fn fuli_timeline(
             .min_w(px(0.0))
             .px(px(10.0))
             .py(px(8.0))
-            .rounded(layout::radius_control())
-            .child(body);
+            .rounded(layout::radius_control());
         if has_detail {
             let f = on_toggle.clone();
+            // The hover fill must be the first child so the body paints over it.
             card = card
                 .cursor_pointer()
-                .hover(|s| s.bg(colors::subtle()))
+                .relative()
+                .child(crate::motion::hover_fill(
+                    "hover",
+                    layout::radius_control(),
+                    colors::subtle(),
+                ))
                 .on_click(move |_, window, cx| f(&i, window, cx));
         }
+        let card = card.child(body);
         let mut right = div()
             .flex_1()
             .min_w(px(0.0))

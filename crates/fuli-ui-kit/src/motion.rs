@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui_kit::base::motion::{Easing, MotionReveal};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Entity, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, SpringAnimation, SpringConfig, Stateful,
     StatefulInteractiveElement as _, Styled, Window, div, px, relative,
 };
@@ -422,12 +422,21 @@ pub struct HoverTransition {
     build: Box<dyn Fn(Stateful<gpui_kit::Div>, f32) -> Stateful<gpui_kit::Div>>,
 }
 
+/// Hover flag shared by every hover helper rendered with the same `key` under the
+/// same parent, so a [`hover_fill`] and a [`hover_text`] move together.
+fn hover_flag(key: &ElementId, window: &mut Window, cx: &mut App) -> Entity<bool> {
+    window.use_keyed_state((key.clone(), "hover-t"), cx, |_, _| false)
+}
+
+fn hover_spring(hovered: bool) -> SpringAnimation<f32> {
+    SpringAnimation::new(FuliSpring::snappy()).to(if hovered { 1.0_f32 } else { 0.0 })
+}
+
 impl RenderOnce for HoverTransition {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state((self.id.clone(), "hover-t"), cx, |_, _| false);
+        let state = hover_flag(&self.id, window, cx);
         let hovered = *state.read(cx);
-        let spring =
-            SpringAnimation::new(FuliSpring::snappy()).to(if hovered { 1.0_f32 } else { 0.0 });
+        let spring = hover_spring(hovered);
         let build = self.build;
         div()
             .id(self.id.clone())
@@ -442,6 +451,120 @@ impl RenderOnce for HoverTransition {
             .with_spring((self.id, "hover-s"), spring, move |el, p| {
                 build(el, p.clamp(0.0, 1.0))
             })
+    }
+}
+
+/// Hover fill for a control that keeps its own builder chain (and its `Stateful<Div>`
+/// return type). Make the control `.relative()` and add this as its **first** child:
+/// it fades `bg` in over the control's resting background on hover, and children
+/// added after it paint on top. Clicks, cursor and tooltips stay on the control.
+///
+/// * `.border(c)` also fades the control's 1px border to `c` (only for bordered
+///   controls; the layer then covers the border too).
+/// * `.pressed(c)` is the fill while the mouse is down (replaces the control's own
+///   `.active` background, which the layer would hide).
+///
+/// `key` only has to be unique among the control's children: hover state is keyed
+/// under the control's own id. A control without an id must get one.
+pub fn hover_fill(key: impl Into<ElementId>, radius: Pixels, bg: impl Into<Hsla>) -> HoverFill {
+    HoverFill {
+        key: key.into(),
+        radius,
+        bg: bg.into(),
+        border: None,
+        pressed: None,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct HoverFill {
+    key: ElementId,
+    radius: Pixels,
+    bg: Hsla,
+    border: Option<Hsla>,
+    pressed: Option<Hsla>,
+}
+
+impl HoverFill {
+    pub fn border(mut self, color: impl Into<Hsla>) -> Self {
+        self.border = Some(color.into());
+        self
+    }
+
+    pub fn pressed(mut self, color: impl Into<Hsla>) -> Self {
+        self.pressed = Some(color.into());
+        self
+    }
+}
+
+impl RenderOnce for HoverFill {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let HoverFill {
+            key,
+            radius,
+            bg,
+            border,
+            pressed,
+        } = self;
+        hover_transition(key, move |el, h| {
+            // Absolute children sit inside the border, so a bordered layer reaches
+            // 1px out to cover (and recolour) the control's own border.
+            let el = el.absolute().rounded(radius).bg(bg.opacity(bg.a * h));
+            let el = match border {
+                Some(b) => el
+                    .top(px(-1.0))
+                    .left(px(-1.0))
+                    .right(px(-1.0))
+                    .bottom(px(-1.0))
+                    .border_1()
+                    .border_color(b.opacity(b.a * h)),
+                None => el.inset_0(),
+            };
+            match pressed {
+                Some(p) => el.active(move |s| s.bg(p)),
+                None => el,
+            }
+        })
+    }
+}
+
+/// Text (or icon) colour that follows a sibling [`hover_fill`] with the same `key`:
+/// `from` at rest, `to` on hover, with the same spring. Wraps `child` in a plain div,
+/// so it lays out like the bare label it replaces.
+pub fn hover_text(
+    key: impl Into<ElementId>,
+    from: impl Into<Hsla>,
+    to: impl Into<Hsla>,
+    child: impl IntoElement,
+) -> HoverText {
+    HoverText {
+        key: key.into(),
+        from: from.into(),
+        to: to.into(),
+        child: child.into_any_element(),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct HoverText {
+    key: ElementId,
+    from: Hsla,
+    to: Hsla,
+    child: AnyElement,
+}
+
+impl RenderOnce for HoverText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hovered = *hover_flag(&self.key, window, cx).read(cx);
+        let (from, to, child) = (self.from, self.to, self.child);
+        div().with_spring(
+            (self.key, "hover-text"),
+            hover_spring(hovered),
+            move |el, p| {
+                el.text_color(mix_hsla(from, to, p.clamp(0.0, 1.0)))
+                    .child(child)
+            },
+        )
     }
 }
 
@@ -473,5 +596,22 @@ mod hover_tests {
         assert!((mix_hsla(a, b, 0.5).to_rgb().g - 0.5).abs() < 1e-3);
         let clear = Hsla::from(rgb(0x000000)).opacity(0.0);
         assert!((mix_hsla(clear, b, 0.5).a - 0.5).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod hover_fill_tests {
+    use super::hover_fill;
+    use gpui_kit::{Hsla, px, rgb};
+
+    #[test]
+    fn border_and_pressed_are_opt_in() {
+        let plain = hover_fill("hover", px(8.0), rgb(0xededec));
+        assert!(plain.border.is_none() && plain.pressed.is_none());
+        let full = hover_fill("hover", px(8.0), rgb(0xededec))
+            .border(rgb(0x17171a))
+            .pressed(rgb(0xe4e1d8));
+        assert_eq!(full.border, Some(Hsla::from(rgb(0x17171a))));
+        assert_eq!(full.pressed, Some(Hsla::from(rgb(0xe4e1d8))));
     }
 }

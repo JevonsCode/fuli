@@ -1125,7 +1125,12 @@ impl GalleryView {
                     .px(px(8.0))
                     .py(px(6.0))
                     .rounded(layout::radius_control())
-                    .hover(|s| s.bg(colors::hover()))
+                    .relative()
+                    .child(hover_fill(
+                        "hover",
+                        layout::radius_control(),
+                        colors::hover(),
+                    ))
                     .child(fuli_avatar(
                         "rt-fla-av",
                         "Milo Reed",

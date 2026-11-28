@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use crate::brand::fuli_icon;
 use crate::layout_kit::{AvatarPresence, AvatarSize, fuli_avatar};
-use crate::motion::{FuliSpring, apple_ease_out, spring_entrance};
+use crate::motion::{FuliSpring, apple_ease_out, hover_fill, hover_text, spring_entrance};
 use crate::popover::{AnchoredHover, ArrowStyle};
 use crate::primitives::{BadgeTone, divider, ghost_button};
 use crate::tokens::{ControlSize, colors, layout, typography};
@@ -676,17 +676,24 @@ pub fn fuli_breadcrumb(
             .rounded(px(6.0))
             .flex()
             .items_center()
-            .text_size(typography::control_size())
-            .child(div().truncate().child(label));
+            .text_size(typography::control_size());
         if current {
             base.text_color(colors::ink())
                 .font_weight(typography::WEIGHT_STRONG)
+                .child(div().truncate().child(label))
                 .into_any_element()
         } else {
             let f = on_select.clone();
             base.text_color(colors::muted())
                 .cursor_pointer()
-                .hover(|s| s.bg(colors::hover()).text_color(colors::ink()))
+                .relative()
+                .child(hover_fill("hover", px(6.0), colors::hover()))
+                .child(hover_text(
+                    "hover",
+                    colors::muted(),
+                    colors::ink(),
+                    div().truncate().child(label),
+                ))
                 .on_click(move |_, window, cx| f(&i, window, cx))
                 .into_any_element()
         }
@@ -710,7 +717,8 @@ pub fn fuli_breadcrumb(
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(colors::hover()))
+                    .relative()
+                    .child(hover_fill("hover", px(6.0), colors::hover()))
                     .child(fuli_icon("ellipsis", 14.0, colors::muted()))
                     .on_click(move |_, window, cx| f(&deepest, window, cx)),
                 format!("还有 {} 层", names.len()),
@@ -772,7 +780,12 @@ pub fn fuli_dialog(
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(colors::hover()))
+            .relative()
+            .child(hover_fill(
+                "hover",
+                layout::radius_control(),
+                colors::hover(),
+            ))
             .child(fuli_icon("x", 15.0, colors::muted()))
             .on_click(move |_, window, cx| close(&(), window, cx)),
         "关闭",

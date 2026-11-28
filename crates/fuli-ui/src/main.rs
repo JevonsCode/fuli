@@ -19,13 +19,13 @@ use fuli_ui_kit::{
     apply_fuli_theme, colors, conflict_split_card, copy_button, danger_button, detail_drawer,
     divider, empty_state, floating_toast_overlay, form_field, fuli_app_icon, fuli_avatar,
     fuli_brand_lockup, fuli_loading, fuli_loading_mark, fuli_shell, fuli_window_options,
-    fuli_wordmark_en, fuli_wordmark_zh, ghost_button, guided_tour_popover, inset_list_row,
-    inset_panel, kbd_chip, kv_row, layout, modal_overlay, notice_banner, orb_mini_indicator,
-    primary_button, progress_bar_animated, scroll_area, search_bar, secondary_button, section_card,
-    section_header, segmented_tab, setting_toggle_row, sidebar_nav_item, sparkline_line,
-    spring_dock_slot, spring_floating_dock, spring_segment_slot, spring_segmented_control,
-    stat_tile, status_badge, status_pill_button, tag_chip, text_input, toggle_switch,
-    top_icon_button, typography,
+    fuli_wordmark_en, fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill,
+    inset_list_row, inset_panel, kbd_chip, kv_row, layout, modal_overlay, notice_banner,
+    orb_mini_indicator, primary_button, progress_bar_animated, scroll_area, search_bar,
+    secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
+    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_floating_dock, spring_segment_slot,
+    spring_segmented_control, stat_tile, status_badge, status_pill_button, tag_chip, text_input,
+    toggle_switch, top_icon_button, typography,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -1106,6 +1106,7 @@ impl FuliAppView {
         };
 
         let left_box = div()
+            .id(format!("{prefix}-conflict-lbox-{idx}"))
             .w_full()
             .min_w(px(0.0))
             .px(px(14.0))
@@ -1118,10 +1119,11 @@ impl FuliAppView {
             .items_center()
             .justify_between()
             .gap(px(12.0))
-            .hover(|s| {
-                s.border_color(colors::control_border())
-                    .bg(colors::subtle())
-            })
+            .relative()
+            .child(
+                hover_fill("hover", layout::radius_control(), colors::subtle())
+                    .border(colors::control_border()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1163,6 +1165,7 @@ impl FuliAppView {
             .into_any_element();
 
         let right_box = div()
+            .id(format!("{prefix}-conflict-rbox-{idx}"))
             .w_full()
             .min_w(px(0.0))
             .px(px(14.0))
@@ -1175,10 +1178,11 @@ impl FuliAppView {
             .items_center()
             .justify_between()
             .gap(px(12.0))
-            .hover(|s| {
-                s.border_color(colors::control_border())
-                    .bg(colors::subtle())
-            })
+            .relative()
+            .child(
+                hover_fill("hover", layout::radius_control(), colors::subtle())
+                    .border(colors::control_border()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1280,12 +1284,26 @@ impl FuliAppView {
                         .justify_between()
                         .gap(px(10.0))
                         .cursor_pointer()
-                        .hover(|style| {
-                            style
-                                .bg(colors::subtle())
-                                .border_color(colors::control_border())
-                        })
-                        .active(|style| style.bg(colors::hover()))
+                        .relative()
+                        // Keep the ink border of the selected bot on hover (it used to
+                        // fade to grey and the selection disappeared).
+                        .child(
+                            hover_fill(
+                                "hover",
+                                layout::radius_control(),
+                                if is_sel {
+                                    colors::hover()
+                                } else {
+                                    colors::subtle()
+                                },
+                            )
+                            .border(if is_sel {
+                                colors::ink()
+                            } else {
+                                colors::control_border()
+                            })
+                            .pressed(colors::hover()),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.selected_agent_id = Some(aid.clone());
                             cx.notify();

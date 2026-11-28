@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use fuli_domain::{KbLinkType, LinkAuthority, RuleScope, RuleStatus};
 use fuli_ui_kit::{
-    BadgeTone, ControlSize, colors, empty_state, fuli_icon, inset_panel, layout, primary_button,
-    scroll_area, secondary_button, section_card, section_header, spring_entrance, stat_tile,
-    status_badge, top_icon_button, typography,
+    BadgeTone, ControlSize, colors, empty_state, fuli_icon, hover_fill, hover_text, inset_panel,
+    layout, primary_button, scroll_area, secondary_button, section_card, section_header,
+    spring_entrance, stat_tile, status_badge, top_icon_button, typography,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -1273,8 +1273,11 @@ impl FuliAppView {
                     .cursor_pointer()
                     .text_size(px(15.0))
                     .text_color(colors::ink())
-                    .hover(|s| s.bg(colors::hover()))
-                    .active(|s| s.bg(rgb(0xe4e1d8)))
+                    .relative()
+                    .child(
+                        hover_fill("hover", layout::radius_pill(), colors::hover())
+                            .pressed(rgb(0xe4e1d8)),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.graph_zoom = (this.graph_zoom * 0.85).clamp(0.45, 1.85);
@@ -1295,14 +1298,20 @@ impl FuliAppView {
                     .text_size(typography::meta_size())
                     .font_weight(typography::WEIGHT_MEDIUM)
                     .text_color(colors::muted())
-                    .hover(|s| s.bg(colors::hover()).text_color(colors::ink()))
+                    .relative()
+                    .child(hover_fill("hover", layout::radius_pill(), colors::hover()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.graph_pan = (0.0, 0.0);
                         this.graph_zoom = 1.0;
                         cx.notify();
                     }))
-                    .child(format!("{zoom_pct}%")),
+                    .child(hover_text(
+                        "hover",
+                        colors::muted(),
+                        colors::ink(),
+                        format!("{zoom_pct}%"),
+                    )),
             )
             .child(
                 div()
@@ -1315,8 +1324,11 @@ impl FuliAppView {
                     .cursor_pointer()
                     .text_size(px(15.0))
                     .text_color(colors::ink())
-                    .hover(|s| s.bg(colors::hover()))
-                    .active(|s| s.bg(rgb(0xe4e1d8)))
+                    .relative()
+                    .child(
+                        hover_fill("hover", layout::radius_pill(), colors::hover())
+                            .pressed(rgb(0xe4e1d8)),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.graph_zoom = (this.graph_zoom * 1.18).clamp(0.45, 1.85);
@@ -1344,7 +1356,8 @@ impl FuliAppView {
                     .text_size(typography::meta_size())
                     .font_weight(typography::WEIGHT_MEDIUM)
                     .text_color(colors::ink())
-                    .hover(|s| s.bg(colors::hover()))
+                    .relative()
+                    .child(hover_fill("hover", layout::radius_pill(), colors::hover()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.graph_pan = (0.0, 0.0);
