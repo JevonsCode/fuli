@@ -229,6 +229,17 @@ fn cmd_ask(endpoint: &str, args: &[String]) -> i32 {
                 if let Some(brief) = data["handoff_brief_preview"].as_str() {
                     println!("\n跨端接力简报预览：\n{brief}");
                 }
+            } else if data["needs_choice"].as_bool().unwrap_or(false) {
+                let names: Vec<&str> = data["preview"]["candidate_bots"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["agent_name"].as_str())
+                    .collect();
+                println!(
+                    "看不出是交给哪个项目，没有开工。用 --bot 指定一个：{}",
+                    names.join(" / ")
+                );
             } else {
                 let task = &data["task"];
                 println!(
@@ -1163,7 +1174,7 @@ fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "update_setting",
-            "description": "Change one FULI setting with the same checks as the desktop app. Keys: autonomy_level (manual|assist|auto_routine), ui_locale (zh-CN|en-US), fetch_link_titles (true|false), concierge_client (auto|claude-code|codex|opencode: which client the concierge starts tasks in), concierge_model (model name such as sonnet or gpt-5.5; empty = the client default).",
+            "description": "Change one FULI setting with the same checks as the desktop app. Keys: autonomy_level (manual|assist|auto_routine), ui_locale (zh-CN|en-US), fetch_link_titles (true|false), concierge_client (auto|claude-code|codex|opencode|cursor: the concierge's fallback client for a project that has never run anywhere; a project's own latest client and a client named in the message come first), concierge_model (model name such as sonnet or gpt-5.5; empty = the client default).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1777,6 +1788,19 @@ mod tests {
         // save_rule_or_preference / manage_workflow, and `humanExplicit` covers a user's
         // own words; the click that accepts or rejects a proposal stays the user's.
         ("confirm_kb_item", "human review: accept an AI proposal"),
+        // Connecting a knowledge source is the person's own login in their browser;
+        // Agents search sources through search_knowledge, never set them up.
+        ("kb_source_login", "human login: OAuth in the person's browser"),
+        ("kb_source_login_status", "polls the person's own login"),
+        ("kb_source_test", "setup wizard: test before saving"),
+        ("kb_sources_list", "setup wizard; search_knowledge already covers sources"),
+        // The concierge's "where did I work on X" answer and its 打开 button. Opening
+        // launches an app or terminal on the person's screen, so it stays their click.
+        ("find_sessions_for_prompt", "concierge find mode in the desktop window"),
+        ("open_found_session", "opens an app or terminal on the person's screen"),
+        // A running client asked the person for permission or a question; only the person
+        // answers it from the reply card (an Agent approving its own request defeats the ask).
+        ("concierge_answer", "human approval of a running client's permission request"),
         ("deprecate_kb_item", "human review: retire knowledge"),
         (
             "feedback_kb_item",
@@ -1815,6 +1839,13 @@ mod tests {
         ("run_steps", "run-log viewer"),
         // Dumps the whole database to a file; too large and private for an AI context.
         ("export_to_file", "whole-database backup to disk"),
+        // Settings › 检索模型: downloading hundreds of MB, accepting a model license and
+        // swapping the search model are the person's own choices about their machine.
+        ("embedding_models", "settings page listing local search models"),
+        ("embedding_model_download", "large download; may need the person's license consent"),
+        ("embedding_model_cancel", "pauses the person's own download"),
+        ("embedding_model_delete", "deletes model files from the person's disk"),
+        ("embedding_model_use", "switches the search model and re-embeds everything"),
     ];
 
     /// Every action name the desktop app sends: the first string literal passed to

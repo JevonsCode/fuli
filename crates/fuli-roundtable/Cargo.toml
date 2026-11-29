@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+agent-client-protocol-schema = { version = "1.22.0", default-features = false }
+chrono.workspace = true
 fuli-adapters.workspace = true
 fuli-domain.workspace = true
 fuli-search.workspace = true

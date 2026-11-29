@@ -2,7 +2,12 @@
 
 mod ai_control;
 mod dispatch;
+mod embedding;
+mod kb_sources;
+mod session_finder;
 mod memory;
+#[cfg(feature = "local-embed")]
+mod models;
 mod run_trace;
 mod server;
 mod tray;
@@ -864,4 +869,159 @@ mod e2e_tests {
         let _ = send_request(&ep, &IpcRequest::Shutdown);
         server_thread.join().unwrap();
     }
+
+    /// A running client asks permission mid-run: the card shows it as blocked with the ask,
+    /// the person's answer goes back to the client over stdin, and it carries on to done. A later
+    /// message in the same thread that names another client is a handoff from this one.
+    #[cfg(unix)]
+    #[test]
+    fn a_mid_run_permission_is_answered_from_the_card_and_the_thread_can_switch_client() {
+        use std::os::unix::fs::PermissionsExt;
+        let ep = unique_ep("concierge-ask");
+        let bin = std::env::temp_dir().join(format!("fuli-ask-bin-{}", std::process::id()));
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = r#"#!/bin/sh
+read init
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}}'
+read new
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"k-1"}}'
+read prompt
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"k-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"cargo test","kind":"execute","rawInput":{"command":"cargo test"}}}}'
+echo '{"jsonrpc":"2.0","id":"p-1","method":"session/request_permission","params":{"sessionId":"k-1","toolCall":{"toolCallId":"c1"},"options":[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]}}'
+read answer
+case "$answer" in *'"yes"'*) word=allowed;; *) word=refused;; esac
+echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"k-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"tests $word\"}}}}"
+echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
+read eof
+"#;
+        let prog = bin.join("kiro-cli");
+        std::fs::write(&prog, script).unwrap();
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![bin.clone()];
+        paths.extend(std::env::split_paths(&old_path));
+        // SAFETY: only prepends a directory; other tests still find their binaries.
+        unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+
+        let store = FuliStore::open_in_memory().unwrap();
+        let ui = UiProcessManager::new(None, ep.clone(), 0);
+        let state = Arc::new(DaemonState::new(ep.clone(), ui, store, Box::new(|| {})));
+        let srv_state = Arc::clone(&state);
+        let server_thread = thread::spawn(move || {
+            let _ = run_ipc_loop(srv_state);
+        });
+        thread::sleep(Duration::from_millis(60));
+
+        let json_of = |r: IpcResponse| match r {
+            IpcResponse::Json { data, .. } => data,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let reg = json_of(
+            send_request(
+                &ep,
+                &IpcRequest::ToolCall {
+                    tool: "register_agent".into(),
+                    client: Some("claude-code".into()),
+                    session_id: Some("s0".into()),
+                    arguments: json!({ "name": "Ask Demo", "description": "", "dirPath": "t:/demo/ask" }),
+                },
+            )
+            .unwrap(),
+        );
+        let agent = reg["agent"]["id"].as_str().unwrap().to_string();
+        let sent = json_of(
+            send_request(
+                &ep,
+                &IpcRequest::UiAction {
+                    action: "concierge_dispatch".into(),
+                    payload: json!({
+                        "prompt": "跑一下测试",
+                        "override_agent_id": agent,
+                        "override_client": "kiro",
+                        "allow_write": true,
+                    }),
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(sent["async"], true);
+        let task_id = sent["task"]["id"].as_str().unwrap().to_string();
+
+        let task_now = |state: &Arc<DaemonState>| {
+            state.snapshot_concierge_tasks().into_iter().find(|t| t.id == task_id).unwrap()
+        };
+        let wait_for = |pred: &dyn Fn(&fuli_roundtable::ConciergeTask) -> bool| {
+            for _ in 0..200 {
+                let t = task_now(&state);
+                if pred(&t) {
+                    return t;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            panic!("timed out: {:?}", task_now(&state));
+        };
+        let blocked = wait_for(&|t| t.pending_ask.is_some());
+        assert_eq!(blocked.live, fuli_roundtable::providers::LiveState::Blocked);
+        let ask = blocked.pending_ask.unwrap();
+        assert_eq!(ask.title, "想运行：cargo test");
+
+        let delivered = json_of(
+            send_request(
+                &ep,
+                &IpcRequest::UiAction {
+                    action: "concierge_answer".into(),
+                    payload: json!({
+                        "task_id": task_id,
+                        "ask_id": ask.id,
+                        "answer": { "kind": "choose", "value": "yes" },
+                    }),
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(delivered["delivered"], true);
+        let done = wait_for(&|t| t.finished_at.is_some());
+        assert_eq!(done.live, fuli_roundtable::providers::LiveState::Done);
+        assert_eq!(done.result_preview.as_deref(), Some("tests allowed"));
+        assert_eq!(done.target_session_id, "k-1");
+
+        // The same thread, now asked to use Codex: a handoff from Kiro, not a fresh start.
+        let prev = json_of(
+            send_request(
+                &ep,
+                &IpcRequest::UiAction {
+                    action: "concierge_preview".into(),
+                    payload: json!({
+                        "prompt": "接着补文档",
+                        "override_agent_id": agent,
+                        "override_client": "codex",
+                        "thread_id": done.thread_id,
+                    }),
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(prev["switched_from_client"], "kiro");
+        assert_eq!(prev["mode"], "switch_client_handoff");
+        assert!(prev["handoff_brief_preview"].as_str().unwrap().contains("跑一下测试"));
+
+        // Nothing is waiting any more: a late answer is reported, not silently dropped.
+        let late = json_of(
+            send_request(
+                &ep,
+                &IpcRequest::UiAction {
+                    action: "concierge_answer".into(),
+                    payload: json!({ "task_id": task_id, "ask_id": ask.id, "answer": { "kind": "cancel" } }),
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(late["delivered"], false);
+
+        unsafe { std::env::set_var("PATH", old_path) };
+        let _ = std::fs::remove_dir_all(&bin);
+        let _ = send_request(&ep, &IpcRequest::Shutdown);
+        server_thread.join().unwrap();
+    }
+
 }

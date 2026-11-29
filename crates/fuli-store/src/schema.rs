@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreResult;
 
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 6;
 
 const DDL_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (
@@ -297,6 +297,89 @@ const DDL_V4_AGENT_SORT_ORDER: &str = r#"
 ALTER TABLE agents ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;
 "#;
 
+/// v5: recall statistics (see `recall_stats.rs` for what each number means).
+/// One row per agent `search_knowledge` call, the items it returned, and later outcome
+/// signals attributed back to that call. Pruned to 90 days.
+const DDL_V5_RECALL_STATS: &str = r#"
+CREATE TABLE IF NOT EXISTS recall_requests (
+    id              TEXT PRIMARY KEY,
+    client_id       TEXT NOT NULL,
+    session_id      TEXT NOT NULL,
+    agent_id        TEXT,
+    query_terms     TEXT NOT NULL DEFAULT '',
+    hit_count       INTEGER NOT NULL,
+    top_score       REAL,
+    latency_us      INTEGER NOT NULL DEFAULT 0,
+    used_embeddings INTEGER NOT NULL DEFAULT 0,
+    embed_model     TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recall_requests_created ON recall_requests(created_at);
+CREATE INDEX IF NOT EXISTS idx_recall_requests_agent ON recall_requests(agent_id, created_at);
+
+CREATE TABLE IF NOT EXISTS recall_hits (
+    request_id TEXT NOT NULL REFERENCES recall_requests(id) ON DELETE CASCADE,
+    rank       INTEGER NOT NULL,
+    item_id    TEXT NOT NULL,
+    item_rev   INTEGER NOT NULL,
+    PRIMARY KEY (request_id, rank)
+);
+CREATE INDEX IF NOT EXISTS idx_recall_hits_item ON recall_hits(item_id);
+
+CREATE TABLE IF NOT EXISTS recall_outcomes (
+    request_id TEXT NOT NULL REFERENCES recall_requests(id) ON DELETE CASCADE,
+    item_id    TEXT NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('reused', 'helpful', 'stale', 'wrong')),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (request_id, item_id, kind)
+);
+"#;
+
+/// v6: third-party knowledge sources (read-only federation).
+/// `kb_sources.config_json` never holds secrets; those live in the OS keychain under
+/// `secret_ref`. `kb_source_docs` is the local copy of cached sources (folders, repos)
+/// and is kept apart from `kb_items`, so external text never becomes curated knowledge
+/// unless the human saves it.
+const DDL_V6_KB_SOURCES: &str = r#"
+CREATE TABLE IF NOT EXISTS kb_sources (
+    kb_id        TEXT PRIMARY KEY REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL CHECK (kind IN ('local_markdown', 'git_repo', 'feishu', 'notion')),
+    config_json  TEXT NOT NULL DEFAULT '{}',
+    secret_ref   TEXT NOT NULL DEFAULT '',
+    mode         TEXT NOT NULL CHECK (mode IN ('federated', 'cached')),
+    cursor       TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'indexing', 'needs_reauth', 'error')),
+    status_note  TEXT NOT NULL DEFAULT '',
+    last_ok_at   TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+
+CREATE TABLE IF NOT EXISTS kb_source_docs (
+    id           TEXT PRIMARY KEY,
+    kb_id        TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    uri          TEXT NOT NULL,
+    rel_path     TEXT NOT NULL DEFAULT '',
+    title        TEXT NOT NULL,
+    body         TEXT NOT NULL,
+    content_hash TEXT NOT NULL DEFAULT '',
+    links_json   TEXT NOT NULL DEFAULT '[]',
+    author       TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL DEFAULT '',
+    indexed_at   TEXT NOT NULL,
+    UNIQUE(kb_id, uri)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_source_docs_fts USING fts5(
+    doc_id UNINDEXED,
+    kb_id UNINDEXED,
+    title_tokens,
+    body_tokens,
+    tokenize='unicode61 remove_diacritics 2'
+);
+"#;
+
 pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -315,6 +398,22 @@ pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     }
     if current_version < 4 {
         conn.execute_batch(DDL_V4_AGENT_SORT_ORDER)?;
+    }
+    if current_version < 5 {
+        conn.execute_batch(DDL_V5_RECALL_STATS)?;
+    }
+    if current_version < 6 {
+        conn.execute_batch(DDL_V6_KB_SOURCES)?;
+        // Per-project scope of a mounted source. Added only when missing, so reopening a
+        // database whose version was lowered (or a partly migrated one) still opens.
+        let has_scope: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('agent_kb_mounts') WHERE name = 'scope_json'")?
+            .exists([])?;
+        if !has_scope {
+            conn.execute_batch(
+                "ALTER TABLE agent_kb_mounts ADD COLUMN scope_json TEXT NOT NULL DEFAULT '{}';",
+            )?;
+        }
     }
     if current_version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;

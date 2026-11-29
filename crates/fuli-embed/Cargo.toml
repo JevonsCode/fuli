@@ -1,0 +1,22 @@
+[package]
+name = "fuli-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "On-demand local embedding models (ONNX Runtime, CPU) for FULI recall"
+
+[dependencies]
+fuli-search.workspace = true
+# CPU execution provider only: no CoreML / DirectML auto-pick. Prebuilt ONNX Runtime
+# exists for Windows x64, macOS arm64 and Linux x64 (FULI's platforms).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "api-22"] }
+tokenizers = { version = "0.23.2", default-features = false, features = ["onig"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+fuli-domain.workspace = true
+fuli-store.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"

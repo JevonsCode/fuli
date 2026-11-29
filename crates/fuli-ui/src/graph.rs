@@ -722,10 +722,10 @@ impl FuliAppView {
             .size_full()
             .min_w(px(0.0))
             .min_h(px(0.0))
+            // Edge to edge under the title bar: only a hairline separates it from the bar.
             .bg(rgb(0xf8f7f3))
-            .border_1()
+            .border_t_1()
             .border_color(colors::border())
-            .rounded(layout::radius_card())
             .overflow_hidden()
             .cursor_grab()
             .on_mouse_down(
@@ -1147,7 +1147,7 @@ impl FuliAppView {
         let top_left_hud = div()
             .absolute()
             .top(px(16.0))
-            .left(px(16.0))
+            .left(px(24.0))
             .px(px(14.0))
             .py(px(9.0))
             .rounded(layout::radius_card())
@@ -1218,7 +1218,7 @@ impl FuliAppView {
         let top_right_hud = div()
             .absolute()
             .top(px(16.0))
-            .right(px(16.0))
+            .right(px(24.0))
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -1241,8 +1241,9 @@ impl FuliAppView {
         let zoom_pct = (zoom * 100.0).round() as i32;
         let zoom_hud = div()
             .absolute()
+            // Mirrors the dock in the opposite corner: same 24px inset, same 18px lift.
             .bottom(px(18.0))
-            .right(px(18.0))
+            .right(px(24.0))
             .px(px(6.0))
             .py(px(5.0))
             .rounded(layout::radius_pill())
@@ -1663,7 +1664,7 @@ impl FuliAppView {
                 div()
                     .absolute()
                     .top(px(58.0))
-                    .right(px(16.0))
+                    .right(px(24.0))
                     .bottom(px(62.0))
                     .child(spring_entrance(
                         "graph-inspector-spring",

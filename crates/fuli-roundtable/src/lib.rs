@@ -24,11 +24,18 @@ use fuli_store::{FuliStore, StoreResult, tokenize_query_terms};
 use serde::{Deserialize, Serialize};
 
 pub mod concierge;
+pub mod live_run;
+pub mod providers;
 pub use concierge::*;
+pub use live_run::{
+    LiveFormat, LiveRun, attach_files, execute_native_wake_live, for_live_progress, parse_live_line,
+};
 
 const DEFAULT_WAKE_TIMEOUT_MS: u64 = 15_000;
 /// A model turn through a CLI routinely takes 15–30 s (macOS measured 19–21 s).
 const DEFAULT_LLM_WAKE_TIMEOUT_MS: u64 = 60_000;
+/// Longest a dispatched task may run before it is stopped (30 min).
+pub const MAX_WAKE_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -286,6 +293,37 @@ pub fn build_native_wake_command_opts(
                 json_output: false,
             })
         }
+        // Cursor Agent CLI (`cursor-agent`): `--mode ask` is its read-only Q&A mode.
+        "cursor" | "cursor-agent" => {
+            let mut args = vec![
+                "-p".to_string(),
+                "--output-format".to_string(),
+                "text".to_string(),
+            ];
+            if !is_fresh {
+                args.push("--resume".to_string());
+                args.push(trimmed_sess.to_string());
+            }
+            if !allow_write {
+                args.push("--mode".to_string());
+                args.push("ask".to_string());
+            }
+            args.push(prompt);
+            let display_cli = match (is_fresh, allow_write) {
+                (true, true) => "cursor-agent -p \"...\"".to_string(),
+                (true, false) => "cursor-agent -p --mode ask \"...\"".to_string(),
+                (false, true) => format!("cursor-agent -p --resume {trimmed_sess} \"...\""),
+                (false, false) => {
+                    format!("cursor-agent -p --resume {trimmed_sess} --mode ask \"...\"")
+                }
+            };
+            Some(NativeWakeCommand {
+                program: "cursor-agent".into(),
+                display_cli,
+                args,
+                json_output: false,
+            })
+        }
         "opencode" | "open-code" | "open_code" if allow_write => {
             let mut args = vec!["run".to_string()];
             if !is_fresh {
@@ -308,15 +346,12 @@ pub fn build_native_wake_command_opts(
     }
 }
 
-/// Phase 1 (fast, under SQLite lock, <5ms):
-/// Resolves Tier-0 memory fast-path or queues Tier-2 immediately when native wake is disabled/unsupported.
-/// Returns `AskAgentPlan::RunNativeWake` ONLY when a bounded external CLI wake should run lock-free.
-pub fn prepare_ask_agent(
+/// The project and folder a wake runs for: from the input, the target session, or the
+/// project's bound folder.
+pub fn resolve_wake_target(
     store: &FuliStore,
-    vector_cache: Option<&IdleUnloadVectorCache>,
     input: &AskAgentInput,
-) -> StoreResult<AskAgentPlan> {
-    // Resolve target FULI Bot ID and working directory from explicit input, session, or Bot bindings
+) -> StoreResult<(Option<String>, Option<String>)> {
     let target_session = store.get_session(&input.to_client, &input.to_session_id)?;
     let resolved_agent_id = match input.agent_id.clone() {
         Some(aid) if !aid.trim().is_empty() => Some(aid),
@@ -342,6 +377,18 @@ pub fn prepare_ask_agent(
                     .map(|b| b.canonical_key)
             })
         });
+    Ok((resolved_agent_id, resolved_cwd))
+}
+
+/// Phase 1 (fast, under SQLite lock, <5ms):
+/// Resolves Tier-0 memory fast-path or queues Tier-2 immediately when native wake is disabled/unsupported.
+/// Returns `AskAgentPlan::RunNativeWake` ONLY when a bounded external CLI wake should run lock-free.
+pub fn prepare_ask_agent(
+    store: &FuliStore,
+    vector_cache: Option<&IdleUnloadVectorCache>,
+    input: &AskAgentInput,
+) -> StoreResult<AskAgentPlan> {
+    let (resolved_agent_id, resolved_cwd) = resolve_wake_target(store, input)?;
 
     // -------------------------------------------------------------------------
     // Tier 0: 0-Token Memory Fast-Path (<5ms, zero external model calls)
@@ -416,7 +463,8 @@ pub fn prepare_ask_agent(
                     } else {
                         DEFAULT_WAKE_TIMEOUT_MS
                     })
-                    .clamp(500, 120_000),
+                    // Dispatched work (not a quick question) can run for many minutes.
+                    .clamp(500, MAX_WAKE_TIMEOUT_MS),
             );
             return Ok(AskAgentPlan::RunNativeWake(PendingNativeWake {
                 resolved_agent_id,
@@ -515,8 +563,22 @@ pub fn finalize_native_wake(
     pending: PendingNativeWake,
     exec: NativeWakeExecution,
 ) -> StoreResult<AskAgentOutcome> {
+    finalize_native_wake_as(store, pending, exec, false)
+}
+
+/// Like [`finalize_native_wake`]; with `failure_is_final` a run that produced no answer is
+/// recorded as failed instead of being left in the target's inbox (the concierge already ran
+/// it for real, so piggybacking it on a later turn would run it twice).
+pub fn finalize_native_wake_as(
+    store: &FuliStore,
+    pending: PendingNativeWake,
+    exec: NativeWakeExecution,
+    failure_is_final: bool,
+) -> StoreResult<AskAgentOutcome> {
     let (wake_status, tier) = if exec.answer.is_some() {
         (WakeStatus::WokenReplied, RoundtableTier::NativeCliWake)
+    } else if failure_is_final {
+        (WakeStatus::Failed, RoundtableTier::NativeCliWake)
     } else {
         (WakeStatus::QueuedInbox, RoundtableTier::QueuedInbox)
     };
@@ -966,8 +1028,13 @@ mod tests {
         // OpenCode has no verified read-only switch: read-only questions go to the inbox.
         assert!(build_native_wake_command("opencode", "sess-oc3", "构建成功了吗？").is_none());
 
-        // GUI clients & wildcard sessions return None cleanly -> Tier 2 inbox
-        assert!(build_native_wake_command("cursor", "s1", "hi").is_none());
+        // Cursor Agent CLI: read-only through its own `--mode ask`.
+        let cursor = build_native_wake_command("cursor", "s1", "hi").expect("cursor cmd");
+        assert_eq!(cursor.program, "cursor-agent");
+        assert!(cursor.args.windows(2).any(|w| w == ["--mode", "ask"]));
+        assert!(cursor.args.windows(2).any(|w| w == ["--resume", "s1"]));
+        // Wildcard sessions without fresh-launch permission return None -> Tier 2 inbox
+        assert!(build_native_wake_command("antigravity", "s1", "hi").is_none());
         assert!(build_native_wake_command("claude-code", "*", "hi").is_none());
 
         // Fresh cross-client session launch (Concierge client switching).

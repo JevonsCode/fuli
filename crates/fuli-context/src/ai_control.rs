@@ -17,8 +17,9 @@ pub const SETTING_LOCALE: &str = "ui_locale";
 pub const SETTING_LINK_TITLES: &str = "fetch_link_titles";
 pub const SETTING_CONCIERGE_CLIENT: &str = "concierge_client";
 pub const SETTING_CONCIERGE_MODEL: &str = "concierge_model";
-/// Where the concierge runs work: `auto` lets it pick per task (the project's latest session).
-pub const CONCIERGE_CLIENTS: &[&str] = &["auto", "claude-code", "codex", "opencode"];
+/// The concierge's default client for projects that have never run anywhere (a project's own
+/// latest session always comes first). `auto` = the first installed CLI.
+pub const CONCIERGE_CLIENTS: &[&str] = &["auto", "claude-code", "codex", "opencode", "cursor", "kiro", "pi"];
 
 pub const SUPPORTED_LOCALES: &[&str] = &["zh-CN", "en-US"];
 
@@ -54,14 +55,37 @@ pub fn concierge_model(store: &FuliStore) -> StoreResult<Option<String>> {
         .and_then(|m| fuli_roundtable::clean_model_name(&m)))
 }
 
-/// Fill what the request left open with the concierge's saved client and model.
-/// A client or model named in the request itself always wins.
+/// The one default client: the saved choice, or — the first time — the first installed CLI,
+/// remembered so it stays put. `None` when nothing is installed yet.
+pub fn default_concierge_client(
+    store: &FuliStore,
+    installed: impl Fn(&str) -> bool,
+) -> StoreResult<Option<String>> {
+    if let Some(c) = concierge_client(store)? {
+        return Ok(Some(c));
+    }
+    let never_set = store.get_setting(SETTING_CONCIERGE_CLIENT)?.is_none();
+    let found = CONCIERGE_CLIENTS
+        .iter()
+        .filter(|c| **c != "auto")
+        .find(|c| installed(c))
+        .map(|c| (*c).to_string());
+    if never_set && let Some(ref c) = found {
+        store.set_setting(SETTING_CONCIERGE_CLIENT, c)?;
+    }
+    Ok(found)
+}
+
+/// Fill what the request left open. The saved client is only the fallback for a project that
+/// has never run anywhere (its own latest session and a client named in the message come
+/// first); the model stays the client's own default unless one was saved.
 pub fn apply_concierge_defaults(
     store: &FuliStore,
     req: &mut fuli_roundtable::ConciergePreviewRequest,
 ) -> StoreResult<()> {
-    if req.override_client.is_none() {
-        req.override_client = concierge_client(store)?;
+    if req.default_client.is_none() {
+        req.default_client =
+            default_concierge_client(store, fuli_adapters::is_client_cli_available)?;
     }
     if req.model.is_none() {
         req.model = concierge_model(store)?;
@@ -108,7 +132,7 @@ pub fn get_settings(store: &FuliStore) -> StoreResult<Value> {
             {
                 "key": SETTING_CONCIERGE_CLIENT,
                 "values": CONCIERGE_CLIENTS,
-                "meaning": "大管家派活默认用哪个客户端；auto 按项目最近的会话挑"
+                "meaning": "项目还没在任何客户端里做过时，大管家默认用哪个；项目自己上次用的客户端、消息里点名的客户端都优先于它。auto = 电脑上装的第一个"
             },
             {
                 "key": SETTING_CONCIERGE_MODEL,
@@ -718,30 +742,36 @@ mod tests {
         let store = FuliStore::open_in_memory().unwrap();
         let req = |client: Option<&str>| fuli_roundtable::ConciergePreviewRequest {
             prompt: "看看进度".into(),
-            override_agent_id: None,
             override_client: client.map(Into::into),
-            override_session_id: None,
-            override_mode: None,
-            allow_write: false,
-            model: None,
+            ..Default::default()
         };
-        // Nothing saved: auto client, client's own model.
-        let mut r = req(None);
-        apply_concierge_defaults(&store, &mut r).unwrap();
-        assert_eq!((r.override_client, r.model), (None, None));
+        // First run: the first installed CLI becomes the default and is remembered.
+        let only_codex = |c: &str| c == "codex";
+        assert_eq!(
+            default_concierge_client(&store, only_codex).unwrap().as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            default_concierge_client(&store, |_| false).unwrap().as_deref(),
+            Some("codex"),
+            "stays put once detected"
+        );
 
-        update_setting(&store, SETTING_CONCIERGE_CLIENT, &json!("codex")).unwrap();
+        update_setting(&store, SETTING_CONCIERGE_CLIENT, &json!("opencode")).unwrap();
         update_setting(&store, SETTING_CONCIERGE_MODEL, &json!("gpt-5.5")).unwrap();
         let mut r = req(None);
         apply_concierge_defaults(&store, &mut r).unwrap();
-        assert_eq!(r.override_client.as_deref(), Some("codex"));
+        // Only a fallback: it never overrides the project's own latest client.
+        assert_eq!(r.override_client, None);
+        assert_eq!(r.default_client.as_deref(), Some("opencode"));
         assert_eq!(r.model.as_deref(), Some("gpt-5.5"));
-        // A client picked for this one request wins over the saved one.
+        // A client picked for this one request is kept as is.
         let mut r = req(Some("claude-code"));
         apply_concierge_defaults(&store, &mut r).unwrap();
         assert_eq!(r.override_client.as_deref(), Some("claude-code"));
 
-        assert!(update_setting(&store, SETTING_CONCIERGE_CLIENT, &json!("cursor")).is_err());
+        assert!(update_setting(&store, SETTING_CONCIERGE_CLIENT, &json!("cursor")).is_ok());
+        assert!(update_setting(&store, SETTING_CONCIERGE_CLIENT, &json!("vim")).is_err());
         assert!(update_setting(&store, SETTING_CONCIERGE_MODEL, &json!("--yolo")).is_err());
         // Empty model = back to the client default; auto = pick per task.
         update_setting(&store, SETTING_CONCIERGE_MODEL, &json!("")).unwrap();

@@ -27,6 +27,9 @@ pub fn client_cli_program(client: &str) -> Option<&'static str> {
         "claude" | "claude-code" | "claude_code" => Some("claude"),
         "codex" => Some("codex"),
         "opencode" | "open-code" | "open_code" => Some("opencode"),
+        "cursor" | "cursor-agent" => Some("cursor-agent"),
+        "kiro" | "kiro-cli" => Some("kiro-cli"),
+        "pi" => Some("pi"),
         _ => None,
     }
 }

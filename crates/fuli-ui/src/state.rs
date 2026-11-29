@@ -204,6 +204,26 @@ pub struct ConciergeRoutePreviewData {
     pub can_answer_from_memory: bool,
     #[serde(default)]
     pub handoff_brief_preview: Option<String>,
+    /// The top projects are too close to call: the person picks from `candidate_bots`.
+    #[serde(default)]
+    pub needs_choice: bool,
+    #[serde(default)]
+    pub client_reason: String,
+    #[serde(default)]
+    pub session_decision: SessionDecisionData,
+    #[serde(default)]
+    pub thread_id: String,
+    /// Only this message goes to `target_client`.
+    #[serde(default)]
+    pub one_off: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SessionDecisionData {
+    #[serde(default)]
+    pub resume: bool,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[allow(dead_code)]
@@ -234,6 +254,80 @@ pub struct ConciergeTaskData {
     pub finished_at: Option<String>,
     #[serde(default)]
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub attachments: Vec<String>,
+    /// What a read-only run wanted to do but wasn't allowed to (plain words).
+    #[serde(default)]
+    pub blocked_actions: Vec<String>,
+    /// The conversation thread (first turn's id); empty for old records.
+    #[serde(default)]
+    pub thread_id: String,
+    /// Only this turn went to `target_client` ("这条用 Codex").
+    #[serde(default)]
+    pub one_off: bool,
+    /// idle / working / done / blocked / error, from the client's own stream.
+    #[serde(default)]
+    pub live: String,
+    /// permission / question / auth while `live` is blocked.
+    #[serde(default)]
+    pub blocked_on: Option<String>,
+    #[serde(default)]
+    pub pending_ask: Option<AskData>,
+    #[serde(default)]
+    pub steps: Vec<String>,
+    #[serde(default)]
+    pub files_touched: Vec<String>,
+}
+
+impl ConciergeTaskData {
+    /// The thread this turn belongs to (old records are threads of their own).
+    pub fn thread_key(&self) -> &str {
+        if self.thread_id.is_empty() {
+            &self.id
+        } else {
+            &self.thread_id
+        }
+    }
+}
+
+/// A permission or question a running client is waiting on.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct AskData {
+    pub id: String,
+    #[serde(default)]
+    pub reason: String,
+    pub title: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub options: Vec<AskOptionData>,
+    #[serde(default)]
+    pub questions: Vec<AskQuestionData>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct AskOptionData {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub allow: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct AskQuestionData {
+    pub id: String,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// One client the concierge can hand work to.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ClientOptionData {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub installed: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -279,15 +373,18 @@ pub struct DashboardData {
     /// service so AI clients can read and change it too).
     #[serde(default = "default_true")]
     pub fetch_link_titles: bool,
-    /// Client the concierge starts tasks in (`auto` = pick per task) and the model it asks for.
+    /// The concierge's default client for projects that never ran anywhere (`auto` = first installed).
     #[serde(default = "default_auto")]
     pub concierge_client: String,
+    /// Every client with whether it is installed, in the order to offer them.
     #[serde(default)]
-    pub concierge_model: String,
+    pub concierge_clients: Vec<ClientOptionData>,
     #[serde(default)]
     pub clients: Vec<ClientStatusData>,
     #[serde(default)]
     pub vector_cache: VectorCacheStatsData,
+    #[serde(default)]
+    pub recall_stats: crate::recall_card::RecallOverviewData,
 }
 
 fn default_autonomy() -> AutonomyLevel {
@@ -340,9 +437,10 @@ impl Default for DashboardData {
             ui_locale: "zh-CN".to_string(),
             fetch_link_titles: true,
             concierge_client: default_auto(),
-            concierge_model: String::new(),
+            concierge_clients: Vec::new(),
             clients: Vec::new(),
             vector_cache: VectorCacheStatsData::default(),
+            recall_stats: Default::default(),
         }
     }
 }

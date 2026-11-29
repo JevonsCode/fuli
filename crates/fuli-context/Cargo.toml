@@ -8,8 +8,19 @@ license.workspace = true
 name = "fuli-context"
 path = "src/main.rs"
 
+[features]
+default = ["local-embed"]
+# On-demand local embedding model (ONNX Runtime, CPU). Loaded only while recall runs.
+local-embed = ["dep:fuli-embed", "dep:ureq", "dep:sha2"]
+
 [dependencies]
 fuli-adapters.workspace = true
+fuli-embed = { workspace = true, optional = true }
+# Model downloads (Settings › 检索模型); same TLS stack fuli-connectors already uses.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
+sha2 = { version = "0.10.9", optional = true }
+fuli-connectors.workspace = true
+fuli-session-finder.workspace = true
 fuli-delivery.workspace = true
 fuli-domain.workspace = true
 fuli-dreaming.workspace = true

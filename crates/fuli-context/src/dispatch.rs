@@ -19,7 +19,7 @@ use fuli_roundtable::{
     hydrate_persisted_concierge_tasks, prepare_ask_agent, preview_concierge_route,
     record_concierge_route_correction, reply_inbox, sync_local_sessions_into_store,
 };
-use fuli_search::{IdleUnloadVectorCache, SearchOptions, search_knowledge_with_cache};
+use fuli_search::{IdleUnloadVectorCache, SearchOptions, search_knowledge_federated};
 use fuli_store::{
     CheckpointInput, FuliStore, MergeUndo, PortableExportBundle, StoreError, StoreResult,
     UpsertKbItemInput, UpsertRuleInput,
@@ -309,12 +309,19 @@ pub fn dispatch_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
-            let result = search_knowledge_with_cache(
+            let started = std::time::Instant::now();
+            let recall_query = if queries.is_empty() {
+                single_q.clone()
+            } else {
+                queries.join(" ")
+            };
+            let federation = crate::kb_sources::federation();
+            let result = search_knowledge_federated(
                 store,
                 &SearchOptions {
                     query: single_q,
                     queries,
-                    agent_id,
+                    agent_id: agent_id.clone(),
                     kb_id,
                     item_types,
                     limit,
@@ -324,10 +331,30 @@ pub fn dispatch_tool(
                 },
                 None,
                 Some(vector_cache),
+                Some(&federation),
             )?;
-            if client != "fuli-ui" && !result.hits.is_empty() {
-                let pairs: Vec<(String, i64)> =
-                    result.hits.iter().map(|h| (h.id.clone(), h.rev)).collect();
+            if client != "fuli-ui" {
+                // Statistics must never fail the Agent's search.
+                let _ = store.record_recall_request(&fuli_store::RecallRequestInput {
+                    client_id: client.to_string(),
+                    session_id: session_id.to_string(),
+                    agent_id,
+                    query: recall_query,
+                    hits: result.hits.iter().map(|h| (h.id.clone(), h.rev)).collect(),
+                    top_score: result.hits.first().map(|h| h.score),
+                    latency_us: started.elapsed().as_micros() as i64,
+                    used_embeddings: result.embed_model.is_some(),
+                    embed_model: result.embed_model.clone().unwrap_or_default(),
+                });
+            }
+            // Only curated items enter the delivery ledger; source hits are references.
+            let pairs: Vec<(String, i64)> = result
+                .hits
+                .iter()
+                .filter(|h| h.source.is_none())
+                .map(|h| (h.id.clone(), h.rev))
+                .collect();
+            if client != "fuli-ui" && !pairs.is_empty() {
                 let _ = record_search_delivery(
                     store,
                     client,
@@ -813,6 +840,7 @@ pub fn build_dashboard_snapshot(
     let concierge_model = ai_control::concierge_model(store)?.unwrap_or_default();
     let clients = inspect_all_clients();
     let vector_stats = vector_cache.stats();
+    let recall_stats = store.recall_stats_overview()?;
 
     Ok(json!({
         "portfolio": portfolio,
@@ -831,6 +859,7 @@ pub fn build_dashboard_snapshot(
         "roundtable": roundtable,
         "bot_session_ledgers": bot_session_ledgers,
         "concierge_tasks": merged_concierge_tasks,
+        "concierge_clients": fuli_roundtable::providers::client_options(fuli_roundtable::providers::is_installed),
         "dreaming": dreaming,
         "autonomy_level": autonomy_level,
         "ui_locale": ui_locale,
@@ -839,6 +868,7 @@ pub fn build_dashboard_snapshot(
         "concierge_model": concierge_model,
         "clients": clients,
         "vector_cache": vector_stats,
+        "recall_stats": recall_stats,
     }))
 }
 
@@ -849,6 +879,16 @@ pub fn handle_ui_action(
     action: &str,
     payload: &Value,
 ) -> StoreResult<Value> {
+    if let Some(result) = crate::kb_sources::handle(store, action, payload) {
+        return result;
+    }
+    if let Some(result) = crate::session_finder::handle(store, action, payload) {
+        return result;
+    }
+    #[cfg(feature = "local-embed")]
+    if let Some(result) = crate::models::handle(store, vector_cache, action, payload) {
+        return result;
+    }
     match action {
         "run_sessions" => {
             let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(30) as usize;
@@ -1189,6 +1229,23 @@ pub fn parse_concierge_preview_request(payload: &Value) -> StoreResult<Concierge
         override_mode,
         allow_write,
         model: str_arg(payload, &["model"]).and_then(fuli_roundtable::clean_model_name),
+        default_client: None,
+        session_choice: str_arg(payload, &["session_choice", "sessionChoice"])
+            .and_then(fuli_roundtable::SessionChoice::parse),
+        attachments: payload
+            .get("attachments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            // Only real files are passed on to a CLI.
+            .filter(|p| std::path::Path::new(p).is_file())
+            .map(ToOwned::to_owned)
+            .collect(),
+        thread: payload
+            .get("thread")
+            .filter(|t| t.is_object())
+            .and_then(|t| serde_json::from_value(t.clone()).ok()),
     })
 }
 
@@ -1504,5 +1561,68 @@ mod locale_default_tests {
             assert_eq!(default_ui_locale(Some(other)), "en-US", "{other}");
         }
         assert_eq!(default_ui_locale(None), "en-US");
+    }
+}
+
+#[cfg(test)]
+mod recall_stats_tests {
+    use super::*;
+
+    #[test]
+    fn agent_searches_are_counted_and_checkpoint_reuse_marks_success() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let cache = IdleUnloadVectorCache::new();
+        let agent = store.create_agent("潮池账本", "", "zh-CN", "").unwrap();
+        let call = |tool: &str, client: &str, args: Value| {
+            dispatch_tool(&store, &cache, tool, client, "sess-1", &args)
+                .unwrap_or_else(|e| panic!("{tool} failed: {e}"))
+        };
+        let created = handle_ui_action(
+            &store,
+            &cache,
+            "create_kb_item",
+            &json!({ "agentId": agent.id, "title": "预发布端口", "body": "预发布环境监听 8443 端口" }),
+        )
+        .unwrap();
+        let item_id = created["item"]["id"].as_str().unwrap().to_string();
+
+        let found = call(
+            "search_knowledge",
+            "claude-code",
+            json!({ "query": "预发布 端口", "agentId": agent.id, "includeProposals": true }),
+        );
+        assert_eq!(found["hits"][0]["id"], item_id.as_str());
+        assert!(
+            found.get("embed_model").is_none(),
+            "internal field not sent"
+        );
+        call(
+            "search_knowledge",
+            "claude-code",
+            json!({ "query": "完全无关的问题", "agentId": agent.id }),
+        );
+        // The desktop window's own searches are not Agent recalls.
+        call("search_knowledge", "fuli-ui", json!({ "query": "端口" }));
+
+        call(
+            "checkpoint_workstream",
+            "claude-code",
+            json!({
+                "agentId": agent.id,
+                "goal": "改端口",
+                "reusedRefs": [{ "kind": "kb_item", "id": item_id, "rev": 1 }]
+            }),
+        );
+
+        let s = store.recall_stats(7, Some(&agent.id)).unwrap();
+        assert_eq!(
+            (s.requests, s.with_hits, s.empty, s.succeeded),
+            (2, 1, 1, 1)
+        );
+        assert_eq!(s.success_rate, Some(0.5));
+        assert!(s.p95_latency_ms.is_some());
+
+        let snap = build_dashboard_snapshot(&store, &cache, &[]).unwrap();
+        assert_eq!(snap["recall_stats"]["last_7_days"]["requests"], 2);
     }
 }

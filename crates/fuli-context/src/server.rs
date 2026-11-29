@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,9 +13,12 @@ use fuli_ipc::{
 };
 use fuli_roundtable::{
     AskAgentPlan, ConciergeDispatchPrep, ConciergeTask, ConciergeTaskStatus, RoundtableTier,
-    client_display_name, execute_native_wake, finalize_native_wake, new_concierge_task,
-    prepare_concierge_dispatch, preview_concierge_route, record_concierge_route_correction,
+    attach_files, execute_native_wake, execute_native_wake_live, finalize_native_wake,
+    finalize_native_wake_as, for_live_progress, memory_done_words,
+    new_concierge_task, prepare_concierge_dispatch, preview_concierge_route, queued_words,
+    record_concierge_route_correction, run_done_words, run_failed_words,
 };
+use fuli_roundtable::providers::{Answer, LiveEvent, LiveState, adapter_for, run::run_live};
 use fuli_search::{DEFAULT_VECTOR_IDLE_TTL_SECS, IdleUnloadVectorCache};
 use fuli_store::FuliStore;
 
@@ -38,6 +42,8 @@ pub struct DaemonState {
     pub vector_cache: IdleUnloadVectorCache,
     pub last_dreaming: Mutex<Option<(Instant, DreamingReport)>>,
     pub concierge_tasks: Mutex<Vec<ConciergeTask>>,
+    /// Running turns that can take an answer (a permission or a question), by task id.
+    pub concierge_answers: Mutex<HashMap<String, mpsc::Sender<(String, Answer)>>>,
     pub db_path_display: String,
     /// Milliseconds since `started_at` of the last hook or tool call; drives the tray animation.
     last_activity_ms: AtomicU64,
@@ -55,15 +61,17 @@ impl DaemonState {
             .db_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| ":memory:".to_string());
+        let vector_cache = crate::embedding::build_vector_cache(&store);
         Self {
             endpoint,
             started_at: Instant::now(),
             shutting_down: AtomicBool::new(false),
             ui,
             store: Mutex::new(store),
-            vector_cache: IdleUnloadVectorCache::new(),
+            vector_cache,
             last_dreaming: Mutex::new(None),
             concierge_tasks: Mutex::new(Vec::new()),
+            concierge_answers: Mutex::new(HashMap::new()),
             db_path_display,
             last_activity_ms: AtomicU64::new(0),
             on_shutdown,
@@ -109,6 +117,47 @@ impl DaemonState {
         }
     }
 
+    /// Fill in what happened in the thread a concierge message continues (`thread_id`), so the
+    /// router can hand over to another client with a short summary of it.
+    pub fn with_thread_context(&self, payload: &serde_json::Value) -> serde_json::Value {
+        let mut payload = payload.clone();
+        let tid = payload
+            .get("thread_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned);
+        if let Some(tid) = tid {
+            let tasks = self.snapshot_concierge_tasks();
+            let ctx = fuli_roundtable::thread_context(&tasks, &tid)
+                .unwrap_or_else(|| thread_from_hint(&tid, &payload["thread_hint"]));
+            if let Ok(v) = serde_json::to_value(ctx) {
+                payload["thread"] = v;
+            }
+        }
+        payload
+    }
+
+    /// Pass the person's answer to the running turn that asked. False when nothing is waiting.
+    pub fn answer_concierge(&self, task_id: &str, ask_id: &str, answer: Answer) -> bool {
+        let sent = self
+            .concierge_answers
+            .lock()
+            .ok()
+            .and_then(|m| m.get(task_id).cloned())
+            .is_some_and(|tx| tx.send((ask_id.to_string(), answer)).is_ok());
+        if sent {
+            // Show it as settled right away; the stream confirms it.
+            self.update_concierge_task(task_id, |t| {
+                if t.pending_ask.as_ref().is_some_and(|a| a.id == ask_id) {
+                    t.pending_ask = None;
+                    t.live = LiveState::Working;
+                    t.blocked_on = None;
+                }
+            });
+        }
+        sent
+    }
+
     pub fn snapshot_concierge_tasks(&self) -> Vec<ConciergeTask> {
         self.concierge_tasks
             .lock()
@@ -142,6 +191,12 @@ impl DaemonState {
                 if ticks.is_multiple_of(15) {
                     state.vector_cache.evict_if_idle(vector_ttl);
                 }
+                // Embed new or edited knowledge (no-op without a local model).
+                if ticks % 120 == 45
+                    && let Ok(guard) = state.store.lock()
+                {
+                    let _ = crate::embedding::sync_pending(&guard, &state.vector_cache);
+                }
                 // Keep the run log small (hourly; first pass shortly after start).
                 if ticks % 3600 == 30
                     && let Ok(guard) = state.store.lock()
@@ -150,6 +205,8 @@ impl DaemonState {
                         fuli_store::run_log::RUN_STEPS_KEEP_DAYS,
                         fuli_store::run_log::RUN_STEPS_KEEP_ROWS,
                     );
+                    let _ =
+                        guard.prune_recall_stats(fuli_store::recall_stats::RECALL_STATS_KEEP_DAYS);
                 }
                 if ticks.is_multiple_of(300) {
                     let should_scan =
@@ -200,6 +257,35 @@ pub fn run_ipc_loop(state: Arc<DaemonState>) -> io::Result<()> {
         // Non-blocking FULI Concierge dispatch (from both `fuli-ui` AND `fuli ask` CLI!):
         // returns live `ConciergeTask` in <5ms so the UI orb and running-tasks panel update
         // immediately while Tier-1 CLI wake/launch runs lock-free in the target Bot's `cwd`.
+        // The person answered a running client's question or permission request.
+        if let IpcRequest::UiAction { action, payload } = &request
+            && action == "concierge_answer"
+        {
+            let s = |k: &str| payload.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
+            let resp = match serde_json::from_value::<Answer>(payload["answer"].clone()) {
+                Ok(answer) => IpcResponse::Json {
+                    elapsed_us: 0,
+                    data: serde_json::json!({
+                        "delivered": state.answer_concierge(s("task_id"), s("ask_id"), answer)
+                    }),
+                },
+                Err(err) => IpcResponse::Error {
+                    code: "ui_action_error".into(),
+                    message: err.to_string(),
+                },
+            };
+            let _ = write_frame(&mut stream, &resp);
+            continue;
+        }
+        // A preview inside a thread needs the thread's history, which lives here.
+        let request = match request {
+            IpcRequest::UiAction { action, payload } if action == "concierge_preview" => {
+                let payload = state.with_thread_context(&payload);
+                IpcRequest::UiAction { action, payload }
+            }
+            other => other,
+        };
+
         if let Some(payload) = match &request {
             IpcRequest::UiAction { action, payload } if action == "concierge_dispatch" => {
                 Some(payload)
@@ -554,11 +640,36 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
     }
 }
 
+/// A thread this process has not seen run (it is only in history): rebuild it from what the
+/// window shows, so its conversation still continues.
+fn thread_from_hint(thread_id: &str, hint: &serde_json::Value) -> fuli_roundtable::ThreadContext {
+    let s = |k: &str| {
+        hint.get(k)
+            .and_then(serde_json::Value::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .map(ToOwned::to_owned)
+    };
+    let mut ctx = fuli_roundtable::ThreadContext {
+        thread_id: thread_id.to_string(),
+        client: s("client"),
+        last_client: s("last_client").or_else(|| s("client")),
+        ..Default::default()
+    };
+    if let (Some(c), Some(sid)) = (ctx.last_client.clone(), s("session"))
+        && sid != "*"
+    {
+        ctx.sessions.insert(c, sid);
+    }
+    ctx
+}
+
 fn handle_concierge_dispatch(
     state: &Arc<DaemonState>,
     payload: &serde_json::Value,
     t0: Instant,
 ) -> IpcResponse {
+    let payload = &state.with_thread_context(payload);
+    let task_id = new_id();
     let mut req = match parse_concierge_preview_request(payload) {
         Ok(r) => r,
         Err(err) => {
@@ -584,6 +695,9 @@ fn handle_concierge_dispatch(
                 };
             }
         };
+        if let Some(dir) = guard.db_path().and_then(|p| p.parent().map(ToOwned::to_owned)) {
+            req.attachments = fuli_roundtable::stage_attachments(&dir, &task_id, &req.attachments);
+        }
         if let Err(err) = crate::ai_control::apply_concierge_defaults(&guard, &mut req) {
             return IpcResponse::Error {
                 code: "ui_action_error".into(),
@@ -599,6 +713,13 @@ fn handle_concierge_dispatch(
                 };
             }
         };
+        // A close call between projects: ask the person instead of guessing.
+        if preview.needs_choice {
+            return IpcResponse::Json {
+                elapsed_us: t0.elapsed().as_micros() as u64,
+                data: serde_json::json!({ "needs_choice": true, "preview": preview, "async": false }),
+            };
+        }
         if was_corrected && let Some(ref aid) = preview.selected_agent_id {
             let _ = record_concierge_route_correction(&guard, &preview.prompt, aid);
         }
@@ -614,7 +735,6 @@ fn handle_concierge_dispatch(
         (preview, prep)
     };
 
-    let task_id = new_id();
     let mut task = new_concierge_task(task_id.clone(), &preview, was_corrected);
 
     match prep {
@@ -623,7 +743,7 @@ fn handle_concierge_dispatch(
             answer,
         } => {
             task.status = ConciergeTaskStatus::Completed;
-            task.step_label = "大管家已汇总全部项目与会话实况（0 Token）".to_string();
+            task.step_label = "汇总了所有项目".to_string();
             task.result_preview = Some(answer);
             task.exchange_id = Some(exchange_id);
             task.finished_at = Some(now_rfc3339());
@@ -634,28 +754,97 @@ fn handle_concierge_dispatch(
                 data: serde_json::json!({ "task": task, "async": false }),
             }
         }
+        ConciergeDispatchPrep::Live(live) => {
+            let Some(adapter) = adapter_for(&task.target_client) else {
+                return IpcResponse::Error {
+                    code: "ui_action_error".into(),
+                    message: format!("unknown client {}", task.target_client),
+                };
+            };
+            let launch = adapter.launch(&live.launch_req);
+            let (tx, rx) = mpsc::channel::<(String, Answer)>();
+            if let Ok(mut m) = state.concierge_answers.lock() {
+                m.insert(task_id.clone(), tx);
+            }
+            state.push_concierge_task(task.clone());
+            let bg_state = Arc::clone(state);
+            let bg_task_id = task_id.clone();
+            let client_id = task.target_client.clone();
+            thread::spawn(move || {
+                let live = *live;
+                let mut last_push = Instant::now() - Duration::from_secs(1);
+                let tracker = run_live(
+                    launch,
+                    live.pending.resolved_cwd.as_deref(),
+                    live.pending.timeout,
+                    &rx,
+                    |ev, t| {
+                        // Text streams at most ~6 updates a second; anything else at once.
+                        let urgent = !matches!(ev, LiveEvent::Delta(_));
+                        if urgent || last_push.elapsed() >= Duration::from_millis(160) {
+                            last_push = Instant::now();
+                            bg_state.update_concierge_task(&bg_task_id, |task| task.apply_live(t));
+                        }
+                    },
+                );
+                if let Ok(mut m) = bg_state.concierge_answers.lock() {
+                    m.remove(&bg_task_id);
+                }
+                let exec = fuli_roundtable::live_execution(&tracker);
+                let reason = exec.fallback_reason.clone();
+                let finalized = bg_state.store.lock().ok().and_then(|guard| {
+                    finalize_native_wake_as(&guard, live.pending, exec, true).ok()
+                });
+                let elapsed_ms = t0.elapsed().as_millis() as u64;
+                let done_at = now_rfc3339();
+                bg_state.update_concierge_task(&bg_task_id, |t| {
+                    t.apply_live(&tracker);
+                    t.elapsed_ms = elapsed_ms;
+                    t.finished_at = Some(done_at);
+                    if let Some(ref o) = finalized {
+                        t.exchange_id = Some(o.exchange.id.clone());
+                    }
+                    t.step_label = match tracker.state {
+                        LiveState::Done if tracker.answer.is_none() => {
+                            fuli_roundtable::refused_words(&client_id, &tracker.denied)
+                        }
+                        LiveState::Done => run_done_words(&client_id),
+                        LiveState::Blocked => tracker
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| run_failed_words(&client_id, reason.as_deref())),
+                        _ if finalized.is_none() => "结果没存上，再试一次".to_string(),
+                        _ => run_failed_words(&client_id, reason.as_deref()),
+                    };
+                    if tracker.state == LiveState::Done && tracker.answer.is_none() {
+                        t.result_preview = Some(t.step_label.clone());
+                    }
+                });
+            });
+            IpcResponse::Json {
+                elapsed_us: t0.elapsed().as_micros() as u64,
+                data: serde_json::json!({ "task": task, "async": true }),
+            }
+        }
         ConciergeDispatchPrep::Roundtable(plan) => match *plan {
             AskAgentPlan::Immediate(outcome) => {
-                task.status = ConciergeTaskStatus::Completed;
+                let answered = outcome.exchange.answer.is_some();
+                task.status = if answered {
+                    ConciergeTaskStatus::Completed
+                } else {
+                    ConciergeTaskStatus::NeedsAttention
+                };
                 task.step_label = match outcome.tier {
-                    RoundtableTier::MemoryFastPath => {
-                        "记忆直答完成（0 Token · 未打扰目标会话）".to_string()
-                    }
-                    RoundtableTier::NativeCliWake => {
-                        format!("{} 已回复", client_display_name(&task.target_client))
-                    }
-                    RoundtableTier::QueuedInbox => format!(
-                        "已送达 {} 收件箱，下轮交互自动捎带",
-                        client_display_name(&task.target_client)
+                    RoundtableTier::MemoryFastPath => memory_done_words().to_string(),
+                    RoundtableTier::NativeCliWake => run_done_words(&task.target_client),
+                    RoundtableTier::QueuedInbox => queued_words(
+                        &task.agent_name,
+                        &task.target_client,
+                        preview.client_cli_available,
+                        preview.allow_write,
                     ),
                 };
-                task.result_preview = outcome.exchange.answer.clone().or_else(|| {
-                    Some(format!(
-                        "已入队 {} 收件箱（会话 {}），目标客户端下轮 Prompt 自动收到并可一键回复。",
-                        client_display_name(&task.target_client),
-                        task.target_session_id
-                    ))
-                });
+                task.result_preview = outcome.exchange.answer.clone();
                 task.exchange_id = Some(outcome.exchange.id.clone());
                 task.finished_at = Some(now_rfc3339());
                 task.elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -665,47 +854,58 @@ fn handle_concierge_dispatch(
                     data: serde_json::json!({ "task": task, "outcome": outcome, "async": false }),
                 }
             }
-            AskAgentPlan::RunNativeWake(pending) => {
+            AskAgentPlan::RunNativeWake(mut pending) => {
+                // Start the client's CLI now, in the project folder, as a child process; its
+                // progress lines go straight into the task the window is polling.
+                let (cmd, format) = for_live_progress(pending.wake_cmd.clone());
+                pending.wake_cmd = attach_files(cmd, &preview.attachments);
                 state.push_concierge_task(task.clone());
                 let bg_state = Arc::clone(state);
                 let bg_task_id = task_id.clone();
-                let target_client_name = client_display_name(&task.target_client);
+                let client_id = task.target_client.clone();
                 thread::spawn(move || {
-                    let exec = execute_native_wake(&pending);
+                    let mut last_push = Instant::now() - Duration::from_secs(1);
+                    let run = execute_native_wake_live(&pending, format, |live| {
+                        // At most ~4 updates a second; the window polls slower than that.
+                        if last_push.elapsed() >= Duration::from_millis(250) {
+                            last_push = Instant::now();
+                            let live = live.to_string();
+                            bg_state.update_concierge_task(&bg_task_id, |t| {
+                                t.result_preview = Some(live);
+                            });
+                        }
+                    });
+                    let (exec, blocked) = (run.exec, run.blocked);
+                    let fallback = exec.fallback_reason.clone();
                     let finalized = bg_state
                         .store
                         .lock()
                         .ok()
-                        .and_then(|guard| finalize_native_wake(&guard, pending, exec).ok());
+                        .and_then(|guard| finalize_native_wake_as(&guard, pending, exec, true).ok());
                     let elapsed_ms = t0.elapsed().as_millis() as u64;
                     let done_at = now_rfc3339();
                     bg_state.update_concierge_task(&bg_task_id, |t| {
                         t.elapsed_ms = elapsed_ms;
+                        t.blocked_actions = blocked;
                         t.finished_at = Some(done_at);
                         match finalized {
-                            Some(outcome) => {
+                            Some(outcome) if outcome.exchange.answer.is_some() => {
                                 t.exchange_id = Some(outcome.exchange.id.clone());
                                 if let Some(ref new_sid) = outcome.captured_session_id {
                                     t.target_session_id = new_sid.clone();
                                 }
-                                if outcome.tier == RoundtableTier::NativeCliWake {
-                                    t.status = ConciergeTaskStatus::Completed;
-                                    t.step_label = format!("{target_client_name} 原生会话已回复");
-                                    t.result_preview = outcome.exchange.answer.clone();
-                                } else {
-                                    t.status = ConciergeTaskStatus::NeedsAttention;
-                                    t.step_label = format!(
-                                        "{target_client_name} 暂未在线，已自动转入收件箱等下轮捎带"
-                                    );
-                                    t.result_preview = Some(format!(
-                                        "本地唤醒回退（{}），已安全存入收件箱，对方下次交互将自动收到。",
-                                        outcome.fallback_reason.as_deref().unwrap_or("queued")
-                                    ));
-                                }
+                                t.status = ConciergeTaskStatus::Completed;
+                                t.step_label = run_done_words(&client_id);
+                                t.result_preview = outcome.exchange.answer.clone();
+                            }
+                            Some(outcome) => {
+                                t.exchange_id = Some(outcome.exchange.id.clone());
+                                t.status = ConciergeTaskStatus::Failed;
+                                t.step_label = run_failed_words(&client_id, fallback.as_deref());
                             }
                             None => {
                                 t.status = ConciergeTaskStatus::Failed;
-                                t.step_label = "本地落盘失败，请重试".to_string();
+                                t.step_label = "结果没存上，再试一次".to_string();
                             }
                         }
                     });

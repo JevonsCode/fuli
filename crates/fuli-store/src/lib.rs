@@ -1,19 +1,25 @@
 pub mod arrange;
 pub mod error;
 pub mod portable;
+pub mod recall_stats;
 pub mod repo_detect;
 pub mod run_log;
 pub mod schema;
+pub mod sources;
 pub mod store;
 pub mod tokenizer;
 
 pub use arrange::MergeUndo;
 pub use error::{StoreError, StoreResult};
 pub use portable::{ImportSummary, PORTABLE_FORMAT_VERSION, PortableExportBundle};
+pub use recall_stats::{
+    ProjectRecallStats, RecallOutcomeKind, RecallRequestInput, RecallStats, RecallStatsOverview,
+};
 pub use repo_detect::{DetectedRepo, detect_repo_at};
 pub use run_log::{
     FacetValue, RunLogFacets, RunLogQuery, RunLogResult, RunSessionSummary, RunStep,
 };
+pub use sources::{SourceDoc, SourceDocInput, source_secret_ref};
 pub use store::{
     CheckpointInput, EmbeddingRow, FuliStore, PendingItemsSnapshot, UpsertKbItemInput,
     UpsertRuleInput,

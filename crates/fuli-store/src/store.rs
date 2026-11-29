@@ -1067,6 +1067,37 @@ impl FuliStore {
         Ok(())
     }
 
+    /// Non-deprecated items with no vector from `model_id`, or a vector older than the
+    /// item's last edit, as `(item_id, text to embed)`. A model switch makes every row stale.
+    pub fn items_needing_embedding(
+        &self,
+        model_id: &str,
+        limit: usize,
+    ) -> StoreResult<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT i.id, i.title, i.aliases_json, i.context_summary, i.body
+             FROM kb_items i
+             LEFT JOIN kb_embeddings e ON e.item_id = i.id
+             WHERE i.status != 'deprecated'
+               AND (e.item_id IS NULL OR e.model_id != ?1 OR e.updated_at < i.updated_at)
+             ORDER BY i.updated_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![model_id, limit as i64], |row| {
+            let aliases: Vec<String> =
+                serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default();
+            let mut text: String = row.get(1)?;
+            for part in [aliases.join(" "), row.get(3)?, row.get(4)?] {
+                if !part.trim().is_empty() {
+                    text.push('\n');
+                    text.push_str(part.trim());
+                }
+            }
+            Ok((row.get(0)?, text))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn load_embeddings_for_kbs(&self, kb_ids: &[String]) -> StoreResult<Vec<EmbeddingRow>> {
         if kb_ids.is_empty() {
             return Ok(Vec::new());
@@ -1509,6 +1540,11 @@ impl FuliStore {
                 "UPDATE kb_items SET reuse_count = reuse_count + 1, last_reused_at = ?2 WHERE id = ?1",
                 params![target_id, now],
             )?;
+            self.attribute_recall_outcome(
+                target_id,
+                crate::RecallOutcomeKind::Reused,
+                (!client_id.is_empty()).then_some(client_id),
+            )?;
         }
         Ok(CompoundingEvent {
             id,
@@ -1541,6 +1577,12 @@ impl FuliStore {
                 )?;
             }
         }
+        let kind = match feedback {
+            HumanFeedback::Helpful => crate::RecallOutcomeKind::Helpful,
+            HumanFeedback::Stale => crate::RecallOutcomeKind::Stale,
+            HumanFeedback::Wrong => crate::RecallOutcomeKind::Wrong,
+        };
+        self.attribute_recall_outcome(item_id, kind, None)?;
         self.get_kb_item(item_id)?
             .ok_or_else(|| StoreError::NotFound(format!("kb_item {item_id}")))
     }

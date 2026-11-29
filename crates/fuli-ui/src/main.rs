@@ -4,9 +4,13 @@ mod arrange;
 mod concierge;
 mod graph;
 mod intake;
+mod kb_sources;
 mod memory;
+mod models_panel;
+mod recall_card;
 mod report;
 mod runlog;
+mod session_finder;
 mod state;
 
 use std::time::Duration;
@@ -22,13 +26,13 @@ use fuli_ui_kit::{
     apple_view_transition, apply_fuli_theme, colors, conflict_split_card, danger_button,
     detail_drawer, divider, drop_line, drop_target, empty_state, floating_toast_overlay,
     form_field, fuli_app_icon, fuli_avatar, fuli_brand_lockup, fuli_checkbox, fuli_icon,
-    fuli_loading, fuli_loading_mark, fuli_shell, fuli_window_options, fuli_wordmark_en,
+    fuli_loading, fuli_loading_mark, fuli_shell_inset, fuli_window_options, fuli_wordmark_en,
     fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill, kv_row, layout, modal_overlay,
     notice_banner, orb_mini_indicator, primary_button, progress_bar_animated, scroll_area,
     search_bar, secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
-    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_floating_dock, spring_segment_slot,
+    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_folding_dock, spring_segment_slot,
     spring_segmented_control, stat_tile, status_badge, status_pill_button, tag_chip, text_input,
-    toggle_switch, top_icon_button, typography,
+    toggle_switch, top_icon_button, typography, ShellInset, DOCK_COLUMN_CLEARANCE, DOCK_OPEN_WIDTH,
 };
 use fuli_ui_kit::{
     StatusKind, copy_icon_button, icon_button, primary_icon_button, status_mark, with_tooltip,
@@ -191,6 +195,7 @@ enum SettingsSubTab {
     General,
     Audit,
     System,
+    Models,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +228,9 @@ enum ActiveModal {
     AskRoundtable,
 }
 
+/// How long the pointer stays off the dock before it folds again.
+const DOCK_FOLD_DELAY_MS: u64 = 350;
+
 struct FuliAppView {
     endpoint: String,
     close_grace_secs: u64,
@@ -250,6 +258,15 @@ struct FuliAppView {
     /// Knowledge base row under a dragged knowledge item.
     kb_drop: Option<String>,
     tour_step: Option<usize>,
+    /// Pointer is on the dock (it unfolds); `dock_hover_seq` drops stale fold timers.
+    dock_open: bool,
+    dock_hover_seq: u64,
+    /// Knowledge sources (folders, repos, Feishu, Notion) of the selected FULI Bot.
+    kb_sources: Entity<kb_sources::KbSourcesPanel>,
+    /// Settings › 检索模型.
+    models_panel: Entity<models_panel::ModelsPanel>,
+    /// Bot the sources panel last loaded, so it reloads only on a change.
+    kb_sources_agent: Option<String>,
     copied_session_key: Option<String>,
     search_input: Entity<InputState>,
     search_result: Option<SearchResultData>,
@@ -259,16 +276,17 @@ struct FuliAppView {
     pub(crate) concierge_override_client: Option<String>,
     pub(crate) concierge_override_session_id: Option<String>,
     pub(crate) concierge_override_mode: Option<String>,
+    /// Model for the next message; None lets the client use its own setting.
+    pub(crate) concierge_override_model: Option<String>,
     pub(crate) concierge_allow_write: bool,
     pub(crate) concierge_was_corrected: bool,
     pub(crate) concierge_polling_active: bool,
-    pub(crate) concierge_correcting_task_id: Option<String>,
     /// Message being quoted in the next send: (task id, quoted text).
     pub(crate) concierge_quote: Option<(String, String)>,
     /// Task whose bot, client and session the next send continues ("回复").
     pub(crate) concierge_reply_to: Option<String>,
-    pub(crate) concierge_switcher_open: bool,
-    pub(crate) concierge_model_input: Entity<InputState>,
+    /// Concierge chat state: dropdowns, live detection, focus, selection quote, attachments.
+    pub(crate) cz: concierge::ConciergeUi,
     detail_item: Option<ItemDetailData>,
     active_modal: ActiveModal,
     /// Files, folders and links dropped or pasted into the open "new" dialog.
@@ -300,6 +318,14 @@ impl FuliAppView {
         let selected_agent_id = status.data.agents.first().map(|a| a.agent.id.clone());
         let selected_kb_id = status.data.knowledge_bases.first().map(|k| k.id.clone());
         let graph_selected_kb_id = None;
+        let kb_sources = {
+            let ep = endpoint.clone();
+            cx.new(|cx| kb_sources::KbSourcesPanel::new(ep, window, cx))
+        };
+        let models_panel = {
+            let ep = endpoint.clone();
+            cx.new(|cx| models_panel::ModelsPanel::new(ep, cx))
+        };
 
         // Placeholders are set once here, so a language switch shows up in them after restart.
         let l = Locale::from_code(&status.data.ui_locale);
@@ -307,8 +333,7 @@ impl FuliAppView {
             cx.new(|cx| InputState::new(window, cx).placeholder(l.s("memory.search_placeholder")));
         let concierge_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(l.s("concierge.input_placeholder")));
-        let concierge_model_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder(l.s("concierge.model_placeholder")));
+        let cz = concierge::ConciergeUi::new(window, cx, l);
         let form_title =
             cx.new(|cx| InputState::new(window, cx).placeholder(l.s("modal.title_placeholder")));
         let form_body =
@@ -334,18 +359,8 @@ impl FuliAppView {
                 }
             },
         );
-        let concierge_model_ev = cx.subscribe_in(
-            &concierge_model_input,
-            window,
-            |this, state, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    let model = state.read(cx).value().trim().to_string();
-                    this.set_concierge_model(&model, cx);
-                }
-            },
-        );
 
-        Self {
+        let mut view = Self {
             endpoint,
             close_grace_secs,
             tab: NavTab::Today,
@@ -369,6 +384,11 @@ impl FuliAppView {
             bot_drop: None,
             kb_drop: None,
             tour_step: None,
+            dock_open: false,
+            dock_hover_seq: 0,
+            kb_sources,
+            models_panel,
+            kb_sources_agent: None,
             copied_session_key: None,
             search_input,
             search_result: None,
@@ -378,14 +398,13 @@ impl FuliAppView {
             concierge_override_client: None,
             concierge_override_session_id: None,
             concierge_override_mode: None,
+            concierge_override_model: None,
             concierge_allow_write: false,
             concierge_was_corrected: false,
             concierge_polling_active: false,
-            concierge_correcting_task_id: None,
             concierge_quote: None,
             concierge_reply_to: None,
-            concierge_switcher_open: false,
-            concierge_model_input,
+            cz,
             detail_item: None,
             active_modal: ActiveModal::None,
             intake: Vec::new(),
@@ -400,8 +419,11 @@ impl FuliAppView {
             rule_scope: RuleScope::Agent,
             rule_class: ConstraintClass::HardRule,
             status,
-            _subscriptions: vec![search_sub, concierge_sub_ev, concierge_model_ev],
-        }
+            _subscriptions: vec![search_sub, concierge_sub_ev],
+        };
+        let concierge_subs = view.concierge_subscriptions(window, cx);
+        view._subscriptions.extend(concierge_subs);
+        view
     }
 
     fn locale(&self) -> Locale {
@@ -729,6 +751,13 @@ impl FuliAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // On the concierge, dropped files are attachments for the next message.
+        if self.tab == NavTab::Roundtable
+            && self.active_modal == ActiveModal::None
+            && self.concierge_take_dropped(paths, cx)
+        {
+            return;
+        }
         let items = intake::from_paths(paths.iter().map(|p| p.as_path()));
         if items.is_empty() {
             return;
@@ -1081,6 +1110,9 @@ impl FuliAppView {
             self.run_log = runlog::RunLogState::load(&self.endpoint);
         }
         self.tab = tab;
+        if tab == NavTab::Agents {
+            self.sync_kb_sources(cx);
+        }
         self.toast = None;
         self.detail_item = None;
         cx.notify();
@@ -1144,7 +1176,7 @@ impl FuliAppView {
             .w(px(420.0))
             .flex_shrink_0()
             .min_h(px(0.0))
-            .pb(px(62.0))
+            .pb(px(DOCK_COLUMN_CLEARANCE))
             .flex()
             .flex_col()
             .gap(px(14.0))
@@ -1767,6 +1799,22 @@ impl FuliAppView {
     // View 2: FULI Bot Unified Multi-Client Workbench
     // =========================================================================
 
+    /// Point the knowledge-sources panel at the selected FULI Bot (no-op when unchanged).
+    fn sync_kb_sources(&mut self, cx: &mut Context<Self>) {
+        if self.kb_sources_agent == self.selected_agent_id {
+            return;
+        }
+        self.kb_sources_agent = self.selected_agent_id.clone();
+        let id = self.selected_agent_id.clone();
+        let name = id
+            .as_deref()
+            .and_then(|id| self.status.data.agents.iter().find(|a| a.agent.id == id))
+            .map(|a| a.agent.name.clone())
+            .unwrap_or_default();
+        self.kb_sources
+            .update(cx, |panel, cx| panel.set_agent(id, &name, cx));
+    }
+
     fn render_agents(&self, cx: &mut Context<Self>) -> Div {
         let l = self.locale();
         let data = &self.status.data;
@@ -1840,14 +1888,14 @@ impl FuliAppView {
                     name: card.agent.name.clone(),
                 };
                 let target_id = aid.clone();
-                let trailing = if merge_here {
+                // Only the merge hint shows here: the reply language is a setting, not a
+                // label worth repeating on every row (Jevons 11-29).
+                let trailing = merge_here.then(|| {
                     status_badge(
                         l.f("arrange.merge_into", &[("name", &card.agent.name)]),
                         BadgeTone::Gold,
                     )
-                } else {
-                    status_badge(card.agent.reply_lang.clone(), BadgeTone::Neutral)
-                };
+                });
                 let row = div()
                     .id(format!("agent-row-{idx}"))
                     .min_w(px(0.0))
@@ -1877,6 +1925,7 @@ impl FuliAppView {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_agent_id = Some(aid.clone());
+                        this.sync_kb_sources(cx);
                         cx.notify();
                     }))
                     .child(fuli_avatar(
@@ -1917,7 +1966,7 @@ impl FuliAppView {
                                     )),
                             ),
                     )
-                    .child(trailing)
+                    .children(trailing)
                     .on_drag(dragged_value, |bot, _, _, cx| {
                         cx.new(|_| arrange::DragChip::bot(&bot.name))
                     })
@@ -1960,6 +2009,8 @@ impl FuliAppView {
             .w(px(340.0))
             .flex_shrink_0()
             .min_h(px(0.0))
+            // Ends above the dock; the detail column beside it runs to the bottom.
+            .mb(px(DOCK_COLUMN_CLEARANCE))
             .child(section_header(
                 l.s("bots.list_title"),
                 Some(
@@ -2229,7 +2280,8 @@ impl FuliAppView {
             detail_col = detail_col
                 .child(sessions_card)
                 .child(ws_card)
-                .child(wf_card);
+                .child(wf_card)
+                .child(self.kb_sources.clone());
         } else {
             detail_col = detail_col.child(section_card().child(empty_state(
                 l.s("bots.select_prompt"),
@@ -2366,7 +2418,7 @@ impl FuliAppView {
             let row = flat_list_row(
                 format!("kb-row-{idx}"),
                 kb.name.clone(),
-                format!("{count} {} · {}", l.s("memory.items"), kb.default_lang),
+                format!("{count} {}", l.s("memory.items")),
                 is_sel,
             )
             .on_click(cx.listener({
@@ -2482,6 +2534,7 @@ impl FuliAppView {
         let kb_list_card = section_card()
             .w(px(310.0))
             .min_h(px(0.0))
+            .mb(px(DOCK_COLUMN_CLEARANCE))
             .child(section_header(
                 l.s("memory.kb_title"),
                 Some(
@@ -2697,7 +2750,14 @@ impl FuliAppView {
                     list_content = list_content.child(
                         plain_row()
                             .id(format!("kb-item-{idx}"))
-                            .cursor_grab()
+                            // The whole row opens the item: full text, versions, actions.
+                            .cursor_pointer()
+                            .rounded(layout::radius_control())
+                            .hover(|st| st.bg(colors::subtle()))
+                            .on_click(cx.listener({
+                                let id_open = item.id.clone();
+                                move |this, _, _, cx| this.open_item_drawer(&id_open, cx)
+                            }))
                             .on_drag(dragged_item, |it, _, _, cx| {
                                 cx.new(|_| arrange::DragChip::item(&it.title))
                             })
@@ -2742,16 +2802,6 @@ impl FuliAppView {
                                             .flex()
                                             .gap(px(6.0))
                                             .items_center()
-                                            .child(
-                                                ghost_button(
-                                                    format!("kb-ver-{idx}"),
-                                                    l.s("common.versions"),
-                                                    ControlSize::Sm,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.open_item_drawer(&id_ver, cx);
-                                                })),
-                                            )
                                             .child(with_tooltip(
                                                 icon_button(
                                                     format!("kb-helpful-{idx}"),
@@ -2759,6 +2809,7 @@ impl FuliAppView {
                                                     ControlSize::Sm,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
                                                     this.run_action(
                                                         "feedback_kb_item",
                                                         json!({ "id": id_help, "feedback": "helpful" }),
@@ -2769,13 +2820,14 @@ impl FuliAppView {
                                                 l.s("common.helpful"),
                                                 None,
                                             ))
-                                            .child(
-                                                ghost_button(
+                                            .child(with_tooltip(
+                                                icon_button(
                                                     format!("kb-stale-{idx}"),
-                                                    l.s("common.mark_stale"),
+                                                    "clock-alert",
                                                     ControlSize::Sm,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
                                                     this.run_action(
                                                         "feedback_kb_item",
                                                         json!({ "id": id_stale, "feedback": "stale" }),
@@ -2783,7 +2835,22 @@ impl FuliAppView {
                                                         cx,
                                                     );
                                                 })),
-                                            ),
+                                                l.s("memory.mark_stale_tip"),
+                                                None,
+                                            ))
+                                            .child(with_tooltip(
+                                                icon_button(
+                                                    format!("kb-open-{idx}"),
+                                                    "chevron-right",
+                                                    ControlSize::Sm,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_item_drawer(&id_ver, cx);
+                                                })),
+                                                l.s("memory.open_item"),
+                                                None,
+                                            )),
                                     ),
                             ),
                     );
@@ -3053,9 +3120,9 @@ impl FuliAppView {
 
         // Left fixed category sidebar (matching v0.27.16 screenshot, sitting cleanly above bottom-left Dock)
         let left_sidebar = div()
-            .w(px(210.0))
+            .w(px(DOCK_OPEN_WIDTH))
             .min_h(px(0.0))
-            .pb(px(66.0))
+            .pb(px(DOCK_COLUMN_CLEARANCE))
             .flex()
             .flex_col()
             .justify_between()
@@ -3128,6 +3195,19 @@ impl FuliAppView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings_sub = SettingsSubTab::System;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        sidebar_nav_item(
+                            "set-nav-models",
+                            l.s("settings.search_models"),
+                            self.settings_sub == SettingsSubTab::Models,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings_sub = SettingsSubTab::Models;
+                            this.models_panel.update(cx, |p, cx| p.reload(cx));
                             cx.notify();
                         })),
                     ),
@@ -3234,6 +3314,10 @@ impl FuliAppView {
                         }),
                     ));
                 }
+                // The concierge's one default client (projects keep their own last client).
+                card = card
+                    .child(divider())
+                    .child(self.render_concierge_default_client(cx));
                 div()
                     .flex()
                     .flex_col()
@@ -3410,6 +3494,7 @@ impl FuliAppView {
                     .child(card)
                     .child(extras)
             }
+            SettingsSubTab::Models => div().pb(px(16.0)).child(self.models_panel.clone()),
             SettingsSubTab::Audit => {
                 // Plain human language replacement for the old confusing "透视镜"
                 let delivered_count = data
@@ -3738,6 +3823,7 @@ impl FuliAppView {
                     .pb(px(16.0))
                     .child(brand_card)
                     .child(telemetry_card)
+                    .child(recall_card::render(l, &data.recall_stats))
             }
         };
 
@@ -4260,7 +4346,7 @@ impl Render for FuliAppView {
             let set_idx = match self.settings_sub {
                 SettingsSubTab::Clients | SettingsSubTab::General => 0,
                 SettingsSubTab::Audit => 1,
-                SettingsSubTab::System => 2,
+                SettingsSubTab::System | SettingsSubTab::Models => 2,
             };
             top_left_row = top_left_row.child(spring_segmented_control(
                 "settings-top-spring",
@@ -4415,7 +4501,10 @@ impl Render for FuliAppView {
             NavTab::Settings => 0,
             NavTab::RunLog => 0,
         };
-        let dock = spring_floating_dock(
+        // On 今天 the dock stays open; elsewhere it folds to the current page and opens
+        // while the pointer is on it (web AppDock.vue, Jevons 11-01).
+        let dock_folded = self.tab != NavTab::Today && !self.dock_open;
+        let dock = spring_folding_dock(
             "app-dock-spring",
             dock_idx,
             vec![
@@ -4445,9 +4534,37 @@ impl Render for FuliAppView {
                     }))
                     .into_any_element(),
             ],
+            dock_folded,
         );
+        let dock = div()
+            .id("app-dock-hover")
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.dock_hover_seq += 1;
+                if *hovered {
+                    this.dock_open = true;
+                    cx.notify();
+                    return;
+                }
+                // Fold only after the pointer has stayed away a moment, so crossing the
+                // gap between the dock and the page doesn't snap it shut.
+                let seq = this.dock_hover_seq;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(DOCK_FOLD_DELAY_MS))
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        if view.dock_hover_seq == seq && view.dock_open {
+                            view.dock_open = false;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }))
+            .child(dock)
+            .into_any_element();
 
-        let mut root = fuli_shell(
+        let mut root = fuli_shell_inset(
             top_left_row.into_any_element(),
             top_right,
             apple_view_transition(
@@ -4455,6 +4572,14 @@ impl Render for FuliAppView {
                 content.into_any_element(),
             ),
             dock,
+            // Pages with a left column let the right side run past the dock; the graph
+            // goes edge to edge and the dock floats over it (Jevons 11-29).
+            match self.tab {
+                NavTab::Today | NavTab::Agents | NavTab::Settings => ShellInset::Beside,
+                NavTab::Memory if self.memory_sub == MemorySubTab::Knowledge => ShellInset::Beside,
+                NavTab::Graph => ShellInset::Full,
+                _ => ShellInset::Clear,
+            },
         )
         // Drop files or folders anywhere on the window to add them.
         .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {

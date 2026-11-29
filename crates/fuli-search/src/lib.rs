@@ -1,8 +1,14 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use fuli_domain::{AuthorizedKb, KbItemStatus, KbItemType};
+mod federation;
+
+use fuli_domain::{AuthorizedKb, DegradedSource, HitSource, KbItemStatus, KbItemType};
+
+pub use federation::{
+    EXTERNAL_FACTOR, ExternalCandidate, FederatedBatch, FederatedRequest, FederationPort,
+};
 use fuli_store::{
     EmbeddingRow, FuliStore, StoreResult, build_fts5_match_query, tokenize_query_terms,
 };
@@ -11,19 +17,51 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_BYTE_BUDGET: usize = 4096;
 pub const DEFAULT_LIMIT: usize = 8;
 pub const DEFAULT_VECTOR_IDLE_TTL_SECS: u64 = 60;
+/// Vector candidates must be within this cosine of the best one. Picked from a sweep on the
+/// 33-case recall eval (0.04-0.10 all remove the keyword-hit regression; 0.15+ do not).
+const VECTOR_RELATIVE_MARGIN: f64 = 0.06;
+const VECTOR_TOP_K: usize = 10;
 
 /// Optional on-demand embedding provider trait (keeps `fuli-context` zero-model by default;
 /// adapters for local ONNX / Ollama / OpenAI-compatible embeddings plug in here).
+///
+/// Vectors from different `model_id`s are never compared: the vector scan only uses rows
+/// stored under the provider's `model_id`, so switching models means re-embedding.
 pub trait EmbeddingProvider: Send + Sync {
     fn model_id(&self) -> &str;
     fn embed_query(&self, query: &str) -> Option<Vec<f32>>;
+    /// Embed a stored item (models with query/passage prefixes override this).
+    fn embed_document(&self, text: &str) -> Option<Vec<f32>> {
+        self.embed_query(text)
+    }
+    /// Release model weights if unused for `ttl`. Returns true when something was freed.
+    fn unload_if_idle(&self, _ttl: Duration) -> bool {
+        false
+    }
+    fn is_loaded(&self) -> bool {
+        false
+    }
 }
 
 /// On-demand in-memory vector cache with automatic idle eviction (default 60s),
 /// ensuring zero idle RAM overhead when semantic search is not actively used.
-#[derive(Debug, Default)]
+/// It can also carry the process's embedding provider, so every search that receives the
+/// cache gets hybrid recall, and the same idle tick unloads the model.
+///
+/// The provider can be replaced at runtime ([`Self::set_embedder`]) when the user switches
+/// models; searches already running keep the `Arc` they started with.
+#[derive(Default)]
 pub struct IdleUnloadVectorCache {
     inner: Mutex<VectorCacheInner>,
+    embedder: RwLock<Option<Arc<dyn EmbeddingProvider>>>,
+}
+
+impl std::fmt::Debug for IdleUnloadVectorCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdleUnloadVectorCache")
+            .field("embedder", &self.embedder().map(|e| e.model_id().to_string()))
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -39,6 +77,11 @@ pub struct VectorCacheStats {
     pub vector_count: usize,
     pub approx_bytes: usize,
     pub idle_secs: Option<u64>,
+    /// Embedding model this process searches with (`None` = keyword search only).
+    #[serde(default)]
+    pub embed_model: Option<String>,
+    #[serde(default)]
+    pub embed_model_loaded: bool,
 }
 
 impl IdleUnloadVectorCache {
@@ -46,17 +89,50 @@ impl IdleUnloadVectorCache {
         Self::default()
     }
 
+    pub fn with_embedder(embedder: Box<dyn EmbeddingProvider>) -> Self {
+        Self {
+            inner: Mutex::default(),
+            embedder: RwLock::new(Some(Arc::from(embedder))),
+        }
+    }
+
+    pub fn embedder(&self) -> Option<Arc<dyn EmbeddingProvider>> {
+        self.embedder.read().ok().and_then(|e| e.clone())
+    }
+
+    /// Search with another model from now on (`None` = keyword search only). Cached
+    /// vectors belong to the old model, so they are dropped.
+    pub fn set_embedder(&self, embedder: Option<Box<dyn EmbeddingProvider>>) {
+        if let Ok(mut e) = self.embedder.write() {
+            *e = embedder.map(Arc::from);
+        }
+        self.invalidate();
+    }
+
+    /// Drop cached vectors so the next search reloads them (after a re-embedding pass).
+    pub fn invalidate(&self) {
+        let mut guard = self.inner.lock().expect("vector cache lock");
+        guard.rows = Vec::new();
+        guard.loaded_kb_sig.clear();
+        guard.last_used = None;
+    }
+
+    /// Vectors of the authorized KBs stored under `model_id` (empty = any model).
     pub fn load_authorized(
         &self,
         store: &FuliStore,
         kb_ids: &[String],
+        model_id: &str,
     ) -> StoreResult<Vec<EmbeddingRow>> {
         let mut sorted = kb_ids.to_vec();
         sorted.sort();
-        let sig = sorted.join(",");
+        let sig = format!("{model_id}|{}", sorted.join(","));
         let mut guard = self.inner.lock().expect("vector cache lock");
         if guard.loaded_kb_sig != sig || guard.last_used.is_none() {
             guard.rows = store.load_embeddings_for_kbs(kb_ids)?;
+            guard
+                .rows
+                .retain(|r| model_id.is_empty() || r.model_id == model_id);
             guard.loaded_kb_sig = sig;
         }
         guard.last_used = Some(Instant::now());
@@ -64,7 +140,9 @@ impl IdleUnloadVectorCache {
     }
 
     /// Release all cached vectors back to the OS if idle for >= `ttl`.
+    /// The embedding model, when present, is unloaded on the same rule.
     pub fn evict_if_idle(&self, ttl: Duration) -> bool {
+        let model_freed = self.embedder().is_some_and(|e| e.unload_if_idle(ttl));
         let mut guard = self.inner.lock().expect("vector cache lock");
         if let Some(last) = guard.last_used
             && last.elapsed() >= ttl
@@ -75,10 +153,11 @@ impl IdleUnloadVectorCache {
             guard.last_used = None;
             return true;
         }
-        false
+        model_freed
     }
 
     pub fn stats(&self) -> VectorCacheStats {
+        let embedder = self.embedder();
         let guard = self.inner.lock().expect("vector cache lock");
         let approx_bytes: usize = guard.rows.iter().map(|r| r.vector.len() * 4 + 64).sum();
         VectorCacheStats {
@@ -86,6 +165,8 @@ impl IdleUnloadVectorCache {
             vector_count: guard.rows.len(),
             approx_bytes,
             idle_secs: guard.last_used.map(|t| t.elapsed().as_secs()),
+            embed_model: embedder.as_ref().map(|e| e.model_id().to_string()),
+            embed_model_loaded: embedder.as_ref().is_some_and(|e| e.is_loaded()),
         }
     }
 }
@@ -121,6 +202,10 @@ pub struct SearchHit {
     pub score: f64,
     #[serde(skip_serializing_if = "is_false")]
     pub needs_review: bool,
+    /// Set for hits from a connected source (folder, repo, Feishu, Notion). These are
+    /// read-only references, not curated items: `id` is the source URI and `rev` is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<HitSource>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -154,6 +239,12 @@ pub struct SearchResponse {
     pub more_titles: Vec<MoreTitleRef>,
     pub budget: BudgetInfo,
     pub authorized_kb_count: usize,
+    /// Model whose vectors took part in ranking (`None` = keyword only). Not sent to Agents.
+    #[serde(skip)]
+    pub embed_model: Option<String>,
+    /// Connected sources that could not answer this time. The rest of the search still ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub degraded_sources: Vec<DegradedSource>,
 }
 
 /// 4-Stage Authorized Bilingual Hybrid Search Engine (supports single or up to 6 merged queries).
@@ -171,6 +262,20 @@ pub fn search_knowledge_with_cache(
     embedder: Option<&dyn EmbeddingProvider>,
     vector_cache: Option<&IdleUnloadVectorCache>,
 ) -> StoreResult<SearchResponse> {
+    search_knowledge_federated(store, opts, embedder, vector_cache, None)
+}
+
+/// Full search: curated knowledge plus connected sources. Cached sources are searched
+/// locally; federated ones go through `federation` (None = report them as degraded).
+pub fn search_knowledge_federated(
+    store: &FuliStore,
+    opts: &SearchOptions,
+    embedder: Option<&dyn EmbeddingProvider>,
+    vector_cache: Option<&IdleUnloadVectorCache>,
+    federation: Option<&dyn FederationPort>,
+) -> StoreResult<SearchResponse> {
+    let cached_embedder = vector_cache.and_then(IdleUnloadVectorCache::embedder);
+    let embedder = embedder.or(cached_embedder.as_deref());
     let limit = opts.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 50);
     let byte_budget = opts.byte_budget.unwrap_or(DEFAULT_BYTE_BUDGET).max(256);
 
@@ -214,6 +319,8 @@ pub fn search_knowledge_with_cache(
                 total_matched: 0,
             },
             authorized_kb_count: auth_kbs.len(),
+            embed_model: None,
+            degraded_sources: Vec::new(),
         });
     }
 
@@ -271,15 +378,26 @@ pub fn search_knowledge_with_cache(
     lexical_scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
     // Stage 3: Optional authorized vector cosine scan (uses IdleUnloadVectorCache when supplied)
-    let query_vec = opts
-        .query_vector
-        .clone()
-        .or_else(|| embedder.and_then(|p| p.embed_query(&display_query)));
+    let (query_vec, vec_model) = match (&opts.query_vector, embedder) {
+        (Some(v), _) => (Some(v.clone()), String::new()),
+        (None, Some(p)) => (
+            p.embed_query(&query_list.join(" ")),
+            p.model_id().to_string(),
+        ),
+        (None, None) => (None, String::new()),
+    };
     let vector_scores = if let Some(ref qv) = query_vec {
-        run_authorized_vector_scan(store, &kb_ids, qv, vector_cache)?
+        run_authorized_vector_scan(store, &kb_ids, qv, &vec_model, vector_cache)?
     } else {
         Vec::new()
     };
+    let embed_model = (!vector_scores.is_empty()).then(|| {
+        if vec_model.is_empty() {
+            "query_vector".to_string()
+        } else {
+            vec_model.clone()
+        }
+    });
 
     // Merge lexical & vector candidates using calibrated score + RRF when both exist
     let mut candidate_scores: HashMap<String, f64> = HashMap::new();
@@ -317,10 +435,14 @@ pub fn search_knowledge_with_cache(
     // Stage 4: Hydrate, filter item_types, child stable_key override, compounding boost,
     // needs_review -70% penalty, and strict score-ordered byte budget packing!
     let mut hydrated = Vec::new();
+    let mut saved_uris: HashSet<String> = HashSet::new();
     for (item_id, base_score) in candidate_scores {
         let Some(item) = store.get_kb_item(&item_id)? else {
             continue;
         };
+        if let Some(uri) = federation::saved_uri(&item.evidence) {
+            saved_uris.insert(uri);
+        }
         if item.status == KbItemStatus::Deprecated {
             continue;
         }
@@ -334,11 +456,7 @@ pub fn search_knowledge_with_cache(
             continue;
         };
 
-        let hop_decay = match auth.hop {
-            0 => 1.0,
-            1 => 0.85,
-            _ => 0.72,
-        };
+        let hop_decay = federation::hop_decay(auth.hop);
         let named_kb_mult = if !named_kb_ids.is_empty() {
             if named_kb_ids.contains(&item.kb_id) {
                 1.45
@@ -401,6 +519,7 @@ pub fn search_knowledge_with_cache(
             rev: item.revision,
             score: (score * 1000.0).round() / 1000.0,
             needs_review: item.needs_review,
+            source: None,
         })
         .collect();
 
@@ -411,6 +530,19 @@ pub fn search_knowledge_with_cache(
             .then_with(|| a.hop.cmp(&b.hop))
             .then_with(|| a.id.cmp(&b.id))
     });
+
+    // Stage 5: connected sources, fused by rank so curated knowledge wins ties.
+    let external = federation::collect_external(
+        store,
+        &auth_kbs,
+        opts.agent_id.as_deref(),
+        &query_list,
+        limit,
+        federation,
+    )?;
+    if !external.hits.is_empty() {
+        ranked = federation::fuse_with_external(ranked, external.hits, &auth_kbs, &saved_uris);
+    }
 
     let total_matched = ranked.len();
     let mut hits = Vec::new();
@@ -447,6 +579,8 @@ pub fn search_knowledge_with_cache(
         hits,
         more_titles,
         authorized_kb_count: auth_kbs.len(),
+        embed_model,
+        degraded_sources: external.degraded,
     })
 }
 
@@ -525,12 +659,15 @@ fn run_authorized_vector_scan(
     store: &FuliStore,
     kb_ids: &[String],
     query_vec: &[f32],
+    model_id: &str,
     cache: Option<&IdleUnloadVectorCache>,
 ) -> StoreResult<Vec<(String, f64)>> {
     let rows = if let Some(c) = cache {
-        c.load_authorized(store, kb_ids)?
+        c.load_authorized(store, kb_ids, model_id)?
     } else {
-        store.load_embeddings_for_kbs(kb_ids)?
+        let mut rows = store.load_embeddings_for_kbs(kb_ids)?;
+        rows.retain(|r| model_id.is_empty() || r.model_id == model_id);
+        rows
     };
     let mut scored: Vec<(String, f64)> = rows
         .into_iter()
@@ -544,8 +681,30 @@ fn run_authorized_vector_scan(
         })
         .collect();
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    scored.truncate(40);
+    // Real models give unrelated texts cosine 0.5-0.8, so an absolute floor lets every
+    // item in and RRF then buries a clear keyword hit. Keep only the band near the best.
+    if let Some(&(_, best)) = scored.first() {
+        scored.retain(|(_, sim)| *sim >= best - VECTOR_RELATIVE_MARGIN);
+    }
+    scored.truncate(VECTOR_TOP_K);
     Ok(scored)
+}
+
+/// Embed up to `max_items` items that have no vector from `provider`'s model yet (new,
+/// edited, or embedded by a different model). Returns how many were written.
+pub fn sync_embeddings(
+    store: &FuliStore,
+    provider: &dyn EmbeddingProvider,
+    max_items: usize,
+) -> StoreResult<usize> {
+    let mut written = 0;
+    for (item_id, text) in store.items_needing_embedding(provider.model_id(), max_items)? {
+        if let Some(v) = provider.embed_document(&text) {
+            store.upsert_embedding(&item_id, provider.model_id(), &v)?;
+            written += 1;
+        }
+    }
+    Ok(written)
 }
 
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
@@ -859,5 +1018,105 @@ mod tests {
         assert!(!res_budget.budget.complete);
         assert!(!res_budget.more_titles.is_empty());
         assert!(!res_budget.more_titles[0].id.is_empty());
+    }
+
+    /// Fake model: one dimension per concept, so "值班" and "on-call" land together.
+    struct ConceptEmbedder {
+        id: &'static str,
+        loaded: std::sync::atomic::AtomicBool,
+    }
+
+    impl ConceptEmbedder {
+        fn new(id: &'static str) -> Self {
+            Self {
+                id,
+                loaded: false.into(),
+            }
+        }
+    }
+
+    impl EmbeddingProvider for ConceptEmbedder {
+        fn model_id(&self) -> &str {
+            self.id
+        }
+        fn embed_query(&self, q: &str) -> Option<Vec<f32>> {
+            self.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+            let l = q.to_lowercase();
+            let has = |ws: &[&str]| f32::from(u8::from(ws.iter().any(|w| l.contains(w))));
+            Some(vec![
+                has(&["值班", "on-call", "oncall", "responder"]),
+                has(&["发布", "release"]),
+                0.05,
+            ])
+        }
+        fn unload_if_idle(&self, _ttl: Duration) -> bool {
+            self.loaded.swap(false, std::sync::atomic::Ordering::SeqCst)
+        }
+        fn is_loaded(&self) -> bool {
+            self.loaded.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn cache_embedder_syncs_ranks_by_model_and_unloads() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let agent = store.create_agent("潮池账本", "", "zh-CN", "").unwrap();
+        let kb = store.primary_kb_for_agent(&agent.id).unwrap().unwrap();
+        let oncall = add_item(
+            &store,
+            &kb.id,
+            KbItemType::Runbook,
+            "en-US",
+            "On-call Rotation Policy",
+            "Primary responder acknowledges incidents within 15 minutes.",
+            vec![],
+        );
+        add_item(
+            &store,
+            &kb.id,
+            KbItemType::Fact,
+            "zh-CN",
+            "发布流程",
+            "先打 tag 再发布",
+            vec![],
+        );
+        let model_a = ConceptEmbedder::new("concept-a");
+        assert_eq!(sync_embeddings(&store, &model_a, 50).unwrap(), 2);
+        assert_eq!(sync_embeddings(&store, &model_a, 50).unwrap(), 0);
+
+        let cache =
+            IdleUnloadVectorCache::with_embedder(Box::new(ConceptEmbedder::new("concept-a")));
+        let opts = SearchOptions {
+            query: "值班制度".into(),
+            agent_id: Some(agent.id.clone()),
+            ..Default::default()
+        };
+        let lexical = search_knowledge(&store, &opts, None).unwrap();
+        assert!(lexical.hits.is_empty());
+        assert_eq!(lexical.embed_model, None);
+        let hybrid = search_knowledge_with_cache(&store, &opts, None, Some(&cache)).unwrap();
+        assert_eq!(hybrid.hits[0].id, oncall);
+        assert_eq!(hybrid.embed_model.as_deref(), Some("concept-a"));
+        assert!(cache.stats().embed_model_loaded);
+        assert!(cache.evict_if_idle(Duration::ZERO));
+        assert!(!cache.stats().embed_model_loaded);
+        assert_eq!(cache.stats().embed_model.as_deref(), Some("concept-a"));
+
+        // Switching models: old vectors are ignored and every item is re-embedded.
+        let model_b = ConceptEmbedder::new("concept-b");
+        let other = search_knowledge(&store, &opts, Some(&model_b)).unwrap();
+        assert!(other.hits.is_empty());
+        assert_eq!(sync_embeddings(&store, &model_b, 50).unwrap(), 2);
+        let other = search_knowledge(&store, &opts, Some(&model_b)).unwrap();
+        assert_eq!(other.hits[0].id, oncall);
+
+        // Swapping the cache's provider drops old vectors and searches with the new model.
+        cache.set_embedder(Some(Box::new(ConceptEmbedder::new("concept-b"))));
+        assert_eq!(cache.stats().vector_count, 0);
+        let swapped = search_knowledge_with_cache(&store, &opts, None, Some(&cache)).unwrap();
+        assert_eq!(swapped.embed_model.as_deref(), Some("concept-b"));
+        assert_eq!(swapped.hits[0].id, oncall);
+        cache.set_embedder(None);
+        assert_eq!(cache.stats().embed_model, None);
     }
 }

@@ -1,10 +1,12 @@
 pub mod brand;
+pub mod concierge_kit;
 pub mod controls;
 pub mod cyber;
 pub mod drag;
 pub mod flow;
 pub mod i18n;
 pub mod layout_kit;
+pub mod mermaid;
 pub mod motion;
 pub mod orb;
 pub mod overlays;
@@ -17,6 +19,14 @@ pub mod tokens;
 pub use brand::{
     FuliAssets, LoadingSize, fuli_app_icon, fuli_brand_lockup, fuli_icon, fuli_loading,
     fuli_loading_mark, fuli_logo_mark, fuli_wordmark_en, fuli_wordmark_zh,
+};
+pub use concierge_kit::{
+    DismissHandler, PickHandler, PickerItem, attachment_chip, attention_cue, client_badge,
+    client_chip, client_monogram, client_switch_marker, detected_chip_swap,
+    filter_picker_items, fly_in_from_composer, focus_frame, is_image_path, picker_chip,
+    playful_spring, search_picker, selection_quote_action, working_indicator,
+    CHAT_COLUMN_MAX_W, RuntimeClient, RuntimeModel, RuntimePickHandler, RuntimeRailHandler, composer_context_strip, composer_frame,
+    filter_runtime, runtime_picker, send_disc, toolbar_icon, toolbar_pill,
 };
 pub use controls::{
     ComboboxEvent, IndexPath, MultiSelectState, SelectEvent, SingleSelectState,
@@ -37,8 +47,9 @@ pub use i18n::Locale;
 pub use layout_kit::{
     AvatarPresence, AvatarSize, FuliTitleBar, avatar_group, fuli_avatar, fuli_window_options,
     sidebar_content_layout, sidebar_group_label, sidebar_panel, split_workbench_layout,
-    spring_dock_slot, spring_floating_dock, spring_segment_slot, spring_segmented_control,
+    spring_dock_slot, spring_floating_dock, spring_folding_dock, DOCK_OPEN_WIDTH, spring_segment_slot, spring_segmented_control,
 };
+pub use mermaid::{MermaidBlock, render_markdown_with_diagrams};
 pub use motion::{
     FuliSpring, HoverFill, HoverText, HoverTransition, apple_ease_out, apple_stagger_card,
     apple_view_transition, backdrop_fade, collapsible_reveal, handoff_beam, hover_fill, hover_text,
@@ -54,7 +65,7 @@ pub use popover::{AnchoredHover, ArrowStyle, PopSide};
 pub use primitives::{
     BadgeTone, chat_bubble, conflict_split_card, control_group, copy_button, copy_icon_button,
     danger_button, detail_drawer, divider, dock_icon_item, dock_item, empty_state, floating_dock,
-    form_field, fuli_shell, ghost_button, growth_loading, icon_button, inset_list_row, inset_panel,
+    form_field, fuli_shell, fuli_shell_inset, ShellInset, DOCK_COLUMN_CLEARANCE, ghost_button, growth_loading, icon_button, inset_list_row, inset_panel,
     kbd_chip, kv_row, modal_overlay, notice_banner, primary_button, primary_icon_button,
     progress_bar, scroll_area, search_bar, secondary_button, section_card, section_header,
     segmented_tab, setting_toggle_row, sidebar_nav_item, skeleton_card, skeleton_line,

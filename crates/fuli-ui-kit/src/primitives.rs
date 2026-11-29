@@ -78,13 +78,18 @@ pub fn divider() -> Div {
 /// Smooth vertical scrollable pane with native-style auto-hiding scrollbar.
 /// Enforces `flex_1`, `min_w_0`, `min_h_0` so flex columns wrap cleanly and never clip overflow.
 pub fn scroll_area(id: impl Into<ElementId>, content: Div) -> Scrollable<Stateful<Div>> {
+    let id = id.into();
     div()
-        .id(id.into())
+        .id(id.clone())
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .child(content.w_full().min_w(px(0.0)))
         .overflow_y_scrollbar()
+        // The scroll position is keyed by this id. Left to its default (the
+        // caller's source line), every list built here shares one position:
+        // scrolling one list moved or froze the others (Jevons 11-29).
+        .id(id)
 }
 
 /// Right-anchored detail drawer overlay (e.g. Knowledge Item version history)
@@ -1393,6 +1398,29 @@ pub fn setting_toggle_row(
         .child(toggle_switch(id, checked, on_change))
 }
 
+/// Room kept free under every page for the floating dock: its 18px offset, its height
+/// (42px button + 2×5px padding + 2px border) and a 14px breath.
+pub const DOCK_CLEARANCE: f32 = 18.0 + 54.0 + 14.0;
+
+/// Bottom padding of the page canvas when only its left column has to clear the dock.
+pub const SHELL_BOTTOM: f32 = 18.0;
+
+/// What a left column adds under itself so it ends above the dock while the columns to
+/// its right run down to the bottom of the window.
+pub const DOCK_COLUMN_CLEARANCE: f32 = DOCK_CLEARANCE - SHELL_BOTTOM;
+
+/// How a page shares the bottom-left corner with the floating dock (Jevons 11-29).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellInset {
+    /// Full-width content (a chat input, a single list) ends above the dock.
+    Clear,
+    /// The page has a left column that clears the dock itself; everything right of the
+    /// dock runs to the bottom.
+    Beside,
+    /// Edge to edge under the title bar; the dock floats over the content (the graph).
+    Full,
+}
+
 /// Reusable FULI application shell with seamless immersive Windows/macOS frameless title bar,
 /// generous zero-overflow main canvas, and warm BOTTOM-LEFT floating capsule dock.
 pub fn fuli_shell(
@@ -1401,6 +1429,23 @@ pub fn fuli_shell(
     main_content: AnyElement,
     dock_content: AnyElement,
 ) -> Div {
+    fuli_shell_inset(top_left, top_right, main_content, dock_content, ShellInset::Clear)
+}
+
+/// [`fuli_shell`] with the page's own choice of how to share the corner with the dock.
+pub fn fuli_shell_inset(
+    top_left: AnyElement,
+    top_right: AnyElement,
+    main_content: AnyElement,
+    dock_content: AnyElement,
+    inset: ShellInset,
+) -> Div {
+    let canvas = div().flex_1().min_w(px(0.0)).min_h(px(0.0)).flex();
+    let canvas = match inset {
+        ShellInset::Clear => canvas.px(px(24.0)).pt(px(16.0)).pb(px(DOCK_CLEARANCE)),
+        ShellInset::Beside => canvas.px(px(24.0)).pt(px(16.0)).pb(px(SHELL_BOTTOM)),
+        ShellInset::Full => canvas,
+    };
     div()
         .size_full()
         .bg(colors::canvas())
@@ -1409,17 +1454,7 @@ pub fn fuli_shell(
         .flex_col()
         .relative()
         .child(FuliTitleBar::new(top_left, top_right))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .px(px(24.0))
-                .pt(px(16.0))
-                .pb(px(22.0))
-                .flex()
-                .child(main_content),
-        )
+        .child(canvas.child(main_content))
         .child(
             div()
                 .absolute()
@@ -1550,9 +1585,11 @@ pub fn chat_bubble(mine: bool) -> Div {
         .flex_col()
         .gap(px(6.0))
         .text_size(typography::body_size());
+    // The person's message is a soft bubble on the right; replies are plain text on the page
+    // (Paseo, Orca): the reply is the content, so it gets the full width and no frame.
     if mine {
-        bubble.bg(colors::ink()).text_color(colors::surface())
-    } else {
         bubble.bg(colors::subtle()).text_color(colors::ink())
+    } else {
+        bubble.max_w(px(760.0)).px(px(0.0)).py(px(0.0)).rounded(px(0.0)).text_color(colors::ink())
     }
 }

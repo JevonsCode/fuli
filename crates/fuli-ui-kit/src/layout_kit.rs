@@ -2,10 +2,10 @@
 //! reusable Sidebars, Apple Spring-Gliding Segmented Controls, Zero-Overflow Page Layouts & Spring Dock.
 
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Decorations, ElementId, InteractiveElement, IntoElement,
+    AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Decorations, ElementId, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, RenderOnce, Rgba, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowOptions,
+    SpringAnimation, SpringConfig, WindowControlArea, WindowOptions,
     component::{Icon, IconName, Sizable as _},
     div, point, px, rgb, rgba,
 };
@@ -693,21 +693,104 @@ pub fn spring_floating_dock(
     active_index: usize,
     slots: Vec<AnyElement>,
 ) -> AnyElement {
+    spring_folding_dock(indicator_id, active_index, slots, false)
+}
+
+/// Slot width and spacing inside the dock (the 42px button plus the 4px gap after it).
+const DOCK_SLOT: f32 = 42.0;
+const DOCK_GAP: f32 = 4.0;
+
+/// Outer width of the open dock (5 buttons, 6px padding, 1px border). Left columns are at
+/// least this wide, so the open dock stays inside their footprint and never covers the
+/// content to their right.
+pub const DOCK_OPEN_WIDTH: f32 = 5.0 * DOCK_SLOT + 4.0 * DOCK_GAP + 12.0 + 2.0;
+
+/// The dock that folds to the current destination (web `AppDock.vue`, Jevons 11-01).
+///
+/// One spring drives the whole fold, so nothing inside re-lays out per frame: the buttons
+/// keep their places in a fixed row, and a clipping window narrows to the active button
+/// while the row slides so that button stays put. The gold dot never moves on a fold;
+/// it glides only when the active page changes. The other buttons fade with the window.
+pub fn spring_folding_dock(
+    indicator_id: impl Into<ElementId>,
+    active_index: usize,
+    slots: Vec<AnyElement>,
+    folded: bool,
+) -> AnyElement {
+    let indicator_id = indicator_id.into();
+    let count = slots.len().max(1);
+    let full_w = count as f32 * DOCK_SLOT + (count - 1) as f32 * DOCK_GAP;
+    let active_x = active_index.min(count - 1) as f32 * (DOCK_SLOT + DOCK_GAP);
+
     let mut row = div()
         .relative()
         .flex()
+        .flex_shrink_0()
         .items_center()
-        .gap(px(4.0))
-        .child(spring_dock_indicator(indicator_id, active_index, 42.0, 4.0));
-
-    for slot in slots {
-        row = row.child(slot);
+        .gap(px(DOCK_GAP))
+        .w(px(full_w))
+        .child(spring_dock_indicator(
+            indicator_id.clone(),
+            active_index,
+            DOCK_SLOT,
+            DOCK_GAP,
+        ));
+    for (idx, slot) in slots.into_iter().enumerate() {
+        let others = idx != active_index;
+        // Opening ripples outwards from the current button: the farther a button is, the
+        // softer its spring, so the buttons pop up one after another and settle with a
+        // small bounce. Folding takes them all back quickly together.
+        let distance = idx.abs_diff(active_index) as f32;
+        let icon_spring = if folded {
+            SpringConfig::new(520.0, 46.0, 1.0)
+        } else {
+            let stiffness = (340.0 - distance * 52.0).max(150.0);
+            SpringConfig::new(stiffness, 1.1 * stiffness.sqrt(), 1.0)
+        };
+        row = row.child(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .size(px(DOCK_SLOT))
+                .with_spring(
+                    (indicator_id.clone(), SharedString::from(format!("pop-{idx}"))),
+                    SpringAnimation::new(icon_spring)
+                        .to(if folded && others { 0.0_f32 } else { 1.0 }),
+                    move |el, a| {
+                        // Rises 10px into place and overshoots a little above it.
+                        el.opacity(a.clamp(0.0, 1.0)).top(px((1.0 - a) * 10.0))
+                    },
+                )
+                .child(slot),
+        );
     }
+
+    // p = 1 open, 0 folded. Width and slide come from the same value, so the active
+    // button and its dot stay exactly in place during the fold. Opening uses an
+    // underdamped spring, so the capsule stretches a little past its width and springs
+    // back; folding is snappier with only a slight settle.
+    let fold_spring = if folded {
+        SpringConfig::new(420.0, 32.0, 1.0)
+    } else {
+        SpringConfig::new(300.0, 22.5, 1.0)
+    };
+    let window = div()
+        .h(px(DOCK_SLOT))
+        .overflow_hidden()
+        .with_spring(
+            (indicator_id, SharedString::from("fold")),
+            SpringAnimation::new(fold_spring).to(if folded { 0.0_f32 } else { 1.0 }),
+            move |el, p| {
+                let p = p.clamp(-0.08, 1.12);
+                el.w(px((DOCK_SLOT + (full_w - DOCK_SLOT) * p).max(DOCK_SLOT * 0.9)))
+                    .child(row.ml(px(-active_x * (1.0 - p.clamp(0.0, 1.0)))))
+            },
+        );
 
     floating_dock()
         .px(px(6.0))
         .py(px(5.0))
-        .child(row)
+        .child(window)
         .into_any_element()
 }
 
