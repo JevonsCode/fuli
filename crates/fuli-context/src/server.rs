@@ -56,6 +56,8 @@ impl DaemonState {
             .db_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| ":memory:".to_string());
+        // The concierge chat survives a restart: rebuild it from the stored exchanges.
+        let restored = fuli_roundtable::restore_concierge_tasks(&store, 30).unwrap_or_default();
         Self {
             endpoint,
             started_at: Instant::now(),
@@ -64,7 +66,7 @@ impl DaemonState {
             store: Mutex::new(store),
             vector_cache: IdleUnloadVectorCache::new(),
             last_dreaming: Mutex::new(None),
-            concierge_tasks: Mutex::new(Vec::new()),
+            concierge_tasks: Mutex::new(restored),
             db_path_display,
             last_activity_ms: AtomicU64::new(0),
             on_shutdown,

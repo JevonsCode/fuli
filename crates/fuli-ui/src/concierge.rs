@@ -35,6 +35,9 @@ fn client_label(l: Locale, client: &str) -> &'static str {
     }
 }
 
+/// Below this routing confidence (percent) the concierge asks which project to use.
+const LOW_CONFIDENCE: u8 = 60;
+
 /// `> ` quote lines for a quoted message (first 3 lines, 160 characters at most).
 fn quote_block(text: &str) -> String {
     let short: String = text.chars().take(160).collect();
@@ -133,6 +136,26 @@ impl FuliAppView {
     }
 
     pub(crate) fn dispatch_concierge_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Rules first, guessing last: when the concierge is not sure which project this is
+        // for, show the choices instead of sending it to the wrong one.
+        if self.concierge_preview.is_none()
+            && self.concierge_override_agent_id.is_none()
+            && self.concierge_reply_to.is_none()
+            && !self.concierge_input.read(cx).value().trim().is_empty()
+        {
+            self.request_concierge_preview(cx);
+            let unsure = self.concierge_preview.as_ref().is_some_and(|p| {
+                p.auto_detected
+                    && !p.is_global_overview
+                    && p.confidence < LOW_CONFIDENCE
+                    && p.candidate_bots.len() > 1
+            });
+            if unsure {
+                let msg = self.locale().s("concierge.pick_project");
+                self.push_toast(msg, BadgeTone::Warning, cx);
+                return;
+            }
+        }
         let typed = self
             .concierge_preview
             .as_ref()

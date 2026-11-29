@@ -1096,6 +1096,81 @@ fn normalize_client_name(raw: &str) -> String {
     }
 }
 
+/// Rebuild the concierge conversation after a restart from what it already stored: every
+/// dispatch writes one roundtable exchange from `fuli-concierge`. Newest first, like the
+/// live list.
+pub fn restore_concierge_tasks(store: &FuliStore, limit: usize) -> StoreResult<Vec<ConciergeTask>> {
+    let exchanges = store.list_roundtable_exchanges(None, None, false, limit * 8)?;
+    let mut out = Vec::new();
+    for ex in exchanges
+        .into_iter()
+        .filter(|e| e.from_client == "fuli-concierge")
+        .take(limit)
+    {
+        let is_overview = ex.to_client == "fuli-concierge";
+        let agent_name = match ex.agent_id.as_deref() {
+            Some(id) => store
+                .get_agent(id)?
+                .map(|a| a.name)
+                .unwrap_or_else(|| "FULI Bot".to_string()),
+            None if is_overview => "全局所有项目".to_string(),
+            None => "FULI Bot".to_string(),
+        };
+        // A hand-off question carries the brief first; show only what the person typed.
+        let prompt = ex
+            .question
+            .rsplit_once("[用户新指令]\n")
+            .map(|(_, own)| own.to_string())
+            .unwrap_or_else(|| ex.question.clone());
+        let client = client_display_name(&ex.to_client);
+        let (status, step_label, mode) = match ex.wake_status {
+            WakeStatus::WokenReplied if is_overview => (
+                ConciergeTaskStatus::Completed,
+                "大管家已汇总全部项目与会话实况（0 Token）".to_string(),
+                ConciergeDispatchMode::MemoryAnswer,
+            ),
+            WakeStatus::WokenReplied => (
+                ConciergeTaskStatus::Completed,
+                format!("{client} 已回复"),
+                ConciergeDispatchMode::ResumeLatestSession,
+            ),
+            WakeStatus::QueuedInbox => (
+                ConciergeTaskStatus::NeedsAttention,
+                format!("已送到 {client} 收件箱，下轮对话时带上"),
+                ConciergeDispatchMode::QueueClientInbox,
+            ),
+            WakeStatus::Failed => (
+                ConciergeTaskStatus::Failed,
+                if ex.fail_reason.is_empty() {
+                    format!("{client} 没能完成")
+                } else {
+                    format!("{client} 没能完成：{}", ex.fail_reason)
+                },
+                ConciergeDispatchMode::ResumeLatestSession,
+            ),
+        };
+        out.push(ConciergeTask {
+            id: ex.id.clone(),
+            prompt,
+            agent_id: ex.agent_id.clone(),
+            agent_name,
+            target_client: ex.to_client.clone(),
+            target_session_id: ex.to_session_id.clone(),
+            switched_from_client: None,
+            mode,
+            status,
+            step_label,
+            result_preview: ex.answer.clone(),
+            exchange_id: Some(ex.id),
+            was_corrected: false,
+            started_at: ex.created_at,
+            finished_at: ex.answered_at,
+            elapsed_ms: 0,
+        });
+    }
+    Ok(out)
+}
+
 pub fn client_display_name(client: &str) -> &'static str {
     match client.to_lowercase().as_str() {
         "claude" | "claude-code" | "claude_code" => "Claude Code",
@@ -1344,5 +1419,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p4.selected_agent_id.as_deref(), Some(bot_shop.id.as_str()));
+    }
+
+    #[test]
+    fn concierge_chat_is_rebuilt_from_stored_exchanges_after_restart() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let bot = store.create_agent("活动承接", "", "zh-CN", "").unwrap();
+        store
+            .insert_roundtable_exchange(
+                None,
+                "fuli-concierge",
+                "concierge",
+                "fuli-concierge",
+                "overview",
+                "看看所有项目",
+                Some("三个项目都在推进"),
+                WakeStatus::WokenReplied,
+            )
+            .unwrap();
+        store
+            .insert_roundtable_exchange(
+                Some(&bot.id),
+                "fuli-concierge",
+                "concierge",
+                "codex",
+                "*",
+                "接力简报……\n\n[用户新指令]\n检查 locale 规则",
+                None,
+                WakeStatus::QueuedInbox,
+            )
+            .unwrap();
+        // Someone else's question is not part of the concierge chat.
+        store
+            .insert_roundtable_exchange(
+                None,
+                "codex",
+                "s1",
+                "claude-code",
+                "s2",
+                "别的",
+                None,
+                WakeStatus::QueuedInbox,
+            )
+            .unwrap();
+
+        let tasks = restore_concierge_tasks(&store, 30).unwrap();
+        assert_eq!(tasks.len(), 2);
+        let inbox = tasks.iter().find(|t| t.target_client == "codex").unwrap();
+        assert_eq!(
+            inbox.prompt, "检查 locale 规则",
+            "hand-off brief is not shown"
+        );
+        assert_eq!(inbox.agent_name, "活动承接");
+        assert_eq!(inbox.status, ConciergeTaskStatus::NeedsAttention);
+        let overview = tasks
+            .iter()
+            .find(|t| t.target_client == "fuli-concierge")
+            .unwrap();
+        assert_eq!(overview.status, ConciergeTaskStatus::Completed);
+        assert_eq!(overview.result_preview.as_deref(), Some("三个项目都在推进"));
     }
 }

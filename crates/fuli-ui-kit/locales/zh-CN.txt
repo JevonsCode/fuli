@@ -146,6 +146,7 @@ concierge.quick_progress = 检查最近进展和待办
 concierge.will_hand_to = 交给
 concierge.in_client = 在
 concierge.memory_hit_short = 记忆里有答案
+concierge.pick_project = 不太确定交给哪个项目，点一下上面的项目再发送
 concierge.recent_done = 刚做完
 
 # ── FULI Bot ──

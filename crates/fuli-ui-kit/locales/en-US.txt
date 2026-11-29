@@ -146,6 +146,7 @@ concierge.quick_progress = Check recent progress and to-dos
 concierge.will_hand_to = Send to
 concierge.in_client = in
 concierge.memory_hit_short = Memory has the answer
+concierge.pick_project = Not sure which project this is for. Pick one above, then send
 concierge.recent_done = Just finished
 
 # ── FULI Bot ──
