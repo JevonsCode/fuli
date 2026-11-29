@@ -2,6 +2,7 @@
 
 mod ai_control;
 mod dispatch;
+mod git_turn;
 mod memory;
 mod run_trace;
 mod server;
@@ -354,6 +355,8 @@ mod e2e_tests {
                 session_id: Some("sess-claude-9".into()),
                 event: Some("prompt".into()),
                 user_prompt: Some("帮我接着做发版检查".into()),
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .unwrap();
@@ -376,6 +379,8 @@ mod e2e_tests {
                 session_id: Some("sess-claude-9".into()),
                 event: Some("prompt".into()),
                 user_prompt: None,
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .unwrap();
@@ -617,6 +622,8 @@ mod e2e_tests {
                 session_id: Some("sess-cursor-1".into()),
                 event: Some("prompt".into()),
                 user_prompt: Some("帮我检查样式".into()),
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .unwrap();
@@ -644,6 +651,8 @@ mod e2e_tests {
                 session_id: Some("sess-cursor-1".into()),
                 event: Some("prompt".into()),
                 user_prompt: None,
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .unwrap();

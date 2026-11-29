@@ -418,6 +418,8 @@ struct HostHookInput {
     cwd: Option<String>,
     prompt: Option<String>,
     event: Option<String>,
+    last_reply: Option<String>,
+    transcript_path: Option<String>,
 }
 
 fn non_empty_str(v: &Value, key: &str) -> Option<String> {
@@ -445,6 +447,8 @@ fn parse_host_hook_input(raw: &str) -> Option<HostHookInput> {
         cwd: non_empty_str(&v, "cwd"),
         prompt: non_empty_str(&v, "prompt"),
         event,
+        last_reply: non_empty_str(&v, "last_assistant_message"),
+        transcript_path: non_empty_str(&v, "transcript_path"),
     })
 }
 
@@ -563,6 +567,8 @@ fn cmd_hook(endpoint: &str, args: &[String]) -> i32 {
             session_id,
             event,
             user_prompt,
+            last_reply: host.last_reply,
+            transcript_path: host.transcript_path,
         },
     ) {
         Ok(IpcResponse::HookReply {

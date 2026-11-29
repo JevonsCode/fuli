@@ -89,6 +89,8 @@ fn tag_style(l: Locale, tag: &str) -> (&'static str, Rgba, Rgba) {
         "miss" => (l.s("runlog.tag_miss"), colors::subtle(), colors::muted()),
         "write" => (l.s("runlog.tag_write"), colors::gold_soft(), colors::gold()),
         "epoch" => (l.s("runlog.tag_epoch"), colors::gold_soft(), colors::gold()),
+        "diff" => (l.s("runlog.tag_diff"), colors::gold_soft(), colors::gold()),
+        "reply" => (l.s("runlog.tag_reply"), colors::subtle(), colors::ink()),
         "error" => (
             l.s("runlog.tag_error"),
             colors::danger_bg(),

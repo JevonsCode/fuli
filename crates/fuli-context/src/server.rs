@@ -42,6 +42,8 @@ pub struct DaemonState {
     pub db_path_display: String,
     /// Milliseconds since `started_at` of the last hook or tool call; drives the tray animation.
     last_activity_ms: AtomicU64,
+    /// Git state at the start of each open AI turn, to say what the turn changed.
+    pub open_turns: crate::git_turn::OpenTurns,
     on_shutdown: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -69,6 +71,7 @@ impl DaemonState {
             concierge_tasks: Mutex::new(restored),
             db_path_display,
             last_activity_ms: AtomicU64::new(0),
+            open_turns: crate::git_turn::OpenTurns::default(),
             on_shutdown,
         }
     }
@@ -216,6 +219,28 @@ pub fn run_ipc_loop(state: Arc<DaemonState>) -> io::Result<()> {
             let resp = handle_concierge_dispatch(&state, payload, t0);
             let _ = write_frame(&mut stream, &resp);
             continue;
+        }
+
+        // Git snapshots for "what did this turn change" run beside the hook, never in it.
+        if let IpcRequest::HookPrompt {
+            client,
+            cwd,
+            session_id,
+            event,
+            last_reply,
+            transcript_path,
+            ..
+        } = &request
+        {
+            track_turn(
+                &state,
+                client,
+                session_id.as_deref().unwrap_or("default"),
+                event.as_deref().unwrap_or("prompt"),
+                cwd,
+                last_reply.clone(),
+                transcript_path.clone(),
+            );
         }
 
         // Client setup may wait on an external CLI (`claude mcp add-json`) and needs no
@@ -386,6 +411,7 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
             session_id,
             event,
             user_prompt,
+            ..
         } => {
             state.mark_activity();
             let t0 = Instant::now();
@@ -554,6 +580,49 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
             (state.on_shutdown)();
             IpcResponse::Ack
         }
+    }
+}
+
+/// Note the repository at the start of a turn; at its end, record what changed and the
+/// last reply. Git runs on a background thread so the hook answers at once.
+fn track_turn(
+    state: &Arc<DaemonState>,
+    client: &str,
+    session: &str,
+    event: &str,
+    cwd: &str,
+    last_reply: Option<String>,
+    transcript_path: Option<String>,
+) {
+    let (state, client, session, cwd) = (
+        Arc::clone(state),
+        client.to_string(),
+        session.to_string(),
+        cwd.to_string(),
+    );
+    match event {
+        "prompt" => {
+            thread::spawn(move || state.open_turns.start(&client, &session, &cwd));
+        }
+        "stop" => {
+            thread::spawn(move || {
+                let diff = state.open_turns.finish(&client, &session);
+                if diff.is_none() && last_reply.is_none() {
+                    return;
+                }
+                if let Ok(guard) = state.store.lock() {
+                    crate::run_trace::record_turn_end(
+                        &guard,
+                        &client,
+                        &session,
+                        diff.as_ref(),
+                        last_reply.as_deref(),
+                        transcript_path.as_deref(),
+                    );
+                }
+            });
+        }
+        _ => {}
     }
 }
 

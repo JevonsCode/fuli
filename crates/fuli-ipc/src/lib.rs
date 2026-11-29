@@ -62,6 +62,12 @@ pub enum IpcRequest {
         event: Option<String>,
         #[serde(default)]
         user_prompt: Option<String>,
+        /// Stop only: the assistant's last message of the turn, as the host sent it.
+        #[serde(default)]
+        last_reply: Option<String>,
+        /// Where the host keeps this session's transcript (Claude Code `transcript_path`).
+        #[serde(default)]
+        transcript_path: Option<String>,
     },
     ToolCall {
         tool: String,
@@ -339,6 +345,8 @@ mod tests {
                 session_id: Some("sess-1".into()),
                 event: Some("prompt".into()),
                 user_prompt: None,
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .expect("send hook");
