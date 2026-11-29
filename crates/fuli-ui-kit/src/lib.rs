@@ -21,12 +21,12 @@ pub use brand::{
     fuli_loading_mark, fuli_logo_mark, fuli_wordmark_en, fuli_wordmark_zh,
 };
 pub use concierge_kit::{
-    DismissHandler, PickHandler, PickerItem, attachment_chip, attention_cue, client_badge,
-    client_chip, client_monogram, client_switch_marker, detected_chip_swap,
-    filter_picker_items, fly_in_from_composer, focus_frame, is_image_path, picker_chip,
-    playful_spring, search_picker, selection_quote_action, working_indicator,
-    CHAT_COLUMN_MAX_W, RuntimeClient, RuntimeModel, RuntimePickHandler, RuntimeRailHandler, composer_context_strip, composer_frame,
-    filter_runtime, runtime_picker, send_disc, toolbar_icon, toolbar_pill,
+    CHAT_COLUMN_MAX_W, DismissHandler, PickHandler, PickerItem, RuntimeClient, RuntimeModel,
+    RuntimePickHandler, RuntimeRailHandler, attachment_chip, attention_cue, client_badge,
+    client_chip, client_monogram, client_switch_marker, composer_context_strip, composer_frame,
+    detected_chip_swap, filter_picker_items, filter_runtime, fly_in_from_composer, focus_frame,
+    is_image_path, picker_chip, playful_spring, runtime_picker, search_picker,
+    selection_quote_action, send_disc, toolbar_icon, toolbar_pill, working_indicator,
 };
 pub use controls::{
     ComboboxEvent, IndexPath, MultiSelectState, SelectEvent, SingleSelectState,
@@ -45,9 +45,10 @@ pub use gpui_kit::component::scroll::ScrollableElement;
 pub use gpui_kit::component::select::SelectState;
 pub use i18n::Locale;
 pub use layout_kit::{
-    AvatarPresence, AvatarSize, FuliTitleBar, avatar_group, fuli_avatar, fuli_window_options,
-    sidebar_content_layout, sidebar_group_label, sidebar_panel, split_workbench_layout,
-    spring_dock_slot, spring_floating_dock, spring_folding_dock, DOCK_OPEN_WIDTH, spring_segment_slot, spring_segmented_control,
+    AvatarPresence, AvatarSize, DOCK_OPEN_WIDTH, FuliTitleBar, avatar_group, fuli_avatar,
+    fuli_window_options, sidebar_content_layout, sidebar_group_label, sidebar_panel,
+    split_workbench_layout, spring_dock_slot, spring_floating_dock, spring_folding_dock,
+    spring_segment_slot, spring_segmented_control,
 };
 pub use mermaid::{MermaidBlock, render_markdown_with_diagrams};
 pub use motion::{
@@ -63,14 +64,15 @@ pub use overlays::{
 };
 pub use popover::{AnchoredHover, ArrowStyle, PopSide};
 pub use primitives::{
-    BadgeTone, chat_bubble, conflict_split_card, control_group, copy_button, copy_icon_button,
-    danger_button, detail_drawer, divider, dock_icon_item, dock_item, empty_state, floating_dock,
-    form_field, fuli_shell, fuli_shell_inset, ShellInset, DOCK_COLUMN_CLEARANCE, ghost_button, growth_loading, icon_button, inset_list_row, inset_panel,
-    kbd_chip, kv_row, modal_overlay, notice_banner, primary_button, primary_icon_button,
-    progress_bar, scroll_area, search_bar, secondary_button, section_card, section_header,
-    segmented_tab, setting_toggle_row, sidebar_nav_item, skeleton_card, skeleton_line,
-    sparkline_bars, sparkline_line, stat_tile, status_badge, status_pill_button, tag_chip,
-    text_input, toast_pill, toggle_switch, top_icon_button,
+    BadgeTone, DOCK_COLUMN_CLEARANCE, ShellInset, chat_bubble, conflict_split_card, control_group,
+    copy_button, copy_icon_button, danger_button, detail_drawer, divider, dock_icon_item,
+    dock_item, empty_state, floating_dock, form_field, fuli_shell, fuli_shell_inset, ghost_button,
+    growth_loading, icon_button, inset_list_row, inset_panel, kbd_chip, kv_row, modal_overlay,
+    notice_banner, primary_button, primary_icon_button, progress_bar, scroll_area, search_bar,
+    secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
+    sidebar_nav_item, skeleton_card, skeleton_line, sparkline_bars, sparkline_line, stat_tile,
+    status_badge, status_pill_button, tag_chip, text_input, toast_pill, toggle_switch,
+    top_icon_button,
 };
 pub use rich::{
     ActionHandler, CheckState, DialogTone, FlaHoverCard, FlaProfile, FuliTooltip, ProgressSegment,

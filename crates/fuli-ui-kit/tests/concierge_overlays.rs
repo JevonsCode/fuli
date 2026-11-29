@@ -47,7 +47,13 @@ impl Render for Page {
             .flex()
             .flex_col()
             .child(picker)
-            .child(div().id("below").test_support().h(px(40.0)).child("下面的内容"))
+            .child(
+                div()
+                    .id("below")
+                    .test_support()
+                    .h(px(40.0))
+                    .child("下面的内容"),
+            )
             .child(
                 div()
                     .flex()
@@ -100,7 +106,10 @@ fn opening_a_dropdown_or_swapping_the_chip_moves_nothing(cx: &mut TestAppContext
     });
     cx.run_until_parked();
     let (below_open, after_swapping) = measure(cx);
-    assert_eq!(below_closed, below_open, "the open dropdown pushed content down");
+    assert_eq!(
+        below_closed, below_open,
+        "the open dropdown pushed content down"
+    );
     assert_eq!(
         after_single, after_swapping,
         "the outgoing chip took up room in the row"
@@ -136,13 +145,21 @@ impl Render for ClientPage {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(picker)
-                    .child(div().id("input").test_support().w(px(300.0)).child("输入框")),
+                div().flex().items_center().child(picker).child(
+                    div()
+                        .id("input")
+                        .test_support()
+                        .w(px(300.0))
+                        .child("输入框"),
+                ),
             )
-            .child(fuli_ui_kit::client_switch_marker("switch", "claude-code", "codex", "从 Claude Code 换到 Codex 接着做", true))
+            .child(fuli_ui_kit::client_switch_marker(
+                "switch",
+                "claude-code",
+                "codex",
+                "从 Claude Code 换到 Codex 接着做",
+                true,
+            ))
             .child(div().id("thread").test_support().h(px(40.0)).child("对话"))
     }
 }
@@ -161,7 +178,10 @@ fn the_client_dropdown_floats_over_the_composer(cx: &mut TestAppContext) {
             },
             cx,
             |window, cx| {
-                cx.new(|cx| ClientPage { open: false, query: cx.new(|cx| InputState::new(window, cx)) })
+                cx.new(|cx| ClientPage {
+                    open: false,
+                    query: cx.new(|cx| InputState::new(window, cx)),
+                })
             },
         )
         .unwrap()
@@ -170,7 +190,10 @@ fn the_client_dropdown_floats_over_the_composer(cx: &mut TestAppContext) {
     let measure = |cx: &mut TestAppContext| {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            (window.find("input").bounds().origin, window.find("thread").bounds().origin)
+            (
+                window.find("input").bounds().origin,
+                window.find("thread").bounds().origin,
+            )
         })
         .unwrap()
     };
@@ -180,5 +203,9 @@ fn the_client_dropdown_floats_over_the_composer(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
-    assert_eq!(closed, measure(cx), "opening the client dropdown moved the composer or thread");
+    assert_eq!(
+        closed,
+        measure(cx),
+        "opening the client dropdown moved the composer or thread"
+    );
 }

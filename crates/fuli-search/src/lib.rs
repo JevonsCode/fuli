@@ -59,7 +59,10 @@ pub struct IdleUnloadVectorCache {
 impl std::fmt::Debug for IdleUnloadVectorCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IdleUnloadVectorCache")
-            .field("embedder", &self.embedder().map(|e| e.model_id().to_string()))
+            .field(
+                "embedder",
+                &self.embedder().map(|e| e.model_id().to_string()),
+            )
             .finish_non_exhaustive()
     }
 }

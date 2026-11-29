@@ -9,11 +9,25 @@ use crate::server::DaemonState;
 /// the original icon had in the menu bar.
 const TRAY_SIZE: u32 = 32;
 const TRAY_RGBA: &[u8] = include_bytes!("../../../brand/png/tray/fuli-tray-32.rgba");
+/// Still icon with an amber dot: something is waiting for the person.
+const TRAY_ATTENTION_RGBA: &[u8] =
+    include_bytes!("../../../brand/png/tray/fuli-tray-32-attention.rgba");
+/// How often the tray re-counts what is waiting for the person.
+const NEEDS_PERSON_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 /// Busy animation: the three bars rise and fall in a staggered wave, frames back to back.
 const TRAY_BUSY_RGBA: &[u8] = include_bytes!("../../../brand/png/tray/fuli-tray-32-busy.rgba");
 const TRAY_FRAME_BYTES: usize = (TRAY_SIZE * TRAY_SIZE * 4) as usize;
 /// 8 frames at 120 ms ≈ one wave per second.
 const TRAY_FRAME_MS: u128 = 120;
+
+/// Tooltip in plain words: what FULI is, and how many things wait for the person.
+fn tray_tooltip(needs_person: usize) -> String {
+    if needs_person == 0 {
+        "FULI".to_string()
+    } else {
+        format!("FULI · 有 {needs_person} 件事等你看")
+    }
+}
 
 fn build_tray_rgba() -> (Vec<u8>, u32, u32) {
     debug_assert_eq!(TRAY_RGBA.len(), TRAY_FRAME_BYTES);
@@ -33,10 +47,15 @@ fn busy_frames() -> impl Iterator<Item = &'static [u8]> {
 #[cfg(any(windows, target_os = "macos"))]
 struct TrayAnimator {
     still: tray_icon::Icon,
+    attention: tray_icon::Icon,
     frames: Vec<tray_icon::Icon>,
-    /// Index into `frames` currently shown, `None` while the still icon is up.
+    /// Index into `frames` currently shown, `None` while a still icon is up.
     shown: Option<usize>,
     last_swap: std::time::Instant,
+    /// Things waiting for the person, last counted at `last_count`.
+    needs_person: usize,
+    showing_attention: bool,
+    last_count: Option<std::time::Instant>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -49,15 +68,56 @@ impl TrayAnimator {
         let (rgba, _, _) = build_tray_rgba();
         Ok(Self {
             still: icon(rgba)?,
+            attention: icon(TRAY_ATTENTION_RGBA.to_vec())?,
             frames: busy_frames()
                 .map(|f| icon(f.to_vec()))
                 .collect::<std::io::Result<_>>()?,
             shown: None,
             last_swap: std::time::Instant::now(),
+            needs_person: 0,
+            showing_attention: false,
+            last_count: None,
         })
     }
 
-    fn tick(&mut self, tray: &tray_icon::TrayIcon, busy: bool) {
+    fn still_icon(&self) -> tray_icon::Icon {
+        if self.needs_person > 0 {
+            self.attention.clone()
+        } else {
+            self.still.clone()
+        }
+    }
+
+    /// Re-count what waits for the person every few seconds; update dot and tooltip.
+    fn refresh_attention(&mut self, tray: &tray_icon::TrayIcon, state: &DaemonState) {
+        if self
+            .last_count
+            .is_some_and(|t| t.elapsed() < NEEDS_PERSON_POLL)
+        {
+            return;
+        }
+        self.last_count = Some(std::time::Instant::now());
+        let Ok(store) = state.store.try_lock() else {
+            return;
+        };
+        let count = store.count_needs_person().unwrap_or(0);
+        drop(store);
+        if count == self.needs_person {
+            return;
+        }
+        self.needs_person = count;
+        let _ = tray.set_tooltip(Some(tray_tooltip(count)));
+    }
+
+    fn tick(&mut self, tray: &tray_icon::TrayIcon, state: &DaemonState) {
+        self.refresh_attention(tray, state);
+        let busy = state.is_busy();
+        let want_attention = self.needs_person > 0;
+        if !busy && self.shown.is_none() && want_attention != self.showing_attention {
+            let _ = tray.set_icon(Some(self.still_icon()));
+            self.showing_attention = want_attention;
+            return;
+        }
         let next = if busy && !self.frames.is_empty() {
             if self.shown.is_some() && self.last_swap.elapsed().as_millis() < TRAY_FRAME_MS {
                 return;
@@ -69,7 +129,10 @@ impl TrayAnimator {
         if next == self.shown {
             return;
         }
-        let icon = next.map_or_else(|| self.still.clone(), |i| self.frames[i].clone());
+        let icon = next.map_or_else(|| self.still_icon(), |i| self.frames[i].clone());
+        if next.is_none() {
+            self.showing_attention = self.needs_person > 0;
+        }
         let _ = tray.set_icon(Some(icon));
         self.shown = next;
         self.last_swap = std::time::Instant::now();
@@ -146,7 +209,7 @@ pub fn run_tray_loop(state: Arc<DaemonState>) -> std::io::Result<()> {
                 }
             }
 
-            animator.tick(&tray, state.is_busy());
+            animator.tick(&tray, &state);
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
@@ -218,7 +281,7 @@ pub fn run_tray_loop(state: Arc<DaemonState>) -> std::io::Result<()> {
                 return Ok(());
             }
         }
-        animator.tick(&tray, state.is_busy());
+        animator.tick(&tray, &state);
     }
     Ok(())
 }
@@ -226,7 +289,13 @@ pub fn run_tray_loop(state: Arc<DaemonState>) -> std::io::Result<()> {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn run_tray_loop(state: Arc<DaemonState>) -> std::io::Result<()> {
     use std::sync::atomic::Ordering;
-    let _ = (build_tray_rgba(), busy_frames());
+    let _ = (
+        build_tray_rgba(),
+        busy_frames(),
+        TRAY_ATTENTION_RGBA,
+        NEEDS_PERSON_POLL,
+    );
+    let _ = tray_tooltip(0);
     // Linux: GTK tray loop not wired yet; keep the daemon alive until Shutdown over IPC.
     while !state.shutting_down.load(Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -280,5 +349,18 @@ mod tests {
             assert_ne!(pair[0], pair[1], "consecutive frames should differ");
         }
         assert!(frames.iter().any(|f| *f != still.as_slice()));
+    }
+
+    #[test]
+    fn attention_icon_is_the_still_icon_plus_a_corner_dot() {
+        let (still, _, _) = build_tray_rgba();
+        let att = super::TRAY_ATTENTION_RGBA;
+        assert_eq!(att.len(), TRAY_FRAME_BYTES);
+        // Top-right corner is opaque (the dot), and the centre of the mark is unchanged.
+        assert!(alpha_at(att, TRAY_SIZE - 6, 6) > 0xf0);
+        let mid = ((TRAY_SIZE / 2 * TRAY_SIZE + TRAY_SIZE / 2) * 4) as usize;
+        assert_eq!(&att[mid..mid + 4], &still[mid..mid + 4]);
+        assert_eq!(super::tray_tooltip(0), "FULI");
+        assert!(super::tray_tooltip(3).contains('3'));
     }
 }

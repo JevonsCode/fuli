@@ -531,6 +531,9 @@ fn merge_claude_code_json(existing: &str, fuli_bin: &str) -> Result<(String, boo
     let compact_cmd = format!("\"{fuli_bin}\" hook --client claude-code --event pre_compact");
     ensure_claude_hook(hooks, "UserPromptSubmit", &prompt_cmd);
     ensure_claude_hook(hooks, "PreCompact", &compact_cmd);
+    // End of turn: lets FULI note what the turn changed. Prints nothing, never blocks.
+    let stop_cmd = format!("\"{fuli_bin}\" hook --client claude-code --event stop");
+    ensure_claude_hook(hooks, "Stop", &stop_cmd);
 
     let after = serde_json::to_string(&root).unwrap_or_default();
     let pretty = serde_json::to_string_pretty(&Value::Object(root))
@@ -862,5 +865,24 @@ mod tests {
             assert!(!inspect_client(client, Some(&f)).fuli_configured);
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_stop_hook_is_added_once_and_removed_with_the_others() {
+        let user_stop =
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#;
+        let (once, _) = merge_claude_code_json(user_stop, "/opt/fuli").unwrap();
+        let (twice, unchanged) = merge_claude_code_json(&once, "/opt/fuli").unwrap();
+        assert!(unchanged, "second install changes nothing");
+        let v: Value = serde_json::from_str(&twice).unwrap();
+        let stops = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stops.len(), 2, "the user's own Stop hook stays");
+        assert!(twice.contains("--event stop"));
+
+        let (removed, _) = remove_claude_code_json(&twice).unwrap();
+        let v: Value = serde_json::from_str(&removed).unwrap();
+        let stops = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0]["hooks"][0]["command"], "say done");
     }
 }

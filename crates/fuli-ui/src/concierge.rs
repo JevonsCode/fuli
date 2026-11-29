@@ -17,16 +17,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use fuli_ui_kit::{
-    AvatarPresence, AvatarSize, BadgeTone, ControlSize, InputEvent, InputState, Locale, OrbState,
-    PickerItem, StatusKind, attachment_chip, attention_cue, chat_bubble,
-    client_switch_marker, colors, primary_button,
+    AvatarPresence, AvatarSize, BadgeTone, CHAT_COLUMN_MAX_W, ControlSize, InputEvent, InputState,
+    Locale, OrbState, PickerItem, RuntimeClient, RuntimeModel, StatusKind, attachment_chip,
+    attention_cue, chat_bubble, client_badge, client_switch_marker, colors, composer_frame,
     copy_icon_button, detected_chip_swap, divider, empty_state, fly_in_from_composer, focus_frame,
-    fuli_avatar, fuli_concierge_orb, ghost_button, icon_button, layout,
-    picker_chip, scroll_area, search_picker,
-    section_header, selection_quote_action, spring_entrance, spring_segment_slot,
-    spring_segmented_control, status_mark, tag_chip, text_input, typography, with_tooltip,
-    working_indicator, CHAT_COLUMN_MAX_W, RuntimeClient, RuntimeModel, client_badge, composer_frame,
-    fuli_icon, runtime_picker, send_disc, toolbar_icon, toolbar_pill,
+    fuli_avatar, fuli_concierge_orb, fuli_icon, ghost_button, icon_button, layout, picker_chip,
+    primary_button, runtime_picker, scroll_area, search_picker, section_header,
+    selection_quote_action, send_disc, spring_entrance, spring_segment_slot,
+    spring_segmented_control, status_mark, tag_chip, text_input, toolbar_icon, toolbar_pill,
+    typography, with_tooltip, working_indicator,
 };
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::input::Input;
@@ -162,7 +161,9 @@ pub(crate) fn switched_from(task: &ConciergeTaskData) -> Option<&str> {
 }
 
 /// Clients ordered by most recent use in `sessions_newest_first`, then the rest.
-pub(crate) fn clients_recent_first<'a>(sessions_newest_first: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub(crate) fn clients_recent_first<'a>(
+    sessions_newest_first: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in sessions_newest_first {
         let c = if c == "claude" { "claude-code" } else { c };
@@ -221,8 +222,8 @@ pub(crate) struct ConciergeUi {
 
 impl ConciergeUi {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<FuliAppView>, l: Locale) -> Self {
-        let picker_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder(l.s("concierge.picker_search")));
+        let picker_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(l.s("concierge.picker_search")));
         let answer_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(l.s("concierge.answer_placeholder")));
         Self {
@@ -404,7 +405,8 @@ impl FuliAppView {
             None => typed,
         };
         // "之前我在哪做的 xxx": answer with the sessions it was probably in, no dispatch.
-        if self.concierge_quote.is_none() && self.cz.attachments.is_empty()
+        if self.concierge_quote.is_none()
+            && self.cz.attachments.is_empty()
             && let Ok(found) = dispatch_ui_action(
                 &self.endpoint,
                 "find_sessions_for_prompt",
@@ -544,7 +546,11 @@ impl FuliAppView {
 
     /// Files dropped on the window while the concierge is open become attachments.
     /// Returns false when the drop is not for the concierge.
-    pub(crate) fn concierge_take_dropped(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> bool {
+    pub(crate) fn concierge_take_dropped(
+        &mut self,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.concierge_sub != ConciergeSubTab::Commander {
             return false;
         }
@@ -724,12 +730,10 @@ impl FuliAppView {
             self.cz.picker = None;
         } else {
             self.cz.picker = Some(which);
-            self.cz
-                .picker_input
-                .update(cx, |s, cx| {
-                    s.set_value("", window, cx);
-                    s.focus(window, cx);
-                });
+            self.cz.picker_input.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
         }
         cx.notify();
     }
@@ -765,7 +769,11 @@ impl FuliAppView {
                     .iter()
                     .find(|o| o.id == c)
                     .map(|o| o.installed)
-                    .unwrap_or_else(|| data.clients.iter().any(|s| s.client == c && s.cli_available));
+                    .unwrap_or_else(|| {
+                        data.clients
+                            .iter()
+                            .any(|s| s.client == c && s.cli_available)
+                    });
                 let item = PickerItem::new(c.clone(), client_label(l, &c));
                 if installed {
                     item
@@ -833,7 +841,10 @@ impl FuliAppView {
                     .concierge_preview
                     .as_ref()
                     .and_then(|p| p.selected_agent_id.clone());
-                let close_call = self.concierge_preview.as_ref().is_some_and(|p| p.needs_choice);
+                let close_call = self
+                    .concierge_preview
+                    .as_ref()
+                    .is_some_and(|p| p.needs_choice);
                 if close_call || auto.as_deref() != Some(id.as_str()) {
                     // Remembered on send, so the same kind of message goes there next time.
                     self.concierge_was_corrected = true;
@@ -863,7 +874,10 @@ impl FuliAppView {
                     self.concierge_override_client = None;
                 } else {
                     let l = self.locale();
-                    let msg = l.f("concierge.switch_next", &[("client", &client_label(l, &id))]);
+                    let msg = l.f(
+                        "concierge.switch_next",
+                        &[("client", &client_label(l, &id))],
+                    );
                     self.concierge_override_client = Some(id);
                     self.push_toast(msg, BadgeTone::Success, cx);
                 }
@@ -1009,7 +1023,12 @@ impl FuliAppView {
 
         // Thread: oldest at the top, newest just above the composer.
         let focus = self.focus_task().cloned();
-        let mut thread = div().flex().flex_col().gap(px(28.0)).py(px(16.0)).px(px(4.0));
+        let mut thread = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .py(px(16.0))
+            .px(px(4.0));
         if data.concierge_tasks.is_empty() {
             thread = thread.child(empty_state(
                 l.s("concierge.feed_empty"),
@@ -1075,15 +1094,14 @@ impl FuliAppView {
             .child(header)
             .child(divider())
             .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(scroll_area(
-                        "concierge-thread-scroll",
-                        div().w_full().flex().justify_center().child(
-                            div().w_full().max_w(px(CHAT_COLUMN_MAX_W)).child(thread),
-                        ),
-                    )),
+                div().flex_1().min_h(px(0.0)).child(scroll_area(
+                    "concierge-thread-scroll",
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(div().w_full().max_w(px(CHAT_COLUMN_MAX_W)).child(thread)),
+                )),
             )
             .child(
                 div().w_full().flex().justify_center().child(
@@ -1146,7 +1164,11 @@ impl FuliAppView {
     /// One exchange, laid out like T3 Code: the person's message as a soft bubble on the right,
     /// the reply as plain text on the page, and one quiet line under it saying who answered
     /// (project · client) with the turn's actions, which show on hover.
-    fn render_concierge_turn(&self, task: &ConciergeTaskData, cx: &mut Context<Self>) -> AnyElement {
+    fn render_concierge_turn(
+        &self,
+        task: &ConciergeTaskData,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let l = self.locale();
         let status = live_status(task);
         let working = status == LiveStatus::Working;
@@ -1175,7 +1197,11 @@ impl FuliAppView {
         if !task.attachments.is_empty() {
             let mut files = div().flex().flex_wrap().gap(px(6.0));
             for (i, a) in task.attachments.iter().enumerate() {
-                files = files.child(attachment_chip(format!("turn-att-{}-{i}", task.id), a, None));
+                files = files.child(attachment_chip(
+                    format!("turn-att-{}-{i}", task.id),
+                    a,
+                    None,
+                ));
             }
             mine = mine.child(files);
         }
@@ -1212,7 +1238,8 @@ impl FuliAppView {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseUpEvent, window, cx| {
                     let text = TextSelection::selected_text(window, cx).trim().to_string();
-                    this.cz.selection = (!text.is_empty()).then(|| (tid.clone(), text, ev.position));
+                    this.cz.selection =
+                        (!text.is_empty()).then(|| (tid.clone(), text, ev.position));
                     cx.notify();
                 }),
             );
@@ -1233,12 +1260,20 @@ impl FuliAppView {
                         .items_center()
                         .gap(px(8.0))
                         .text_size(typography::meta_size())
-                        .text_color(if i + 1 == n { colors::ink() } else { colors::muted() })
+                        .text_color(if i + 1 == n {
+                            colors::ink()
+                        } else {
+                            colors::muted()
+                        })
                         .child(fuli_icon("dot", 12.0, colors::muted()))
                         .child(div().truncate().child(step.clone())),
                 );
             }
-            if let Some(live) = task.result_preview.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(live) = task
+                .result_preview
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
                 let tail: String = {
                     let n = live.chars().count();
                     live.chars().skip(n.saturating_sub(600)).collect()
@@ -1336,31 +1371,40 @@ impl FuliAppView {
             let which = ConciergePicker::Correct(task.id.clone());
             let w = which.clone();
             let trigger = with_tooltip(
-                icon_button(format!("turn-correct-{}", task.id), "route", ControlSize::Sm)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_picker(w.clone(), window, cx);
-                    })),
+                icon_button(
+                    format!("turn-correct-{}", task.id),
+                    "route",
+                    ControlSize::Sm,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_picker(w.clone(), window, cx);
+                })),
                 l.s("concierge.correct_route"),
                 None,
             );
-            actions = actions.child(self.render_picker(which, trigger, task.agent_id.as_deref(), cx));
+            actions =
+                actions.child(self.render_picker(which, trigger, task.agent_id.as_deref(), cx));
         }
         if !working {
             let retry_prompt = own;
             let retry_agent = task.agent_id.clone();
             let retry_client = task.target_client.clone();
             actions = actions.child(with_tooltip(
-                icon_button(format!("turn-retry-{}", task.id), "rotate-cw", ControlSize::Sm)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.prefill_concierge_prompt(
-                            &retry_prompt,
-                            retry_agent.clone(),
-                            Some(retry_client.clone()),
-                            None,
-                            window,
-                            cx,
-                        );
-                    })),
+                icon_button(
+                    format!("turn-retry-{}", task.id),
+                    "rotate-cw",
+                    ControlSize::Sm,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.prefill_concierge_prompt(
+                        &retry_prompt,
+                        retry_agent.clone(),
+                        Some(retry_client.clone()),
+                        None,
+                        window,
+                        cx,
+                    );
+                })),
                 l.s("concierge.re_run"),
                 None,
             ));
@@ -1369,7 +1413,9 @@ impl FuliAppView {
         let actions = if newest || working {
             actions
         } else {
-            actions.opacity(0.0).group_hover(group.clone(), |s| s.opacity(1.0))
+            actions
+                .opacity(0.0)
+                .group_hover(group.clone(), |s| s.opacity(1.0))
         };
 
         // Who answered, in one muted line: [avatar] 复利 (Fuli) · [CC] Claude Code · 状态.
@@ -1391,7 +1437,11 @@ impl FuliAppView {
             .child(client_badge(&task.target_client, 14.0, true))
             .child(client_label(l, &task.target_client))
             .children(task.one_off.then(|| tag_chip(l.s("concierge.one_off"))))
-            .child(status_mark(format!("turn-mark-{}", task.id), st_kind, st_label))
+            .child(status_mark(
+                format!("turn-mark-{}", task.id),
+                st_kind,
+                st_label,
+            ))
             .child(div().flex_1())
             .child(actions);
 
@@ -1407,7 +1457,10 @@ impl FuliAppView {
             .children(blocked)
             .child(meta);
         let assistant = if self.cz.just_sent.as_deref() == Some(task.id.as_str()) {
-            fly_in_from_composer(format!("turn-fly-{}", task.id), assistant.into_any_element())
+            fly_in_from_composer(
+                format!("turn-fly-{}", task.id),
+                assistant.into_any_element(),
+            )
         } else {
             assistant.into_any_element()
         };
@@ -1440,7 +1493,13 @@ impl FuliAppView {
     }
 
     /// Send the person's answer to the client that asked, then keep watching it.
-    fn send_concierge_answer(&mut self, task_id: &str, ask_id: &str, answer: Value, cx: &mut Context<Self>) {
+    fn send_concierge_answer(
+        &mut self,
+        task_id: &str,
+        ask_id: &str,
+        answer: Value,
+        cx: &mut Context<Self>,
+    ) {
         self.cz.answers = None;
         let res = dispatch_ui_action(
             &self.endpoint,
@@ -1456,7 +1515,12 @@ impl FuliAppView {
     }
 
     /// A permission or question the running client is waiting on, inline in its reply card.
-    fn render_ask(&self, task: &ConciergeTaskData, ask: &AskData, cx: &mut Context<Self>) -> AnyElement {
+    fn render_ask(
+        &self,
+        task: &ConciergeTaskData,
+        ask: &AskData,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let l = self.locale();
         let mut col = div()
             .mt(px(6.0))
@@ -1473,7 +1537,10 @@ impl FuliAppView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(attention_cue(SharedString::from(format!("ask-cue-{}", task.id))))
+                    .child(attention_cue(SharedString::from(format!(
+                        "ask-cue-{}",
+                        task.id
+                    ))))
                     .child(
                         div()
                             .flex_1()
@@ -1503,7 +1570,12 @@ impl FuliAppView {
                     ghost_button(id, o.label.clone(), ControlSize::Sm)
                 };
                 row = row.child(btn.on_click(cx.listener(move |this, _, _, cx| {
-                    this.send_concierge_answer(&tid, &aid, json!({ "kind": "choose", "value": oid }), cx);
+                    this.send_concierge_answer(
+                        &tid,
+                        &aid,
+                        json!({ "kind": "choose", "value": oid }),
+                        cx,
+                    );
                 })));
             }
             col = col.child(row);
@@ -1524,7 +1596,8 @@ impl FuliAppView {
             );
             let mut row = div().flex().flex_wrap().gap(px(6.0));
             for opt in &q.options {
-                let (tid, aid, qid, val) = (task.id.clone(), ask.id.clone(), q.id.clone(), opt.clone());
+                let (tid, aid, qid, val) =
+                    (task.id.clone(), ask.id.clone(), q.id.clone(), opt.clone());
                 let total = ask.questions.len();
                 let chosen = picked.get(&q.id) == Some(opt);
                 let id = SharedString::from(format!("ask-{}-{}-{}", task.id, q.id, opt));
@@ -1543,7 +1616,12 @@ impl FuliAppView {
                         .unwrap_or_default();
                     map.insert(qid.clone(), val.clone());
                     if map.len() >= total {
-                        this.send_concierge_answer(&tid, &aid, json!({ "kind": "reply", "value": map }), cx);
+                        this.send_concierge_answer(
+                            &tid,
+                            &aid,
+                            json!({ "kind": "reply", "value": map }),
+                            cx,
+                        );
                     } else {
                         this.cz.answers = Some((aid.clone(), map));
                         cx.notify();
@@ -1578,15 +1656,26 @@ impl FuliAppView {
                 if map.is_empty() {
                     return;
                 }
-                this.cz.answer_input.update(cx, |s, cx| s.set_value("", window, cx));
-                this.send_concierge_answer(&tid, &aid, json!({ "kind": "reply", "value": map }), cx);
+                this.cz
+                    .answer_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                this.send_concierge_answer(
+                    &tid,
+                    &aid,
+                    json!({ "kind": "reply", "value": map }),
+                    cx,
+                );
             }));
             col = col.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(div().flex_1().child(text_input(&self.cz.answer_input, ControlSize::Sm)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(text_input(&self.cz.answer_input, ControlSize::Sm)),
+                    )
                     .child(send),
             );
         }
@@ -1670,10 +1759,19 @@ impl FuliAppView {
             .concierge_override_client
             .clone()
             .unwrap_or_else(|| "auto".to_string());
-        (client, self.concierge_override_model.clone().unwrap_or_default())
+        (
+            client,
+            self.concierge_override_model.clone().unwrap_or_default(),
+        )
     }
 
-    fn on_runtime_picked(&mut self, client: String, model: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_runtime_picked(
+        &mut self,
+        client: String,
+        model: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cz.picker = None;
         self.cz.runtime_rail = None;
         self.concierge_override_model = (!model.is_empty()).then_some(model);
@@ -1698,7 +1796,11 @@ impl FuliAppView {
         let l = self.locale();
         let clients = self.runtime_clients();
         let (sel_client, sel_model) = self.runtime_selection();
-        let rail = self.cz.runtime_rail.clone().unwrap_or_else(|| sel_client.clone());
+        let rail = self
+            .cz
+            .runtime_rail
+            .clone()
+            .unwrap_or_else(|| sel_client.clone());
         let open = self.cz.picker.as_ref() == Some(&ConciergePicker::Runtime);
         let view = cx.entity().downgrade();
         let on_rail: fuli_ui_kit::RuntimeRailHandler = Rc::new(move |id, _, cx| {
@@ -1713,7 +1815,9 @@ impl FuliAppView {
         let view = cx.entity().downgrade();
         let on_pick: fuli_ui_kit::RuntimePickHandler = Rc::new(move |client, model, window, cx| {
             let (client, model) = (client.to_string(), model.to_string());
-            let _ = view.update(cx, |this, cx| this.on_runtime_picked(client, model, window, cx));
+            let _ = view.update(cx, |this, cx| {
+                this.on_runtime_picked(client, model, window, cx)
+            });
         });
         let view = cx.entity().downgrade();
         let on_dismiss: fuli_ui_kit::DismissHandler = Rc::new(move |_, cx| {
@@ -1774,19 +1878,28 @@ impl FuliAppView {
                             )),
                     )
                     .child(
-                        ghost_button("composer-exit-focus", l.s("concierge.exit_focus"), ControlSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.concierge_reply_to = None;
-                                this.request_concierge_preview(cx);
-                                cx.notify();
-                            })),
+                        ghost_button(
+                            "composer-exit-focus",
+                            l.s("concierge.exit_focus"),
+                            ControlSize::Sm,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.concierge_reply_to = None;
+                            this.request_concierge_preview(cx);
+                            cx.notify();
+                        })),
                     ),
             );
         }
         if let Some(ref preview) = self.concierge_preview
             && preview.needs_choice
         {
-            col = col.child(div().px(px(8.0)).pb(px(6.0)).child(self.render_choices(preview, cx)));
+            col = col.child(
+                div()
+                    .px(px(8.0))
+                    .pb(px(6.0))
+                    .child(self.render_choices(preview, cx)),
+            );
         }
         if data.concierge_tasks.is_empty() && self.concierge_preview.is_none() {
             col = col.child(
@@ -1797,18 +1910,26 @@ impl FuliAppView {
                     .px(px(4.0))
                     .pb(px(8.0))
                     .child(
-                        ghost_button("qp-overview", l.s("concierge.quick_overview"), ControlSize::Sm)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let prompt = this.locale().s("concierge.prompt_overview");
-                                this.prefill_concierge_prompt(prompt, None, None, None, window, cx);
-                            })),
+                        ghost_button(
+                            "qp-overview",
+                            l.s("concierge.quick_overview"),
+                            ControlSize::Sm,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let prompt = this.locale().s("concierge.prompt_overview");
+                            this.prefill_concierge_prompt(prompt, None, None, None, window, cx);
+                        })),
                     )
                     .child(
-                        ghost_button("qp-progress", l.s("concierge.quick_progress"), ControlSize::Sm)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let prompt = this.locale().s("concierge.prompt_check_progress");
-                                this.prefill_concierge_prompt(prompt, None, None, None, window, cx);
-                            })),
+                        ghost_button(
+                            "qp-progress",
+                            l.s("concierge.quick_progress"),
+                            ControlSize::Sm,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let prompt = this.locale().s("concierge.prompt_check_progress");
+                            this.prefill_concierge_prompt(prompt, None, None, None, window, cx);
+                        })),
                     ),
             );
         }
@@ -1949,7 +2070,9 @@ impl FuliAppView {
         let card = composer_frame(
             false,
             top,
-            Input::new(&self.concierge_input).appearance(false).into_any_element(),
+            Input::new(&self.concierge_input)
+                .appearance(false)
+                .into_any_element(),
             attach,
             vec![runtime, safety],
             send,
@@ -1972,7 +2095,11 @@ impl FuliAppView {
 
     /// "交给 [复利 (Fuli) ▾] · [接着上次的对话] · [只看不改]"; the client is the chip left of the
     /// input.
-    fn render_route_line(&self, preview: &ConciergeRoutePreviewData, cx: &mut Context<Self>) -> Div {
+    fn render_route_line(
+        &self,
+        preview: &ConciergeRoutePreviewData,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let l = self.locale();
         let muted = |t: &str| {
             div()
@@ -2096,10 +2223,14 @@ impl FuliAppView {
                 None,
             ));
         }
-        let other = ghost_button("choice-other", l.s("concierge.other_project"), ControlSize::Sm)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_picker(ConciergePicker::Project, window, cx);
-            }));
+        let other = ghost_button(
+            "choice-other",
+            l.s("concierge.other_project"),
+            ControlSize::Sm,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.open_picker(ConciergePicker::Project, window, cx);
+        }));
         row.child(other)
     }
 
@@ -2388,7 +2519,13 @@ mod tests {
     };
     use serde_json::json;
 
-    fn task(id: &str, agent: Option<&str>, client: &str, session: &str, status: &str) -> ConciergeTaskData {
+    fn task(
+        id: &str,
+        agent: Option<&str>,
+        client: &str,
+        session: &str,
+        status: &str,
+    ) -> ConciergeTaskData {
         serde_json::from_value(json!({
             "id": id,
             "prompt": "p",
@@ -2405,20 +2542,41 @@ mod tests {
     #[test]
     fn focus_thread_is_the_same_project_client_and_conversation() {
         let focus = task("t1", Some("a"), "claude-code", "s1", "completed");
-        assert!(in_thread(&task("t2", Some("a"), "claude-code", "s1", "running"), &focus));
-        assert!(!in_thread(&task("t3", Some("a"), "codex", "s1", "completed"), &focus));
-        assert!(!in_thread(&task("t4", Some("b"), "claude-code", "s1", "completed"), &focus));
+        assert!(in_thread(
+            &task("t2", Some("a"), "claude-code", "s1", "running"),
+            &focus
+        ));
+        assert!(!in_thread(
+            &task("t3", Some("a"), "codex", "s1", "completed"),
+            &focus
+        ));
+        assert!(!in_thread(
+            &task("t4", Some("b"), "claude-code", "s1", "completed"),
+            &focus
+        ));
         // A brand-new conversation has no id yet: only the turn itself is in its thread.
         let fresh = task("t5", Some("a"), "claude-code", "*", "running");
         assert!(in_thread(&fresh, &fresh));
-        assert!(!in_thread(&task("t6", Some("a"), "claude-code", "*", "running"), &fresh));
+        assert!(!in_thread(
+            &task("t6", Some("a"), "claude-code", "*", "running"),
+            &fresh
+        ));
     }
 
     #[test]
     fn reply_card_state_comes_from_the_task_alone() {
-        assert_eq!(live_status(&task("a", None, "codex", "s", "running")), LiveStatus::Working);
-        assert_eq!(live_status(&task("a", None, "codex", "s", "completed")), LiveStatus::Done);
-        assert_eq!(live_status(&task("a", None, "codex", "s", "failed")), LiveStatus::Error);
+        assert_eq!(
+            live_status(&task("a", None, "codex", "s", "running")),
+            LiveStatus::Working
+        );
+        assert_eq!(
+            live_status(&task("a", None, "codex", "s", "completed")),
+            LiveStatus::Done
+        );
+        assert_eq!(
+            live_status(&task("a", None, "codex", "s", "failed")),
+            LiveStatus::Error
+        );
         assert_eq!(
             live_status(&task("a", None, "codex", "s", "needs_attention")),
             LiveStatus::Blocked
@@ -2431,7 +2589,10 @@ mod tests {
     #[test]
     fn client_dropdown_lists_recently_used_clients_first() {
         let order = clients_recent_first(["codex", "claude", "codex"].into_iter());
-        assert_eq!(order, vec!["codex", "claude-code", "opencode", "cursor", "kiro", "pi"]);
+        assert_eq!(
+            order,
+            vec!["codex", "claude-code", "opencode", "cursor", "kiro", "pi"]
+        );
         assert_eq!(clients_recent_first(std::iter::empty()).len(), 6);
     }
 
@@ -2449,7 +2610,10 @@ mod tests {
         assert!(d.ends_with("fuli-attachments"));
         let tmp = std::env::temp_dir();
         let db = tmp.join("fuli.db");
-        assert_eq!(attachments_dir(db.to_str().unwrap()), tmp.join("attachments"));
+        assert_eq!(
+            attachments_dir(db.to_str().unwrap()),
+            tmp.join("attachments")
+        );
     }
 
     fn in_thread_turn(id: &str, thread: &str, client: &str, one_off: bool) -> ConciergeTaskData {
@@ -2468,9 +2632,16 @@ mod tests {
             in_thread_turn("t1", "t1", "claude-code", false),
             in_thread_turn("x1", "x1", "kiro", false),
         ];
-        assert_eq!(thread_client(&tasks, "t1").as_deref(), Some("codex"), "one-off does not move it");
+        assert_eq!(
+            thread_client(&tasks, "t1").as_deref(),
+            Some("codex"),
+            "one-off does not move it"
+        );
         assert_eq!(thread_latest(&tasks, "t1").unwrap().id, "t3");
-        assert!(in_thread(&tasks[1], &tasks[2]), "a switched turn is still the same thread");
+        assert!(
+            in_thread(&tasks[1], &tasks[2]),
+            "a switched turn is still the same thread"
+        );
         assert!(!in_thread(&tasks[3], &tasks[2]));
         assert_eq!(thread_client(&tasks, "nope"), None);
     }
@@ -2506,5 +2677,4 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.pending_ask.unwrap().questions[0].options, ["A", "B"]);
     }
-
 }

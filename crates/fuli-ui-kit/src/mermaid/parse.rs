@@ -183,9 +183,15 @@ pub enum SeqItem {
         text: String,
     },
     /// `loop`, `alt`, `opt`, `par`, `critical`, `break`, `rect` (label may be empty).
-    BlockStart { kind: String, label: String },
+    BlockStart {
+        kind: String,
+        label: String,
+    },
     /// `else` / `and` / `option`.
-    BlockSection { kind: String, label: String },
+    BlockSection {
+        kind: String,
+        label: String,
+    },
     BlockEnd,
 }
 
@@ -275,8 +281,7 @@ pub fn clean_label(s: &str) -> String {
 }
 
 fn starts_with_word(s: &str, word: &str) -> bool {
-    s == word
-        || (s.starts_with(word) && s[word.len()..].starts_with(|c: char| c.is_whitespace()))
+    s == word || (s.starts_with(word) && s[word.len()..].starts_with(|c: char| c.is_whitespace()))
 }
 
 // ---------------------------------------------------------------- flowchart
@@ -408,7 +413,15 @@ fn parse_flow(dir: Dir, lines: &[String]) -> PResult<Flowchart> {
 }
 
 fn flow_statement(b: &mut FlowBuilder, stmt: &str) -> PResult<()> {
-    for ignored in ["classDef", "class", "style", "linkStyle", "click", "accTitle", "accDescr"] {
+    for ignored in [
+        "classDef",
+        "class",
+        "style",
+        "linkStyle",
+        "click",
+        "accTitle",
+        "accDescr",
+    ] {
         if starts_with_word(stmt, ignored) || stmt.starts_with(&format!("{ignored}:")) {
             return Ok(());
         }
@@ -524,9 +537,9 @@ fn node_id(cur: &mut Cursor) -> Option<String> {
     cur.skip_ws();
     let start = cur.i;
     while let Some(c) = cur.peek() {
-        if is_id_char(c) {
-            cur.i += 1;
-        } else if (c == '-' || c == '.') && cur.at(1).is_some_and(|n| n.is_alphanumeric()) {
+        if is_id_char(c)
+            || ((c == '-' || c == '.') && cur.at(1).is_some_and(|n| n.is_alphanumeric()))
+        {
             cur.i += 1;
         } else {
             break;
@@ -802,7 +815,10 @@ fn parse_state(lines: &[String]) -> PResult<Flowchart> {
                 return unsupported(format!("看不懂：{line}"));
             }
             state_ref(&mut b, id, true, "")?;
-            descs.entry(id.to_string()).or_default().push(clean_label(desc));
+            descs
+                .entry(id.to_string())
+                .or_default()
+                .push(clean_label(desc));
             continue;
         }
         if !line.contains(char::is_whitespace) && !line.contains(['{', '}', '[', '(']) {
@@ -1115,12 +1131,19 @@ mod tests {
 
     #[test]
     fn inline_labels_chains_and_ampersands() {
-        let f = flow("flowchart TD\nA -- 发送 --> B --> C\nA -. 也许 .-> C\nA & B --> D;D == 重 ==> E");
+        let f =
+            flow("flowchart TD\nA -- 发送 --> B --> C\nA -. 也许 .-> C\nA & B --> D;D == 重 ==> E");
         assert_eq!(f.dir, Dir::TopDown);
         let pairs: Vec<(String, String, String)> = f
             .edges
             .iter()
-            .map(|e| (label(&f, e.from).into(), label(&f, e.to).into(), e.label.clone()))
+            .map(|e| {
+                (
+                    label(&f, e.from).into(),
+                    label(&f, e.to).into(),
+                    e.label.clone(),
+                )
+            })
             .collect();
         assert!(pairs.contains(&("A".into(), "B".into(), "发送".into())));
         assert!(pairs.contains(&("B".into(), "C".into(), "".into())));
@@ -1159,7 +1182,9 @@ mod tests {
     #[test]
     fn sequence_messages_notes_and_blocks() {
         let src = "sequenceDiagram\n  autonumber\n  participant U as 用户\n  actor A as 助手\n  U->>A: 提问\n  A-->>U: 回答\n  Note over U,A: 一来一回\n  loop 每天\n    A->>+DB: 备份\n    DB-->>-A: 完成\n  end\n  alt 成功\n    A->>U: 好了\n  else 失败\n    A-xU: 出错\n  end\n  Note right of DB: 只读";
-        let Diagram::Sequence(s) = parse(src).unwrap() else { panic!() };
+        let Diagram::Sequence(s) = parse(src).unwrap() else {
+            panic!()
+        };
         assert!(s.autonumber);
         assert_eq!(s.participants.len(), 3);
         assert_eq!(s.participants[0].label, "用户");
@@ -1169,7 +1194,13 @@ mod tests {
             .items
             .iter()
             .filter_map(|i| match i {
-                SeqItem::Message { from, to, dashed, head, text } => Some((*from, *to, *dashed, *head, text.clone())),
+                SeqItem::Message {
+                    from,
+                    to,
+                    dashed,
+                    head,
+                    text,
+                } => Some((*from, *to, *dashed, *head, text.clone())),
                 _ => None,
             })
             .collect();
@@ -1177,10 +1208,25 @@ mod tests {
         assert_eq!(msgs[1], (1, 0, true, SeqHead::Arrow, "回答".into()));
         assert_eq!(msgs[2].1, 2);
         assert_eq!(msgs[5].3, SeqHead::Cross);
-        let starts = s.items.iter().filter(|i| matches!(i, SeqItem::BlockStart { .. })).count();
-        let ends = s.items.iter().filter(|i| matches!(i, SeqItem::BlockEnd)).count();
+        let starts = s
+            .items
+            .iter()
+            .filter(|i| matches!(i, SeqItem::BlockStart { .. }))
+            .count();
+        let ends = s
+            .items
+            .iter()
+            .filter(|i| matches!(i, SeqItem::BlockEnd))
+            .count();
         assert_eq!((starts, ends), (2, 2));
-        assert!(s.items.iter().any(|i| matches!(i, SeqItem::Note { pos: NotePos::Over, b: Some(1), .. })));
+        assert!(s.items.iter().any(|i| matches!(
+            i,
+            SeqItem::Note {
+                pos: NotePos::Over,
+                b: Some(1),
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -1189,22 +1235,45 @@ mod tests {
         let f = flow(src);
         assert!(f.is_state);
         assert_eq!(f.clusters.len(), 1);
-        assert!(f.nodes.iter().any(|n| n.shape == Shape::StartDot && n.parent.is_none()));
-        assert!(f.nodes.iter().any(|n| n.shape == Shape::StartDot && n.parent == Some(0)));
+        assert!(
+            f.nodes
+                .iter()
+                .any(|n| n.shape == Shape::StartDot && n.parent.is_none())
+        );
+        assert!(
+            f.nodes
+                .iter()
+                .any(|n| n.shape == Shape::StartDot && n.parent == Some(0))
+        );
         assert!(f.nodes.iter().any(|n| n.shape == Shape::EndDot));
-        assert_eq!(f.nodes.iter().find(|n| n.id == "check").unwrap().shape, Shape::Diamond);
-        assert_eq!(f.nodes.iter().find(|n| n.id == "草稿").unwrap().label, "还没发出去");
-        assert!(f.edges.iter().any(|e| e.label == "提交" && e.to == EndRef::Cluster(0)));
+        assert_eq!(
+            f.nodes.iter().find(|n| n.id == "check").unwrap().shape,
+            Shape::Diamond
+        );
+        assert_eq!(
+            f.nodes.iter().find(|n| n.id == "草稿").unwrap().label,
+            "还没发出去"
+        );
+        assert!(
+            f.edges
+                .iter()
+                .any(|e| e.label == "提交" && e.to == EndRef::Cluster(0))
+        );
     }
 
     #[test]
     fn pie_slices() {
-        let Diagram::Pie(p) = parse("pie showData title 时间花在哪\n \"写代码\" : 42\n \"开会\" : 18.5").unwrap() else {
+        let Diagram::Pie(p) =
+            parse("pie showData title 时间花在哪\n \"写代码\" : 42\n \"开会\" : 18.5").unwrap()
+        else {
             panic!()
         };
         assert!(p.show_data);
         assert_eq!(p.title.as_deref(), Some("时间花在哪"));
-        assert_eq!(p.slices, vec![("写代码".into(), 42.0), ("开会".into(), 18.5)]);
+        assert_eq!(
+            p.slices,
+            vec![("写代码".into(), 42.0), ("开会".into(), 18.5)]
+        );
     }
 
     #[test]

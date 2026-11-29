@@ -19,7 +19,15 @@ pub const SETTING_CONCIERGE_CLIENT: &str = "concierge_client";
 pub const SETTING_CONCIERGE_MODEL: &str = "concierge_model";
 /// The concierge's default client for projects that have never run anywhere (a project's own
 /// latest session always comes first). `auto` = the first installed CLI.
-pub const CONCIERGE_CLIENTS: &[&str] = &["auto", "claude-code", "codex", "opencode", "cursor", "kiro", "pi"];
+pub const CONCIERGE_CLIENTS: &[&str] = &[
+    "auto",
+    "claude-code",
+    "codex",
+    "opencode",
+    "cursor",
+    "kiro",
+    "pi",
+];
 
 pub const SUPPORTED_LOCALES: &[&str] = &["zh-CN", "en-US"];
 
@@ -748,11 +756,15 @@ mod tests {
         // First run: the first installed CLI becomes the default and is remembered.
         let only_codex = |c: &str| c == "codex";
         assert_eq!(
-            default_concierge_client(&store, only_codex).unwrap().as_deref(),
+            default_concierge_client(&store, only_codex)
+                .unwrap()
+                .as_deref(),
             Some("codex")
         );
         assert_eq!(
-            default_concierge_client(&store, |_| false).unwrap().as_deref(),
+            default_concierge_client(&store, |_| false)
+                .unwrap()
+                .as_deref(),
             Some("codex"),
             "stays put once detected"
         );

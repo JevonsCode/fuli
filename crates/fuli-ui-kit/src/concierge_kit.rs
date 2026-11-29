@@ -15,8 +15,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, ElementId, Entity, InteractiveElement,
     IntoElement, ParentElement, Pixels, Point, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement as _, Styled, Window, anchored, deferred, div, img, point, px,
-    prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled, Window, anchored, deferred, div, img, point,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::brand::fuli_icon;
@@ -67,10 +67,7 @@ impl PickerItem {
 /// Indexes of the rows matching `query` (case-insensitive, every word must appear in the label
 /// or detail), in the original order, at most `limit` of them.
 pub fn filter_picker_items(items: &[PickerItem], query: &str, limit: usize) -> Vec<usize> {
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     items
         .iter()
         .enumerate()
@@ -176,7 +173,11 @@ pub fn search_picker(
         if !it.disabled {
             row = row
                 .cursor_pointer()
-                .child(hover_fill("hover", layout::radius_control(), colors::hover()))
+                .child(hover_fill(
+                    "hover",
+                    layout::radius_control(),
+                    colors::hover(),
+                ))
                 .on_click(move |_, window, cx| pick(&pid, window, cx));
         }
         list = list.child(row);
@@ -549,7 +550,9 @@ pub fn selection_quote_action(
                 .child(label.into()),
         )
         // Keep the press from reaching the page (which would clear the selection first).
-        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation()
+        })
         .on_click(move |_, window, cx| on_click(window, cx));
     let spring = SpringAnimation::new(playful_spring())
         .to(1.0_f32)
@@ -558,12 +561,16 @@ pub fn selection_quote_action(
         anchored()
             .position(point(at.x - px(30.0), at.y - px(40.0)))
             .snap_to_window()
-            .child(div().occlude().with_spring((id, "pop"), spring, move |el, p| {
-                el.opacity(p.clamp(0.0, 1.0))
-                    .relative()
-                    .top(px(6.0 * (1.0 - p)))
-                    .child(button)
-            })),
+            .child(
+                div()
+                    .occlude()
+                    .with_spring((id, "pop"), spring, move |el, p| {
+                        el.opacity(p.clamp(0.0, 1.0))
+                            .relative()
+                            .top(px(6.0 * (1.0 - p)))
+                            .child(button)
+                    }),
+            ),
     )
     .with_priority(2)
     .into_any_element()
@@ -583,7 +590,11 @@ mod tests {
         assert_eq!(filter_picker_items(&items, "", 10), vec![0, 1, 2]);
         assert_eq!(filter_picker_items(&items, "FULI", 10), vec![1, 2]);
         assert_eq!(filter_picker_items(&items, "fuli rust", 10), vec![1]);
-        assert_eq!(filter_picker_items(&items, "codex", 10), vec![0], "detail counts");
+        assert_eq!(
+            filter_picker_items(&items, "codex", 10),
+            vec![0],
+            "detail counts"
+        );
         assert!(filter_picker_items(&items, "nothing", 10).is_empty());
         assert_eq!(filter_picker_items(&items, "", 2).len(), 2);
     }
@@ -618,7 +629,11 @@ pub fn client_badge(client: &str, size_px: f32, dim: bool) -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .child(fuli_icon("sparkles", (size_px * 0.62).round(), colors::gold()))
+            .child(fuli_icon(
+                "sparkles",
+                (size_px * 0.62).round(),
+                colors::gold(),
+            ))
             .into_any_element();
     }
     div()
@@ -626,7 +641,11 @@ pub fn client_badge(client: &str, size_px: f32, dim: bool) -> AnyElement {
         .size(px(size_px))
         .rounded(px((size_px * 0.28).round()))
         .bg(if dim { colors::subtle() } else { colors::ink() })
-        .text_color(if dim { colors::muted() } else { colors::surface() })
+        .text_color(if dim {
+            colors::muted()
+        } else {
+            colors::surface()
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -703,11 +722,16 @@ pub fn client_switch_marker(
                 ),
         );
     let to_badge = if animate {
-        let pop = SpringAnimation::new(playful_spring()).to(1.0_f32).from(0.0_f32);
+        let pop = SpringAnimation::new(playful_spring())
+            .to(1.0_f32)
+            .from(0.0_f32);
         let badge = client_badge(to, 18.0, false);
         div()
             .with_spring((id.clone(), "to"), pop, move |el, p| {
-                el.opacity(p.clamp(0.0, 1.0)).relative().top(px(6.0 * (1.0 - p))).child(badge)
+                el.opacity(p.clamp(0.0, 1.0))
+                    .relative()
+                    .top(px(6.0 * (1.0 - p)))
+                    .child(badge)
             })
             .into_any_element()
     } else {
@@ -870,7 +894,11 @@ pub fn toolbar_pill(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .child(hover_fill("hover", layout::radius_control(), colors::hover()))
+        .child(hover_fill(
+            "hover",
+            layout::radius_control(),
+            colors::hover(),
+        ))
         .children(leading)
         .child(
             div()
@@ -896,7 +924,11 @@ pub fn toolbar_icon(id: impl Into<ElementId>, icon: &str) -> gpui_kit::Stateful<
         .flex()
         .items_center()
         .justify_center()
-        .child(hover_fill("hover", layout::radius_control(), colors::hover()))
+        .child(hover_fill(
+            "hover",
+            layout::radius_control(),
+            colors::hover(),
+        ))
         .child(fuli_icon(icon, 16.0, colors::muted()))
 }
 
@@ -1023,7 +1055,11 @@ pub fn runtime_picker(
             .items_center()
             .gap(px(8.0))
             .cursor_pointer()
-            .child(hover_fill("hover", layout::radius_control(), colors::hover()))
+            .child(hover_fill(
+                "hover",
+                layout::radius_control(),
+                colors::hover(),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -1120,7 +1156,12 @@ pub fn runtime_picker(
         }
         for (ci, mi) in hits {
             let c = &clients[ci];
-            list = list.child(model_row(format!("s-{}-{mi}", c.id), c, &c.models[mi], true));
+            list = list.child(model_row(
+                format!("s-{}-{mi}", c.id),
+                c,
+                &c.models[mi],
+                true,
+            ));
         }
     } else if let Some(c) = clients.get(active) {
         list = list.child(
@@ -1212,7 +1253,10 @@ pub fn runtime_picker(
         .to(1.0_f32)
         .from(0.0_f32);
     // A popup hung by its bottom corner opens upward.
-    let up = matches!(anchor, Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight);
+    let up = matches!(
+        anchor,
+        Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight
+    );
     let body = div().with_spring((id.clone(), "pop"), spring, move |el, p| {
         let dy = 6.0 * (1.0 - p);
         el.opacity(p.clamp(0.0, 1.0))
@@ -1234,7 +1278,11 @@ mod runtime_picker_tests {
             unavailable: unavailable.then(|| "未装".into()),
             models: models
                 .iter()
-                .map(|m| RuntimeModel { id: m.to_string(), label: m.to_string(), detail: None })
+                .map(|m| RuntimeModel {
+                    id: m.to_string(),
+                    label: m.to_string(),
+                    detail: None,
+                })
                 .collect(),
         }
     }

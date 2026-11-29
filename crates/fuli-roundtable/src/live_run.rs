@@ -126,9 +126,7 @@ fn parse_claude_line(line: &str) -> LineInfo {
             let mut blocked: Vec<String> = Vec::new();
             for d in v["permission_denials"].as_array().into_iter().flatten() {
                 if let Some(tool) = d.get("tool_name").and_then(Value::as_str) {
-                    let words = tool_words(tool)
-                        .trim_start_matches("正在")
-                        .to_string();
+                    let words = tool_words(tool).trim_start_matches("正在").to_string();
                     if !blocked.contains(&words) {
                         blocked.push(words);
                     }
@@ -411,20 +409,29 @@ mod tests {
     fn claude_stream_lines_give_progress_answer_and_session() {
         let init = r#"{"type":"system","subtype":"init","session_id":"s-1"}"#;
         assert_eq!(
-            parse_live_line(LiveFormat::ClaudeStream, init).session_id.as_deref(),
+            parse_live_line(LiveFormat::ClaudeStream, init)
+                .session_id
+                .as_deref(),
             Some("s-1")
         );
         let tool = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Grep"}]},"session_id":"s-1"}"#;
         assert_eq!(
-            parse_live_line(LiveFormat::ClaudeStream, tool).live.as_deref(),
+            parse_live_line(LiveFormat::ClaudeStream, tool)
+                .live
+                .as_deref(),
             Some("正在找代码")
         );
         let done = r#"{"type":"result","result":"改好了","session_id":"s-1"}"#;
         assert_eq!(
-            parse_live_line(LiveFormat::ClaudeStream, done).answer.as_deref(),
+            parse_live_line(LiveFormat::ClaudeStream, done)
+                .answer
+                .as_deref(),
             Some("改好了")
         );
-        assert_eq!(parse_live_line(LiveFormat::ClaudeStream, "not json"), LineInfo::default());
+        assert_eq!(
+            parse_live_line(LiveFormat::ClaudeStream, "not json"),
+            LineInfo::default()
+        );
         // A read-only run that wanted to edit says so, in plain words.
         let denied = r#"{"type":"result","result":"需要改文件","permission_denials":[{"tool_name":"Edit"},{"tool_name":"Write"}]}"#;
         assert_eq!(
@@ -440,40 +447,58 @@ mod tests {
             crate::build_native_wake_command_opts("codex", "*", "看图", true, false).unwrap();
         let codex = attach_files(codex, &files);
         assert!(codex.args.iter().any(|a| a == "--image=/tmp/a.png"));
-        assert!(!codex.args.iter().any(|a| a.contains("notes.md") && a.starts_with("--")));
-        assert!(codex.args.last().unwrap().contains("看图"), "prompt stays last");
+        assert!(
+            !codex
+                .args
+                .iter()
+                .any(|a| a.contains("notes.md") && a.starts_with("--"))
+        );
+        assert!(
+            codex.args.last().unwrap().contains("看图"),
+            "prompt stays last"
+        );
         let oc =
             crate::build_native_wake_command_opts("opencode", "*", "看图", true, true).unwrap();
         let oc = attach_files(oc, &files);
         assert!(oc.args.iter().any(|a| a == "--file=/tmp/notes.md"));
         let cc =
             crate::build_native_wake_command_opts("claude-code", "*", "看图", true, false).unwrap();
-        assert_eq!(attach_files(cc.clone(), &files).args, cc.args, "paths go in the prompt");
+        assert_eq!(
+            attach_files(cc.clone(), &files).args,
+            cc.args,
+            "paths go in the prompt"
+        );
     }
 
     #[test]
     fn codex_json_lines_give_progress_answer_and_thread() {
         let t = r#"{"type":"thread.started","thread_id":"th-9"}"#;
         assert_eq!(
-            parse_live_line(LiveFormat::CodexJson, t).session_id.as_deref(),
+            parse_live_line(LiveFormat::CodexJson, t)
+                .session_id
+                .as_deref(),
             Some("th-9")
         );
-        let cmd = r#"{"type":"item.started","item":{"type":"command_execution","command":"cargo test"}}"#;
+        let cmd =
+            r#"{"type":"item.started","item":{"type":"command_execution","command":"cargo test"}}"#;
         assert_eq!(
             parse_live_line(LiveFormat::CodexJson, cmd).live.as_deref(),
             Some("正在运行 cargo test")
         );
-        let msg = r#"{"type":"item.completed","item":{"type":"agent_message","text":"测试都过了"}}"#;
+        let msg =
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"测试都过了"}}"#;
         assert_eq!(
-            parse_live_line(LiveFormat::CodexJson, msg).answer.as_deref(),
+            parse_live_line(LiveFormat::CodexJson, msg)
+                .answer
+                .as_deref(),
             Some("测试都过了")
         );
     }
 
     #[test]
     fn live_progress_switches_claude_and_codex_to_streaming_output() {
-        let claude = crate::build_native_wake_command_opts("claude-code", "*", "看看", true, false)
-            .unwrap();
+        let claude =
+            crate::build_native_wake_command_opts("claude-code", "*", "看看", true, false).unwrap();
         let (c, f) = for_live_progress(claude);
         assert_eq!(f, LiveFormat::ClaudeStream);
         assert!(c.args.iter().any(|a| a == "--output-format=stream-json"));

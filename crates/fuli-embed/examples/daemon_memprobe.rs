@@ -9,7 +9,9 @@
 use std::time::{Duration, Instant};
 
 use fuli_embed::LocalEmbedder;
-use fuli_search::{IdleUnloadVectorCache, SearchOptions, search_knowledge_with_cache, sync_embeddings};
+use fuli_search::{
+    IdleUnloadVectorCache, SearchOptions, search_knowledge_with_cache, sync_embeddings,
+};
 use fuli_store::FuliStore;
 
 #[cfg(target_os = "macos")]
@@ -35,15 +37,25 @@ fn report(stage: &str) {
         let pid = std::process::id().to_string();
         if let Ok(out) = std::process::Command::new("footprint").arg(&pid).output() {
             let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines().filter(|l| l.contains("Footprint:") || l.contains("phys_footprint")) {
+            for line in text
+                .lines()
+                .filter(|l| l.contains("Footprint:") || l.contains("phys_footprint"))
+            {
                 println!("    footprint(1): {}", line.trim());
             }
         }
         if std::env::var_os("MEMPROBE_VMMAP").is_some()
-            && let Ok(out) = std::process::Command::new("vmmap").args(["--summary", &pid]).output()
+            && let Ok(out) = std::process::Command::new("vmmap")
+                .args(["--summary", &pid])
+                .output()
         {
             let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines().filter(|l| l.starts_with("Physical footprint") || l.starts_with("MALLOC_") || l.starts_with("DefaultMallocZone") || l.starts_with("TOTAL")) {
+            for line in text.lines().filter(|l| {
+                l.starts_with("Physical footprint")
+                    || l.starts_with("MALLOC_")
+                    || l.starts_with("DefaultMallocZone")
+                    || l.starts_with("TOTAL")
+            }) {
                 println!("    vmmap: {line}");
             }
         }
@@ -63,10 +75,23 @@ fn main() {
     let t = Instant::now();
     let p = cache.embedder().unwrap();
     let written = sync_embeddings(&store, p.as_ref(), 64).unwrap();
-    let agent = store.list_agents(false).ok().and_then(|a| a.into_iter().next()).map(|a| a.id);
-    let opts = SearchOptions { query: "怎么备份数据库".into(), agent_id: agent, ..Default::default() };
-    let hits = search_knowledge_with_cache(&store, &opts, None, Some(&cache)).map(|r| r.hits.len()).unwrap_or(0);
-    println!("embedded {written} items, search returned {hits} hits in {:?}", t.elapsed());
+    let agent = store
+        .list_agents(false)
+        .ok()
+        .and_then(|a| a.into_iter().next())
+        .map(|a| a.id);
+    let opts = SearchOptions {
+        query: "怎么备份数据库".into(),
+        agent_id: agent,
+        ..Default::default()
+    };
+    let hits = search_knowledge_with_cache(&store, &opts, None, Some(&cache))
+        .map(|r| r.hits.len())
+        .unwrap_or(0);
+    println!(
+        "embedded {written} items, search returned {hits} hits in {:?}",
+        t.elapsed()
+    );
     report("model loaded (after embed + search)");
 
     // The daemon's ticker: evict_if_idle(60 s) every 15 s.
@@ -76,7 +101,10 @@ fn main() {
         std::thread::sleep(Duration::from_secs(15));
         let freed = cache.evict_if_idle(ttl);
         if freed || idle_from.elapsed() > Duration::from_secs(120) {
-            println!("unloaded after {:?} idle (freed={freed})", idle_from.elapsed());
+            println!(
+                "unloaded after {:?} idle (freed={freed})",
+                idle_from.elapsed()
+            );
             break;
         }
     }

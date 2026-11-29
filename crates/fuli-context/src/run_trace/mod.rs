@@ -244,6 +244,53 @@ pub fn record_hook(
     b.finish(store, total_us);
 }
 
+/// End of an AI turn: what it changed in the project and the last thing it said.
+pub fn record_turn_end(
+    store: &FuliStore,
+    client: &str,
+    session: &str,
+    diff: Option<&crate::git_turn::TurnDiff>,
+    last_reply: Option<&str>,
+    transcript_path: Option<&str>,
+) {
+    let mut b = Builder::new(client, session, "hook", "stop");
+    if let Some(d) = diff {
+        if d.changed_files == 0 && d.commits == 0 {
+            b.push("diff", "这一轮没有改项目文件", "", 0);
+        } else {
+            let mut title = format!(
+                "这一轮改了 {} 个文件（+{} −{}）",
+                d.changed_files, d.added, d.removed
+            );
+            if d.new_files > 0 {
+                title.push_str(&format!("，新建 {} 个", d.new_files));
+            }
+            if d.commits > 0 {
+                title.push_str(&format!("，提交 {} 次", d.commits));
+            }
+            let mut detail = d.files.join(" · ");
+            if d.changed_files > d.files.len() {
+                detail.push_str(&format!(" 等 {} 个", d.changed_files));
+            }
+            b.push("diff", title, detail, 0);
+        }
+    }
+    if let Some(reply) = last_reply.map(str::trim).filter(|r| !r.is_empty()) {
+        let short: String = reply.chars().take(280).collect();
+        let more = if reply.chars().count() > 280 {
+            "…"
+        } else {
+            ""
+        };
+        let detail = match transcript_path {
+            Some(p) => format!("{short}{more}\n完整对话：{p}"),
+            None => format!("{short}{more}"),
+        };
+        b.push("reply", "最后一条回复", detail, 0);
+    }
+    b.finish(store, 0);
+}
+
 fn arg_summary(args: &Value) -> String {
     let mut parts = Vec::new();
     for key in ["query", "cwd", "title", "prefKey", "goal", "toClient", "op"] {

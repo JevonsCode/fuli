@@ -25,6 +25,9 @@ use super::{
     permission_policy, plain::PlainText, task_prompt,
 };
 
+/// Builds the plain-mode argv and prompt for an older CLI, if it has a safe one.
+pub type FallbackFn = fn(&LaunchRequest) -> Option<(Vec<String>, String)>;
+
 /// One ACP client: how to start it and how to start its older plain mode.
 pub struct AcpAdapter {
     pub id: &'static str,
@@ -35,7 +38,7 @@ pub struct AcpAdapter {
     /// Extra environment for the ACP process.
     pub env: fn(&LaunchRequest) -> Vec<(String, String)>,
     /// Plain-mode fallback for an older CLI (`None` when it has none that is safe).
-    pub fallback: fn(&LaunchRequest) -> Option<(Vec<String>, String)>,
+    pub fallback: FallbackFn,
     /// What to tell the person when it is not logged in.
     pub login_hint: &'static str,
 }

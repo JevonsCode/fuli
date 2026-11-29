@@ -1886,7 +1886,17 @@ impl FuliStore {
             wake_status,
             created_at: now,
             answered_at,
+            fail_reason: String::new(),
         })
+    }
+
+    /// Record why a live wake got no answer, so the UI and the asker can see it later.
+    pub fn set_roundtable_fail_reason(&self, exchange_id: &str, reason: &str) -> StoreResult<()> {
+        self.conn.execute(
+            "UPDATE roundtable_exchanges SET fail_reason = ?2 WHERE id = ?1",
+            params![exchange_id, reason],
+        )?;
+        Ok(())
     }
 
     pub fn answer_roundtable_exchange(
@@ -1903,6 +1913,23 @@ impl FuliStore {
         Ok(())
     }
 
+    /// Questions this client (optionally this session) asked others, newest first, so the
+    /// asker can read the answers.
+    pub fn list_roundtable_asked_by(
+        &self,
+        from_client: &str,
+        from_session_id: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<RoundtableExchange>> {
+        let all = self.list_roundtable_exchanges(None, None, false, limit.max(1) * 10)?;
+        Ok(all
+            .into_iter()
+            .filter(|e| e.from_client == from_client)
+            .filter(|e| from_session_id.is_none_or(|s| e.from_session_id == s))
+            .take(limit)
+            .collect())
+    }
+
     pub fn list_roundtable_exchanges(
         &self,
         to_client: Option<&str>,
@@ -1912,7 +1939,7 @@ impl FuliStore {
     ) -> StoreResult<Vec<RoundtableExchange>> {
         let mut sql = String::from(
             "SELECT id, agent_id, from_client, from_session_id, to_client, to_session_id,
-                    question, answer, wake_status, created_at, answered_at
+                    question, answer, wake_status, created_at, answered_at, fail_reason
              FROM roundtable_exchanges WHERE 1=1",
         );
         let mut bind: Vec<String> = Vec::new();
@@ -1947,6 +1974,7 @@ impl FuliStore {
                     .unwrap_or(WakeStatus::QueuedInbox),
                 created_at: row.get(9)?,
                 answered_at: row.get(10)?,
+                fail_reason: row.get(11)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -1965,7 +1993,7 @@ impl FuliStore {
     ) -> StoreResult<Vec<RoundtableExchange>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, agent_id, from_client, from_session_id, to_client, to_session_id,
-                    question, answer, wake_status, created_at, answered_at
+                    question, answer, wake_status, created_at, answered_at, fail_reason
              FROM roundtable_exchanges
              WHERE wake_status = 'queued_inbox'
                AND NOT (from_client = ?1 AND from_session_id = ?2)
@@ -1993,6 +2021,7 @@ impl FuliStore {
                         .unwrap_or(WakeStatus::QueuedInbox),
                     created_at: row.get(9)?,
                     answered_at: row.get(10)?,
+                    fail_reason: row.get(11)?,
                 })
             },
         )?;
@@ -2156,6 +2185,19 @@ impl FuliStore {
     }
 
     /// Return all unique active rule conflicts across PersonalGlobal + every active FULI Agent.
+    /// How many things are waiting for the person: proposed knowledge, pending rules,
+    /// proposed workflows and rule conflicts. Cheap enough for the tray to poll.
+    pub fn count_needs_person(&self) -> StoreResult<usize> {
+        let waiting: i64 = self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM kb_items WHERE status = 'proposal')
+                  + (SELECT COUNT(*) FROM rules_and_prefs WHERE status = 'pending')
+                  + (SELECT COUNT(*) FROM workflows WHERE status = 'proposed')",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(waiting as usize + self.list_all_rule_conflicts()?.len())
+    }
+
     pub fn list_all_rule_conflicts(&self) -> StoreResult<Vec<fuli_domain::RuleConflict>> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();

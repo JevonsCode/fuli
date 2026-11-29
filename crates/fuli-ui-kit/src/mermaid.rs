@@ -18,9 +18,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::text::TextView;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Div, ElementId, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, Pixels, Point, RenderOnce, Rgba, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas, div, point, px, rgb, rgba,
+    AnyElement, App, ClipboardItem, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    PathBuilder, Pixels, Point, RenderOnce, Rgba, SharedString, StatefulInteractiveElement, Styled,
+    TestSupportExt, Window, canvas, div, point, px, rgb, rgba,
 };
 
 use crate::primitives::{copy_icon_button, ghost_button};
@@ -58,7 +58,9 @@ pub fn split_markdown(md: &str) -> Vec<Segment> {
                         out.push(Segment::Markdown(std::mem::take(&mut text)));
                     }
                     text.clear();
-                    out.push(Segment::Mermaid(lines[i + 1..end].concat().trim_end().to_string()));
+                    out.push(Segment::Mermaid(
+                        lines[i + 1..end].concat().trim_end().to_string(),
+                    ));
                     i = end + 1;
                     continue;
                 }
@@ -125,7 +127,12 @@ pub fn render_markdown_with_diagrams(
         return configure(TextView::markdown(id, markdown.to_string())).into_any_element();
     }
     let configure: Rc<dyn Fn(TextView) -> TextView> = Rc::new(configure);
-    let mut col = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(10.0));
+    let mut col = div()
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0));
     for (i, seg) in segments.into_iter().enumerate() {
         col = match seg {
             Segment::Markdown(t) => col.child(configure(TextView::markdown(
@@ -207,7 +214,11 @@ pub struct MermaidBlock {
 
 impl MermaidBlock {
     pub fn new(id: impl Into<SharedString>, source: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), source: source.into(), configure: None }
+        Self {
+            id: id.into(),
+            source: source.into(),
+            configure: None,
+        }
     }
 }
 
@@ -224,12 +235,18 @@ fn fenced(source: &str) -> String {
 impl RenderOnce for MermaidBlock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id.clone();
-        let state = window.use_keyed_state(ElementId::Name(format!("{id}-state").into()), cx, |_, _| {
-            BlockState::default()
-        });
+        let state =
+            window.use_keyed_state(ElementId::Name(format!("{id}-state").into()), cx, |_, _| {
+                BlockState::default()
+            });
         let hash = source_hash(&self.source);
         let prepared = {
-            let cached = state.read(cx).cache.as_ref().filter(|(h, _)| *h == hash).map(|(_, p)| p.clone());
+            let cached = state
+                .read(cx)
+                .cache
+                .as_ref()
+                .filter(|(h, _)| *h == hash)
+                .map(|(_, p)| p.clone());
             match cached {
                 Some(p) => p,
                 None => {
@@ -245,7 +262,10 @@ impl RenderOnce for MermaidBlock {
         };
         let configure = self.configure.clone();
         let code_view = |suffix: &str| {
-            let tv = TextView::markdown(SharedString::from(format!("{id}-{suffix}")), fenced(&self.source));
+            let tv = TextView::markdown(
+                SharedString::from(format!("{id}-{suffix}")),
+                fenced(&self.source),
+            );
             match &configure {
                 Some(f) => f(tv),
                 None => tv,
@@ -311,7 +331,11 @@ impl RenderOnce for MermaidBlock {
                     .child(
                         ghost_button(
                             SharedString::from(format!("{id}-toggle")),
-                            if show_source { "看图" } else { "查看源码" },
+                            if show_source {
+                                "看图"
+                            } else {
+                                "查看源码"
+                            },
                             ControlSize::Sm,
                         )
                         .on_click(move |_, _, cx| {
@@ -323,24 +347,28 @@ impl RenderOnce for MermaidBlock {
                         .test_support(),
                     )
                     .child(
-                        copy_icon_button(SharedString::from(format!("{id}-copy")), copied, ControlSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(source.to_string()));
-                                copy_state.update(cx, |s, cx| {
-                                    s.copied = true;
-                                    cx.notify();
-                                    cx.spawn(async move |this, cx| {
-                                        cx.background_executor()
-                                            .timer(std::time::Duration::from_millis(1500))
-                                            .await;
-                                        let _ = this.update(cx, |s: &mut BlockState, cx| {
-                                            s.copied = false;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
+                        copy_icon_button(
+                            SharedString::from(format!("{id}-copy")),
+                            copied,
+                            ControlSize::Sm,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(source.to_string()));
+                            copy_state.update(cx, |s, cx| {
+                                s.copied = true;
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(1500))
+                                        .await;
+                                    let _ = this.update(cx, |s: &mut BlockState, cx| {
+                                        s.copied = false;
+                                        cx.notify();
+                                    });
                                 })
-                            }),
+                                .detach();
+                            })
+                        }),
                     ),
             );
 
@@ -348,7 +376,10 @@ impl RenderOnce for MermaidBlock {
             div()
                 .id(SharedString::from(format!("{id}-source")))
                 .w_full()
-                .child(TextView::markdown(SharedString::from(format!("{id}-src")), fenced(&self.source)))
+                .child(TextView::markdown(
+                    SharedString::from(format!("{id}-src")),
+                    fenced(&self.source),
+                ))
                 .test_support()
                 .into_any_element()
         } else {
@@ -416,7 +447,9 @@ fn rounded_rect(pb: &mut PathBuilder, o: Point<Pixels>, r: Rect, rad: f32) {
 }
 
 fn polygon(pb: &mut PathBuilder, o: Point<Pixels>, pts: &[Pt]) {
-    let Some((first, rest)) = pts.split_first() else { return };
+    let Some((first, rest)) = pts.split_first() else {
+        return;
+    };
     pb.move_to(p(o, first.0, first.1));
     for q in rest {
         pb.line_to(p(o, q.0, q.1));
@@ -457,31 +490,57 @@ fn paint_shape(
 
 fn norm(dx: f32, dy: f32) -> Pt {
     let l = (dx * dx + dy * dy).sqrt();
-    if l < 0.001 { (0.0, 1.0) } else { (dx / l, dy / l) }
+    if l < 0.001 {
+        (0.0, 1.0)
+    } else {
+        (dx / l, dy / l)
+    }
 }
 
 /// Arrow/cross/circle marker with its tip at `tip`, pointing along `d`.
-fn paint_marker(window: &mut Window, o: Point<Pixels>, tip: Pt, d: Pt, head: Head, color: Rgba, scale: f32) {
+fn paint_marker(
+    window: &mut Window,
+    o: Point<Pixels>,
+    tip: Pt,
+    d: Pt,
+    head: Head,
+    color: Rgba,
+    scale: f32,
+) {
     let (len, half) = (8.0 * scale, 4.5 * scale);
     let nrm = (-d.1, d.0);
     match head {
         Head::None => {}
         Head::Arrow => {
             let base = (tip.0 - d.0 * len, tip.1 - d.1 * len);
-            let pts = [tip, (base.0 + nrm.0 * half, base.1 + nrm.1 * half), (base.0 - nrm.0 * half, base.1 - nrm.1 * half)];
+            let pts = [
+                tip,
+                (base.0 + nrm.0 * half, base.1 + nrm.1 * half),
+                (base.0 - nrm.0 * half, base.1 - nrm.1 * half),
+            ];
             paint_shape(window, Some(color), None, |pb| polygon(pb, o, &pts));
         }
         Head::Circle => {
             let c = (tip.0 - d.0 * 4.0, tip.1 - d.1 * 4.0);
-            paint_shape(window, Some(colors::surface()), Some((color, 1.3)), |pb| ellipse(pb, o, c.0, c.1, 4.0, 4.0));
+            paint_shape(window, Some(colors::surface()), Some((color, 1.3)), |pb| {
+                ellipse(pb, o, c.0, c.1, 4.0, 4.0)
+            });
         }
         Head::Cross => {
             let c = (tip.0 - d.0 * 5.0, tip.1 - d.1 * 5.0);
             let s = 4.0;
             for (a, b) in [((1.0, 1.0), (-1.0, -1.0)), ((1.0, -1.0), (-1.0, 1.0))] {
                 let mut pb = PathBuilder::stroke(px(1.6));
-                pb.move_to(p(o, c.0 + (d.0 * a.0 + nrm.0 * a.1) * s, c.1 + (d.1 * a.0 + nrm.1 * a.1) * s));
-                pb.line_to(p(o, c.0 + (d.0 * b.0 + nrm.0 * b.1) * s, c.1 + (d.1 * b.0 + nrm.1 * b.1) * s));
+                pb.move_to(p(
+                    o,
+                    c.0 + (d.0 * a.0 + nrm.0 * a.1) * s,
+                    c.1 + (d.1 * a.0 + nrm.1 * a.1) * s,
+                ));
+                pb.line_to(p(
+                    o,
+                    c.0 + (d.0 * b.0 + nrm.0 * b.1) * s,
+                    c.1 + (d.1 * b.0 + nrm.1 * b.1) * s,
+                ));
                 if let Ok(path) = pb.build() {
                     window.paint_path(path, color);
                 }
@@ -492,12 +551,19 @@ fn paint_marker(window: &mut Window, o: Point<Pixels>, tip: Pt, d: Pt, head: Hea
 
 fn label_lines(text: &str) -> Div {
     div().flex().flex_col().items_center().children(
-        text.split('\n').map(|l| div().text_center().child(l.to_string())),
+        text.split('\n')
+            .map(|l| div().text_center().child(l.to_string())),
     )
 }
 
 /// Text placed over the canvas at `r`.
-fn label_at(id: Option<SharedString>, r: Rect, text: &str, color: Rgba, size: Pixels) -> AnyElement {
+fn label_at(
+    id: Option<SharedString>,
+    r: Rect,
+    text: &str,
+    color: Rgba,
+    size: Pixels,
+) -> AnyElement {
     let el = div()
         .absolute()
         .left(px(r.x))
@@ -552,25 +618,47 @@ fn paint_node(window: &mut Window, o: Point<Pixels>, shape: Shape, r: Rect) {
         }
         Shape::Round => paint_shape(window, fill, stroke, |pb| rounded_rect(pb, o, r, 10.0)),
         Shape::Stadium => paint_shape(window, fill, stroke, |pb| rounded_rect(pb, o, r, r.h / 2.0)),
-        Shape::Circle => paint_shape(window, fill, stroke, |pb| ellipse(pb, o, r.cx(), r.cy(), r.w / 2.0, r.h / 2.0)),
+        Shape::Circle => paint_shape(window, fill, stroke, |pb| {
+            ellipse(pb, o, r.cx(), r.cy(), r.w / 2.0, r.h / 2.0)
+        }),
         Shape::Diamond => {
-            let pts = [(r.cx(), r.y), (r.right(), r.cy()), (r.cx(), r.bottom()), (r.x, r.cy())];
+            let pts = [
+                (r.cx(), r.y),
+                (r.right(), r.cy()),
+                (r.cx(), r.bottom()),
+                (r.x, r.cy()),
+            ];
             paint_shape(window, fill, stroke, |pb| polygon(pb, o, &pts));
         }
         Shape::Hexagon => {
             let k = (r.h / 2.0).min(r.w / 4.0);
-            let pts = [(r.x + k, r.y), (r.right() - k, r.y), (r.right(), r.cy()), (r.right() - k, r.bottom()), (r.x + k, r.bottom()), (r.x, r.cy())];
+            let pts = [
+                (r.x + k, r.y),
+                (r.right() - k, r.y),
+                (r.right(), r.cy()),
+                (r.right() - k, r.bottom()),
+                (r.x + k, r.bottom()),
+                (r.x, r.cy()),
+            ];
             paint_shape(window, fill, stroke, |pb| polygon(pb, o, &pts));
         }
         Shape::Asym => {
             let k = 12.0;
-            let pts = [(r.x, r.y), (r.right(), r.y), (r.right(), r.bottom()), (r.x, r.bottom()), (r.x + k, r.cy())];
+            let pts = [
+                (r.x, r.y),
+                (r.right(), r.y),
+                (r.right(), r.bottom()),
+                (r.x, r.bottom()),
+                (r.x + k, r.cy()),
+            ];
             paint_shape(window, fill, stroke, |pb| polygon(pb, o, &pts));
         }
         Shape::Cylinder => {
             let ry = 6.0;
             let body = Rect::new(r.x, r.y + ry, r.w, r.h - ry * 2.0);
-            paint_shape(window, fill, stroke, |pb| ellipse(pb, o, r.cx(), r.bottom() - ry, r.w / 2.0, ry));
+            paint_shape(window, fill, stroke, |pb| {
+                ellipse(pb, o, r.cx(), r.bottom() - ry, r.w / 2.0, ry)
+            });
             paint_shape(window, fill, None, |pb| rounded_rect(pb, o, body, 0.0));
             for x in [r.x, r.right()] {
                 let mut pb = PathBuilder::stroke(px(1.2));
@@ -580,14 +668,23 @@ fn paint_node(window: &mut Window, o: Point<Pixels>, shape: Shape, r: Rect) {
                     window.paint_path(path, colors::control_border());
                 }
             }
-            paint_shape(window, fill, stroke, |pb| ellipse(pb, o, r.cx(), r.y + ry, r.w / 2.0, ry));
-        }
-        Shape::StartDot => paint_shape(window, fill, None, |pb| ellipse(pb, o, r.cx(), r.cy(), r.w / 2.0, r.h / 2.0)),
-        Shape::EndDot => {
-            paint_shape(window, Some(colors::surface()), Some((colors::ink(), 1.4)), |pb| {
-                ellipse(pb, o, r.cx(), r.cy(), r.w / 2.0, r.h / 2.0)
+            paint_shape(window, fill, stroke, |pb| {
+                ellipse(pb, o, r.cx(), r.y + ry, r.w / 2.0, ry)
             });
-            paint_shape(window, fill, None, |pb| ellipse(pb, o, r.cx(), r.cy(), r.w / 2.0 - 4.0, r.h / 2.0 - 4.0));
+        }
+        Shape::StartDot => paint_shape(window, fill, None, |pb| {
+            ellipse(pb, o, r.cx(), r.cy(), r.w / 2.0, r.h / 2.0)
+        }),
+        Shape::EndDot => {
+            paint_shape(
+                window,
+                Some(colors::surface()),
+                Some((colors::ink(), 1.4)),
+                |pb| ellipse(pb, o, r.cx(), r.cy(), r.w / 2.0, r.h / 2.0),
+            );
+            paint_shape(window, fill, None, |pb| {
+                ellipse(pb, o, r.cx(), r.cy(), r.w / 2.0 - 4.0, r.h / 2.0 - 4.0)
+            });
         }
         Shape::Bar => paint_shape(window, fill, None, |pb| rounded_rect(pb, o, r, 2.0)),
     }
@@ -596,7 +693,9 @@ fn paint_node(window: &mut Window, o: Point<Pixels>, shape: Shape, r: Rect) {
 fn paint_flow(window: &mut Window, o: Point<Pixels>, l: &FlowLayout) {
     for c in &l.clusters {
         let fill = rgba_hex(CLUSTER_FILLS[c.depth % 2]);
-        paint_shape(window, Some(fill), Some((colors::border(), 1.0)), |pb| rounded_rect(pb, o, c.rect, 8.0));
+        paint_shape(window, Some(fill), Some((colors::border(), 1.0)), |pb| {
+            rounded_rect(pb, o, c.rect, 8.0)
+        });
     }
     for e in &l.edges {
         let (color, width) = match e.style {
@@ -604,16 +703,31 @@ fn paint_flow(window: &mut Window, o: Point<Pixels>, l: &FlowLayout) {
             _ => (edge_color(), 1.3),
         };
         let [mut p0, c1, c2, mut p3] = e.curve;
-        let d_end = if (p3.0 - c2.0).abs() + (p3.1 - c2.1).abs() > 0.5 { norm(p3.0 - c2.0, p3.1 - c2.1) } else { norm(p3.0 - p0.0, p3.1 - p0.1) };
-        let d_start = if (p0.0 - c1.0).abs() + (p0.1 - c1.1).abs() > 0.5 { norm(p0.0 - c1.0, p0.1 - c1.1) } else { norm(p0.0 - p3.0, p0.1 - p3.1) };
+        let d_end = if (p3.0 - c2.0).abs() + (p3.1 - c2.1).abs() > 0.5 {
+            norm(p3.0 - c2.0, p3.1 - c2.1)
+        } else {
+            norm(p3.0 - p0.0, p3.1 - p0.1)
+        };
+        let d_start = if (p0.0 - c1.0).abs() + (p0.1 - c1.1).abs() > 0.5 {
+            norm(p0.0 - c1.0, p0.1 - c1.1)
+        } else {
+            norm(p0.0 - p3.0, p0.1 - p3.1)
+        };
         let tip_end = p3;
         let tip_start = p0;
-        let scale = if e.style == LineStyle::Thick { 1.25 } else { 1.0 };
+        let scale = if e.style == LineStyle::Thick {
+            1.25
+        } else {
+            1.0
+        };
         if e.head != Head::None {
             p3 = (p3.0 - d_end.0 * 6.0 * scale, p3.1 - d_end.1 * 6.0 * scale);
         }
         if e.tail != Head::None {
-            p0 = (p0.0 - d_start.0 * 6.0 * scale, p0.1 - d_start.1 * 6.0 * scale);
+            p0 = (
+                p0.0 - d_start.0 * 6.0 * scale,
+                p0.1 - d_start.1 * 6.0 * scale,
+            );
         }
         let mut pb = PathBuilder::stroke(px(width));
         if e.style == LineStyle::Dotted {
@@ -636,11 +750,14 @@ fn flow_picture(id: &SharedString, l: &FlowLayout) -> AnyElement {
     let shared = Rc::new(l.clone());
     let paint_data = shared.clone();
     let mut frame = picture_frame(l.width, l.height).child(
-        canvas(|_, _, _| (), move |bounds, _, window, _| paint_flow(window, bounds.origin, &paint_data))
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| paint_flow(window, bounds.origin, &paint_data),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
     );
     for c in &l.clusters {
         if !c.title.is_empty() {
@@ -700,9 +817,16 @@ fn flow_picture(id: &SharedString, l: &FlowLayout) -> AnyElement {
 
 fn paint_sequence(window: &mut Window, o: Point<Pixels>, l: &SeqLayout) {
     for b in &l.blocks {
-        paint_shape(window, None, Some((colors::control_border(), 1.0)), |pb| rounded_rect(pb, o, b.rect, 6.0));
+        paint_shape(window, None, Some((colors::control_border(), 1.0)), |pb| {
+            rounded_rect(pb, o, b.rect, 6.0)
+        });
         let tab = Rect::new(b.rect.x, b.rect.y, layout::text_width(&b.kind) + 16.0, 22.0);
-        paint_shape(window, Some(colors::subtle()), Some((colors::control_border(), 1.0)), |pb| rounded_rect(pb, o, tab, 6.0));
+        paint_shape(
+            window,
+            Some(colors::subtle()),
+            Some((colors::control_border(), 1.0)),
+            |pb| rounded_rect(pb, o, tab, 6.0),
+        );
         for (y, _) in &b.sections {
             let mut pb = PathBuilder::stroke(px(1.0)).dash_array(&[px(4.0), px(3.0)]);
             pb.move_to(p(o, b.rect.x, *y));
@@ -721,21 +845,39 @@ fn paint_sequence(window: &mut Window, o: Point<Pixels>, l: &SeqLayout) {
         }
     }
     for h in &l.heads {
-        paint_shape(window, Some(colors::surface()), Some((colors::control_border(), 1.2)), |pb| rounded_rect(pb, o, h.rect, 6.0));
+        paint_shape(
+            window,
+            Some(colors::surface()),
+            Some((colors::control_border(), 1.2)),
+            |pb| rounded_rect(pb, o, h.rect, 6.0),
+        );
         if h.actor {
             // Small person glyph above the name.
             let (cx, top) = (h.rect.cx(), h.rect.y + 6.0);
-            paint_shape(window, None, Some((colors::muted(), 1.2)), |pb| ellipse(pb, o, cx, top + 4.0, 3.5, 3.5));
+            paint_shape(window, None, Some((colors::muted(), 1.2)), |pb| {
+                ellipse(pb, o, cx, top + 4.0, 3.5, 3.5)
+            });
             let mut pb = PathBuilder::stroke(px(1.2));
             pb.move_to(p(o, cx - 6.0, top + 16.0));
-            pb.arc_to(point(px(6.0), px(6.0)), px(0.0), false, true, p(o, cx + 6.0, top + 16.0));
+            pb.arc_to(
+                point(px(6.0), px(6.0)),
+                px(0.0),
+                false,
+                true,
+                p(o, cx + 6.0, top + 16.0),
+            );
             if let Ok(path) = pb.build() {
                 window.paint_path(path, colors::muted());
             }
         }
     }
     for n in &l.notes {
-        paint_shape(window, Some(rgb(0xf4eee4)), Some((rgba(0xa8824a55), 1.0)), |pb| rounded_rect(pb, o, n.rect, 4.0));
+        paint_shape(
+            window,
+            Some(rgb(0xf4eee4)),
+            Some((rgba(0xa8824a55), 1.0)),
+            |pb| rounded_rect(pb, o, n.rect, 4.0),
+        );
     }
     for m in &l.messages {
         let color = colors::ink();
@@ -759,7 +901,11 @@ fn paint_sequence(window: &mut Window, o: Point<Pixels>, l: &SeqLayout) {
             ((x, end_y), (-1.0, 0.0))
         } else {
             let d = if m.to_x > m.from_x { 1.0 } else { -1.0 };
-            let end = if head == Head::None { m.to_x } else { m.to_x - d * 6.0 };
+            let end = if head == Head::None {
+                m.to_x
+            } else {
+                m.to_x - d * 6.0
+            };
             pb.move_to(p(o, m.from_x, m.y));
             pb.line_to(p(o, end, m.y));
             ((m.to_x, m.y), (d, 0.0))
@@ -780,29 +926,45 @@ fn paint_sequence(window: &mut Window, o: Point<Pixels>, l: &SeqLayout) {
         }
         if m.number.is_some() {
             let r = number_rect(m);
-            paint_shape(window, Some(colors::ink()), None, |pb| ellipse(pb, o, r.cx(), r.cy(), 9.0, 9.0));
+            paint_shape(window, Some(colors::ink()), None, |pb| {
+                ellipse(pb, o, r.cx(), r.cy(), 9.0, 9.0)
+            });
         }
     }
 }
 
 fn number_rect(m: &layout::SeqMessage) -> Rect {
-    Rect::new(m.text_rect.x, m.text_rect.y + (m.text_rect.h - 18.0).max(0.0) / 2.0 - 1.0, 18.0, 18.0)
+    Rect::new(
+        m.text_rect.x,
+        m.text_rect.y + (m.text_rect.h - 18.0).max(0.0) / 2.0 - 1.0,
+        18.0,
+        18.0,
+    )
 }
 
 fn sequence_picture(id: &SharedString, l: &SeqLayout) -> AnyElement {
     let data = Rc::new(l.clone());
     let paint_data = data.clone();
     let mut frame = picture_frame(l.width, l.height).child(
-        canvas(|_, _, _| (), move |bounds, _, window, _| paint_sequence(window, bounds.origin, &paint_data))
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| paint_sequence(window, bounds.origin, &paint_data),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
     );
     for b in &l.blocks {
         let tab_w = layout::text_width(&b.kind) + 16.0;
         frame = frame
-            .child(label_at(None, Rect::new(b.rect.x, b.rect.y + 2.0, tab_w, 18.0), &b.kind, colors::ink(), typography::meta_size()))
+            .child(label_at(
+                None,
+                Rect::new(b.rect.x, b.rect.y + 2.0, tab_w, 18.0),
+                &b.kind,
+                colors::ink(),
+                typography::meta_size(),
+            ))
             .child(
                 div()
                     .absolute()
@@ -812,7 +974,11 @@ fn sequence_picture(id: &SharedString, l: &SeqLayout) -> AnyElement {
                     .text_size(typography::meta_size())
                     .line_height(px(18.0))
                     .text_color(colors::muted())
-                    .child(if b.label.is_empty() { String::new() } else { format!("[{}]", b.label) }),
+                    .child(if b.label.is_empty() {
+                        String::new()
+                    } else {
+                        format!("[{}]", b.label)
+                    }),
             );
         for (y, label) in &b.sections {
             frame = frame.child(
@@ -834,10 +1000,22 @@ fn sequence_picture(id: &SharedString, l: &SeqLayout) -> AnyElement {
             r.y += 18.0;
             r.h -= 18.0;
         }
-        frame = frame.child(label_at(Some(format!("{id}-who-{i}").into()), r, &h.label, colors::ink(), px(FONT)));
+        frame = frame.child(label_at(
+            Some(format!("{id}-who-{i}").into()),
+            r,
+            &h.label,
+            colors::ink(),
+            px(FONT),
+        ));
     }
     for n in &l.notes {
-        frame = frame.child(label_at(None, n.rect, &n.text, colors::ink(), typography::meta_size()));
+        frame = frame.child(label_at(
+            None,
+            n.rect,
+            &n.text,
+            colors::ink(),
+            typography::meta_size(),
+        ));
     }
     for (i, m) in l.messages.iter().enumerate() {
         let mut r = m.text_rect;
@@ -861,7 +1039,13 @@ fn sequence_picture(id: &SharedString, l: &SeqLayout) -> AnyElement {
             r.w -= 22.0;
         }
         if !m.text.is_empty() {
-            frame = frame.child(label_at(Some(format!("{id}-msg-{i}").into()), r, &m.text, colors::ink(), typography::meta_size()));
+            frame = frame.child(label_at(
+                Some(format!("{id}-msg-{i}").into()),
+                r,
+                &m.text,
+                colors::ink(),
+                typography::meta_size(),
+            ));
         }
     }
     frame.into_any_element()
@@ -870,12 +1054,19 @@ fn sequence_picture(id: &SharedString, l: &SeqLayout) -> AnyElement {
 // ---------------------------------------------------------------- pie
 
 /// Muted, distinguishable slice colors (FULI's parchment/ink family).
-const PIE_COLORS: [u32; 8] = [0xa8824a, 0x4f7a6b, 0x5c6b85, 0xb07a5f, 0x7d6a9a, 0x4d8593, 0x8f8f6a, 0x9a5b6e];
+const PIE_COLORS: [u32; 8] = [
+    0xa8824a, 0x4f7a6b, 0x5c6b85, 0xb07a5f, 0x7d6a9a, 0x4d8593, 0x8f8f6a, 0x9a5b6e,
+];
 
 fn paint_pie(window: &mut Window, o: Point<Pixels>, l: &PieLayout) {
     let (cx, cy) = l.center;
     let r = l.radius;
-    let at = |a: f32| (cx + r * (a - FRAC_PI_2).cos(), cy + r * (a - FRAC_PI_2).sin());
+    let at = |a: f32| {
+        (
+            cx + r * (a - FRAC_PI_2).cos(),
+            cy + r * (a - FRAC_PI_2).sin(),
+        )
+    };
     for (i, s) in l.slices.iter().enumerate() {
         if s.end - s.start <= 0.0001 {
             continue;
@@ -897,18 +1088,26 @@ fn paint_pie(window: &mut Window, o: Point<Pixels>, l: &PieLayout) {
     }
     for (i, row) in l.legend.iter().enumerate() {
         let sw = Rect::new(row.x, row.cy() - 5.0, 10.0, 10.0);
-        paint_shape(window, Some(rgb(PIE_COLORS[i % PIE_COLORS.len()])), None, |pb| rounded_rect(pb, o, sw, 2.0));
+        paint_shape(
+            window,
+            Some(rgb(PIE_COLORS[i % PIE_COLORS.len()])),
+            None,
+            |pb| rounded_rect(pb, o, sw, 2.0),
+        );
     }
 }
 
 fn pie_picture(id: &SharedString, l: &PieLayout) -> AnyElement {
     let data = Rc::new(l.clone());
     let mut frame = picture_frame(l.width, l.height).child(
-        canvas(|_, _, _| (), move |bounds, _, window, _| paint_pie(window, bounds.origin, &data))
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| paint_pie(window, bounds.origin, &data),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
     );
     for (i, (row, s)) in l.legend.iter().zip(&l.slices).enumerate() {
         let pct = format!("{:.1}%", s.share * 100.0);
@@ -950,13 +1149,22 @@ mod tests {
     fn nested_unclosed_and_tilde_fences() {
         // A mermaid example inside a 4-backtick block stays text.
         let nested = "````md\n```mermaid\ngraph TD\nA-->B\n```\n````\n";
-        assert_eq!(split_markdown(nested), vec![Segment::Markdown(nested.into())]);
+        assert_eq!(
+            split_markdown(nested),
+            vec![Segment::Markdown(nested.into())]
+        );
         // Still streaming: no closing fence yet.
         let open = "说明\n```mermaid\ngraph TD\nA-->";
         assert_eq!(split_markdown(open), vec![Segment::Markdown(open.into())]);
         let tilde = "~~~mermaid\npie\n\"a\": 1\n~~~";
-        assert_eq!(split_markdown(tilde), vec![Segment::Mermaid("pie\n\"a\": 1".into())]);
-        assert_eq!(split_markdown("纯文本"), vec![Segment::Markdown("纯文本".into())]);
+        assert_eq!(
+            split_markdown(tilde),
+            vec![Segment::Mermaid("pie\n\"a\": 1".into())]
+        );
+        assert_eq!(
+            split_markdown("纯文本"),
+            vec![Segment::Markdown("纯文本".into())]
+        );
     }
 
     #[test]

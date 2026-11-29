@@ -34,10 +34,9 @@ const REEMBED_BATCH: usize = 16;
 /// (适合谁, 一句话说明) for the model card.
 fn plain_notes(id: &str) -> (&'static str, &'static str) {
     match id {
-        "granite-embedding-97m-multilingual-r2@int8" => (
-            "大多数人",
-            "默认模型。中文、英文都好用，体积小，查得快。",
-        ),
+        "granite-embedding-97m-multilingual-r2@int8" => {
+            ("大多数人", "默认模型。中文、英文都好用，体积小，查得快。")
+        }
         "multilingual-e5-small@int8" => (
             "想换个口味对比效果的人",
             "老牌多语言模型，大小和默认差不多。",
@@ -91,7 +90,10 @@ impl Job {
     }
 
     fn state(&self) -> JobState {
-        self.state.lock().map(|s| s.clone()).unwrap_or(JobState::Running)
+        self.state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or(JobState::Running)
     }
 
     fn json(&self) -> Value {
@@ -148,7 +150,11 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Fetch one file into `dir`, resuming `<name>.part`. Verified before the rename.
@@ -214,11 +220,17 @@ fn download_file(
         out.sync_all()?;
     }
     if have != f.bytes {
-        return Err(DownloadError::Failed(format!("{} 没下完，可以再点一次继续", f.name)));
+        return Err(DownloadError::Failed(format!(
+            "{} 没下完，可以再点一次继续",
+            f.name
+        )));
     }
     if sha256_file(&part)? != f.sha256 {
         let _ = fs::remove_file(&part);
-        return Err(DownloadError::Failed(format!("{} 校验没通过，已删除，请重新下载", f.name)));
+        return Err(DownloadError::Failed(format!(
+            "{} 校验没通过，已删除，请重新下载",
+            f.name
+        )));
     }
     fs::rename(&part, &target)?;
     Ok(())
@@ -248,7 +260,8 @@ fn data_models_root(store: &FuliStore) -> StoreResult<PathBuf> {
 fn spawn_download(dir: PathBuf, m: &'static ModelManifest) -> Arc<Job> {
     let j = Arc::new(Job::new(m.download_bytes()));
     if let Ok(mut jobs) = JOBS.lock() {
-        jobs.get_or_insert_with(HashMap::new).insert(m.id.to_string(), j.clone());
+        jobs.get_or_insert_with(HashMap::new)
+            .insert(m.id.to_string(), j.clone());
     }
     let worker = j.clone();
     std::thread::Builder::new()
@@ -299,7 +312,11 @@ pub fn embedding_progress(store: &FuliStore, model: &str) -> StoreResult<(usize,
            AND (e.item_id IS NULL OR e.model_id != ?1 OR e.updated_at < i.updated_at)",
         model,
     )?;
-    let total = count(store, "SELECT COUNT(*) FROM kb_items WHERE status != 'deprecated'", model)?;
+    let total = count(
+        store,
+        "SELECT COUNT(*) FROM kb_items WHERE status != 'deprecated'",
+        model,
+    )?;
     Ok((pending, total))
 }
 
@@ -331,10 +348,10 @@ fn start_reembed(store: &FuliStore, provider: Arc<dyn EmbeddingProvider>) -> Sto
         cancel: AtomicBool::new(false),
         acknowledged: AtomicBool::new(false),
     });
-    if let Ok(mut slot) = REEMBED.lock() {
-        if let Some(old) = slot.replace(r.clone()) {
-            old.cancel.store(true, Ordering::Relaxed);
-        }
+    if let Ok(mut slot) = REEMBED.lock()
+        && let Some(old) = slot.replace(r.clone())
+    {
+        old.cancel.store(true, Ordering::Relaxed);
     }
     let Some(db) = store.db_path().map(Path::to_path_buf) else {
         // In-memory store: the daemon's own maintenance tick embeds instead.
@@ -455,8 +472,12 @@ pub fn handle(
         "embedding_models" => list(store, cache),
         "embedding_model_download" => (|| {
             let m = manifest_from(payload)?;
-            if needs_consent(m) && payload.get("agree_license").and_then(Value::as_bool) != Some(true) {
-                return Err(StoreError::InvalidInput("这个模型要先同意它的使用条款".into()));
+            if needs_consent(m)
+                && payload.get("agree_license").and_then(Value::as_bool) != Some(true)
+            {
+                return Err(StoreError::InvalidInput(
+                    "这个模型要先同意它的使用条款".into(),
+                ));
             }
             if job(m.id).is_some_and(|j| j.state() == JobState::Running) {
                 return list(store, cache);
@@ -475,7 +496,9 @@ pub fn handle(
         "embedding_model_delete" => (|| {
             let m = manifest_from(payload)?;
             if cache.embedder().is_some_and(|e| e.model_id() == m.id) {
-                return Err(StoreError::InvalidInput("正在用这个模型，先换成别的再删".into()));
+                return Err(StoreError::InvalidInput(
+                    "正在用这个模型，先换成别的再删".into(),
+                ));
             }
             if let Some(j) = job(m.id) {
                 j.cancel.store(true, Ordering::Relaxed);
@@ -529,7 +552,11 @@ mod tests {
                 let mut range_from = None;
                 let mut request = String::new();
                 let _ = reader.read_line(&mut request);
-                let body = if request.contains("/tokenizer.json") { &tok } else { &model };
+                let body = if request.contains("/tokenizer.json") {
+                    &tok
+                } else {
+                    &model
+                };
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
@@ -558,7 +585,10 @@ mod tests {
     }
 
     fn sha_hex(b: &[u8]) -> String {
-        Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
     }
 
     fn leak(s: String) -> &'static str {
@@ -574,7 +604,11 @@ mod tests {
         };
         ModelManifest {
             id: "test-model@int8",
-            model_file: file("model.onnx", model, model_sha.unwrap_or_else(|| sha_hex(model))),
+            model_file: file(
+                "model.onnx",
+                model,
+                model_sha.unwrap_or_else(|| sha_hex(model)),
+            ),
             tokenizer_file: file("tokenizer.json", tok, sha_hex(tok)),
             ..fuli_embed::manifest::GRANITE_97M
         }
@@ -615,7 +649,10 @@ mod tests {
         let dir = temp_dir("sha");
         let job = Job::new(m.download_bytes());
         let err = download_model(&dir, &m, &job).unwrap_err();
-        assert!(matches!(&err, DownloadError::Failed(e) if e.contains("校验没通过")), "{err:?}");
+        assert!(
+            matches!(&err, DownloadError::Failed(e) if e.contains("校验没通过")),
+            "{err:?}"
+        );
         assert!(!dir.join("model.onnx").exists());
         assert!(!dir.join("model.onnx.part").exists());
         let _ = fs::remove_dir_all(&dir);
@@ -629,7 +666,10 @@ mod tests {
         let dir = temp_dir("cancel");
         let job = Job::new(m.download_bytes());
         job.cancel.store(true, Ordering::Relaxed);
-        assert_eq!(download_model(&dir, &m, &job), Err(DownloadError::Cancelled));
+        assert_eq!(
+            download_model(&dir, &m, &job),
+            Err(DownloadError::Cancelled)
+        );
         assert!(!dir.join("model.onnx").exists());
         assert!(dir.join("model.onnx.part").exists());
         let job = Job::new(m.download_bytes());
@@ -689,13 +729,22 @@ mod tests {
                 .unwrap();
         }
         let cache = IdleUnloadVectorCache::with_embedder(Box::new(Fake("old-model")));
-        assert_eq!(sync_embeddings(&store, &Fake("old-model"), 100).unwrap(), 40);
+        assert_eq!(
+            sync_embeddings(&store, &Fake("old-model"), 100).unwrap(),
+            40
+        );
         assert_eq!(embedding_progress(&store, "old-model").unwrap(), (0, 40));
         // Every vector belongs to the old model, so all 40 wait for the new one.
         assert_eq!(embedding_progress(&store, "new-model").unwrap(), (40, 40));
 
         activate(&store, &cache, Box::new(Fake("new-model"))).unwrap();
-        assert_eq!(store.get_setting(SETTING_EMBEDDING_MODEL).unwrap().as_deref(), Some("new-model"));
+        assert_eq!(
+            store
+                .get_setting(SETTING_EMBEDDING_MODEL)
+                .unwrap()
+                .as_deref(),
+            Some("new-model")
+        );
         assert_eq!(cache.stats().embed_model.as_deref(), Some("new-model"));
         let mut status = Value::Null;
         for _ in 0..200 {
@@ -707,7 +756,10 @@ mod tests {
         }
         assert_eq!(status["model"], "new-model");
         assert_eq!(status["running"], json!(false));
-        assert_eq!((status["done"].as_u64(), status["total"].as_u64()), (Some(40), Some(40)));
+        assert_eq!(
+            (status["done"].as_u64(), status["total"].as_u64()),
+            (Some(40), Some(40))
+        );
         assert_eq!(embedding_progress(&store, "new-model").unwrap(), (0, 40));
         drop(store);
         let _ = fs::remove_dir_all(&dir);
@@ -717,18 +769,47 @@ mod tests {
     fn actions_list_and_guard_downloads() {
         let store = FuliStore::open_in_memory().unwrap();
         let cache = IdleUnloadVectorCache::new();
-        let v = handle(&store, &cache, "embedding_models", &json!({})).unwrap().unwrap();
+        let v = handle(&store, &cache, "embedding_models", &json!({}))
+            .unwrap()
+            .unwrap();
         let models = v["models"].as_array().unwrap();
         assert_eq!(models.len(), REGISTRY.len());
-        assert!(models.iter().all(|m| m["note"].as_str().is_some_and(|s| !s.is_empty())));
+        assert!(
+            models
+                .iter()
+                .all(|m| m["note"].as_str().is_some_and(|s| !s.is_empty()))
+        );
         assert_eq!(models[0]["is_default"], json!(true));
         // Unknown model, and no data folder for an in-memory store.
-        assert!(handle(&store, &cache, "embedding_model_download", &json!({"id": "nope"})).unwrap().is_err());
-        let err = handle(&store, &cache, "embedding_model_download", &json!({"id": DEFAULT_MODEL_ID}))
+        assert!(
+            handle(
+                &store,
+                &cache,
+                "embedding_model_download",
+                &json!({"id": "nope"})
+            )
             .unwrap()
-            .unwrap_err();
+            .is_err()
+        );
+        let err = handle(
+            &store,
+            &cache,
+            "embedding_model_download",
+            &json!({"id": DEFAULT_MODEL_ID}),
+        )
+        .unwrap()
+        .unwrap_err();
         assert!(err.to_string().contains("数据目录"));
-        assert!(handle(&store, &cache, "embedding_model_use", &json!({"id": "nope"})).unwrap().is_err());
+        assert!(
+            handle(
+                &store,
+                &cache,
+                "embedding_model_use",
+                &json!({"id": "nope"})
+            )
+            .unwrap()
+            .is_err()
+        );
         assert!(handle(&store, &cache, "something_else", &json!({})).is_none());
     }
 }

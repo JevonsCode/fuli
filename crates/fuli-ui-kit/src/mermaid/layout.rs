@@ -82,8 +82,7 @@ fn char_width(c: char) -> f32 {
         1.0
     } else if c == ' ' {
         0.32
-    } else if c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, 'm' | 'w' | '@' | '%')
-    {
+    } else if c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, 'm' | 'w' | '@' | '%') {
         0.66
     } else if c.is_ascii() {
         0.56
@@ -275,11 +274,14 @@ impl FlowCtx<'_> {
                 }
             }
         }
-        let pos_of: HashMap<Item, usize> = items.iter().enumerate().map(|(i, it)| (*it, i)).collect();
+        let pos_of: HashMap<Item, usize> =
+            items.iter().enumerate().map(|(i, it)| (*it, i)).collect();
         let mut edges = Vec::new();
         for e in &self.chart.edges {
-            let (Some(a), Some(b)) = (self.item_in(container, e.from), self.item_in(container, e.to))
-            else {
+            let (Some(a), Some(b)) = (
+                self.item_in(container, e.from),
+                self.item_in(container, e.to),
+            ) else {
                 continue;
             };
             if a == b {
@@ -317,10 +319,18 @@ impl FlowCtx<'_> {
                     let dx = x + (r.w - inner.w) / 2.0;
                     let dy = y + top;
                     sub.clusters.push((c, r));
-                    sub.nodes
-                        .extend(inner.nodes.into_iter().map(|(n, rr)| (n, rr.offset(dx, dy))));
-                    sub.clusters
-                        .extend(inner.clusters.into_iter().map(|(c, rr)| (c, rr.offset(dx, dy))));
+                    sub.nodes.extend(
+                        inner
+                            .nodes
+                            .into_iter()
+                            .map(|(n, rr)| (n, rr.offset(dx, dy))),
+                    );
+                    sub.clusters.extend(
+                        inner
+                            .clusters
+                            .into_iter()
+                            .map(|(c, rr)| (c, rr.offset(dx, dy))),
+                    );
                 }
             }
         }
@@ -331,7 +341,10 @@ impl FlowCtx<'_> {
 /// Midpoint of the neighbors' centers.
 fn mid_of(nb: &[usize], centers: &[f32]) -> Option<f32> {
     let lo = nb.iter().map(|&u| centers[u]).fold(f32::INFINITY, f32::min);
-    let hi = nb.iter().map(|&u| centers[u]).fold(f32::NEG_INFINITY, f32::max);
+    let hi = nb
+        .iter()
+        .map(|&u| centers[u])
+        .fold(f32::NEG_INFINITY, f32::max);
     lo.is_finite().then_some((lo + hi) / 2.0)
 }
 
@@ -380,7 +393,13 @@ fn layered(sizes: &[(f32, f32)], edges: &[(usize, usize, f32)], dir: Dir) -> (Ve
     }
     let dag: Vec<(usize, usize, f32)> = edges
         .iter()
-        .map(|&(a, b, l)| if back.contains(&(a, b)) { (b, a, l) } else { (a, b, l) })
+        .map(|&(a, b, l)| {
+            if back.contains(&(a, b)) {
+                (b, a, l)
+            } else {
+                (a, b, l)
+            }
+        })
         .collect();
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -420,7 +439,11 @@ fn layered(sizes: &[(f32, f32)], edges: &[(usize, usize, f32)], dir: Dir) -> (Ve
     renumber(&layers, &mut order);
     for sweep in 0..8 {
         let down = sweep % 2 == 0;
-        let range: Vec<usize> = if down { (1..ranks).collect() } else { (0..ranks.saturating_sub(1)).rev().collect() };
+        let range: Vec<usize> = if down {
+            (1..ranks).collect()
+        } else {
+            (0..ranks.saturating_sub(1)).rev().collect()
+        };
         for r in range {
             let mut keyed: Vec<(f32, usize)> = layers[r]
                 .iter()
@@ -464,12 +487,24 @@ fn layered(sizes: &[(f32, f32)], edges: &[(usize, usize, f32)], dir: Dir) -> (Ve
     let place = |l: &[usize], desired: &dyn Fn(usize) -> Option<f32>, cpos: &mut Vec<f32>| {
         let mut prev_right = f32::NEG_INFINITY;
         // Span of wanted centers vs span of placed centers (items that want something).
-        let (mut d_lo, mut d_hi, mut a_lo, mut a_hi) =
-            (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        let (mut d_lo, mut d_hi, mut a_lo, mut a_hi) = (
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        );
         for &v in l {
             let half = cross(v) / 2.0;
-            let want = desired(v).unwrap_or(if prev_right.is_finite() { prev_right + ITEM_GAP + half } else { half });
-            let lo = if prev_right.is_finite() { prev_right + ITEM_GAP + half } else { f32::NEG_INFINITY };
+            let want = desired(v).unwrap_or(if prev_right.is_finite() {
+                prev_right + ITEM_GAP + half
+            } else {
+                half
+            });
+            let lo = if prev_right.is_finite() {
+                prev_right + ITEM_GAP + half
+            } else {
+                f32::NEG_INFINITY
+            };
             let c = want.max(lo);
             if let Some(d) = desired(v) {
                 d_lo = d_lo.min(d);
@@ -488,11 +523,11 @@ fn layered(sizes: &[(f32, f32)], edges: &[(usize, usize, f32)], dir: Dir) -> (Ve
         }
     };
     place(&layers[0], &|_| None, &mut cpos);
-    for r in 1..ranks {
+    for layer in layers.iter().take(ranks).skip(1) {
         let snapshot = cpos.clone();
         let preds_ref = &preds;
         place(
-            &layers[r],
+            layer,
             &|v| {
                 let p = &preds_ref[v];
                 mid_of(p, &snapshot)
@@ -515,8 +550,12 @@ fn layered(sizes: &[(f32, f32)], edges: &[(usize, usize, f32)], dir: Dir) -> (Ve
             );
         }
     }
-    let min_cross = (0..n).map(|v| cpos[v] - cross(v) / 2.0).fold(f32::INFINITY, f32::min);
-    let total_cross = (0..n).map(|v| cpos[v] + cross(v) / 2.0 - min_cross).fold(0.0, f32::max);
+    let min_cross = (0..n)
+        .map(|v| cpos[v] - cross(v) / 2.0)
+        .fold(f32::INFINITY, f32::min);
+    let total_cross = (0..n)
+        .map(|v| cpos[v] + cross(v) / 2.0 - min_cross)
+        .fold(0.0, f32::max);
 
     let mut positions = vec![(0.0, 0.0); n];
     for v in 0..n {
@@ -632,7 +671,9 @@ fn detour(c: [Pt; 4], dir: Dir, nodes: &[Rect], from: EndRef, to: EndRef) -> [Pt
 }
 
 fn curve_bounds(c: &[Pt; 4]) -> (f32, f32) {
-    (0..=16).map(|k| bezier_at(c, k as f32 / 16.0)).fold((0.0, 0.0), |acc, p| (acc.0.max(p.0), acc.1.max(p.1)))
+    (0..=16)
+        .map(|k| bezier_at(c, k as f32 / 16.0))
+        .fold((0.0, 0.0), |acc, p| (acc.0.max(p.0), acc.1.max(p.1)))
 }
 
 pub fn layout_flow(chart: &Flowchart) -> FlowLayout {
@@ -681,14 +722,27 @@ pub fn layout_flow(chart: &Flowchart) -> FlowLayout {
     let mut height = root.h + MARGIN * 2.0;
     // Several edges between the same two boxes (A→B and B→A) bow apart so their lines
     // and labels stay readable.
-    let pair = |e: &FlowEdge| if e.from <= e.to { (e.from, e.to) } else { (e.to, e.from) };
+    let pair = |e: &FlowEdge| {
+        if e.from <= e.to {
+            (e.from, e.to)
+        } else {
+            (e.to, e.from)
+        }
+    };
     let mut siblings: HashMap<(EndRef, EndRef), Vec<usize>> = HashMap::new();
     for (i, e) in chart.edges.iter().enumerate() {
         siblings.entry(pair(e)).or_default().push(i);
     }
     let mut edges = Vec::new();
     for (ei, e) in chart.edges.iter().enumerate() {
-        let FlowEdge { from, to, label, style, head, tail } = e.clone();
+        let FlowEdge {
+            from,
+            to,
+            label,
+            style,
+            head,
+            tail,
+        } = e.clone();
         let group = &siblings[&pair(e)];
         let bow = if group.len() > 1 && from != to {
             let k = group.iter().position(|&g| g == ei).unwrap_or(0) as f32;
@@ -699,7 +753,12 @@ pub fn layout_flow(chart: &Flowchart) -> FlowLayout {
         let (a, b) = (rect_of(from), rect_of(to));
         let curve = if from == to {
             let (x, y) = (a.right(), a.cy());
-            [(x, y - 6.0), (x + 34.0, y - 26.0), (x + 34.0, y + 26.0), (x, y + 6.0)]
+            [
+                (x, y - 6.0),
+                (x + 34.0, y - 26.0),
+                (x + 34.0, y + 26.0),
+                (x, y + 6.0),
+            ]
         } else {
             // Lowest common container decides the flow direction.
             let mut cont = match from {
@@ -728,7 +787,11 @@ pub fn layout_flow(chart: &Flowchart) -> FlowLayout {
         let label_rect = (!label.is_empty()).then(|| {
             let (lw, lines) = measure(&label, EDGE_MAX_TEXT);
             let (w, h) = (lw + 10.0, lines as f32 * LINE_H + 4.0);
-            let (mx, my) = if from == to { (a.right() + 38.0 + w / 2.0, a.cy()) } else { bezier_mid(&curve) };
+            let (mx, my) = if from == to {
+                (a.right() + 38.0 + w / 2.0, a.cy())
+            } else {
+                bezier_mid(&curve)
+            };
             Rect::new(mx - w / 2.0, my - h / 2.0, w, h)
         });
         let (cw, ch) = curve_bounds(&curve);
@@ -738,7 +801,16 @@ pub fn layout_flow(chart: &Flowchart) -> FlowLayout {
             width = width.max(r.right() + MARGIN);
             height = height.max(r.bottom() + MARGIN);
         }
-        edges.push(EdgeGeom { from, to, curve, style, head, tail, label, label_rect });
+        edges.push(EdgeGeom {
+            from,
+            to,
+            curve,
+            style,
+            head,
+            tail,
+            label,
+            label_rect,
+        });
     }
     let nodes = chart
         .nodes
@@ -761,10 +833,21 @@ pub fn layout_flow(chart: &Flowchart) -> FlowLayout {
         .clusters
         .iter()
         .enumerate()
-        .map(|(i, c)| ClusterBox { index: i, rect: cluster_rect[i], title: c.title.clone(), depth: depth(i) })
+        .map(|(i, c)| ClusterBox {
+            index: i,
+            rect: cluster_rect[i],
+            title: c.title.clone(),
+            depth: depth(i),
+        })
         .collect();
     clusters.sort_by_key(|c| c.depth);
-    FlowLayout { width: width.ceil(), height: height.ceil(), nodes, clusters, edges }
+    FlowLayout {
+        width: width.ceil(),
+        height: height.ceil(),
+        nodes,
+        clusters,
+        edges,
+    }
 }
 
 // ---------------------------------------------------------------- sequence
@@ -838,9 +921,17 @@ pub fn layout_sequence(seq: &Sequence) -> SeqLayout {
         head_w.push((w + 28.0).max(88.0));
         head_lines = head_lines.max(l);
     }
-    let head_h = head_lines as f32 * LINE_H + 18.0 + if seq.participants.iter().any(|p| p.actor) { 18.0 } else { 0.0 };
+    let head_h = head_lines as f32 * LINE_H
+        + 18.0
+        + if seq.participants.iter().any(|p| p.actor) {
+            18.0
+        } else {
+            0.0
+        };
     let num_w = if seq.autonumber { 24.0 } else { 0.0 };
-    let mut gaps: Vec<f32> = (0..n.saturating_sub(1)).map(|i| (head_w[i] + head_w[i + 1]) / 2.0 + 30.0).collect();
+    let mut gaps: Vec<f32> = (0..n.saturating_sub(1))
+        .map(|i| (head_w[i] + head_w[i + 1]) / 2.0 + 30.0)
+        .collect();
     let mut right_extra: f32 = 0.0;
     for it in &seq.items {
         if let SeqItem::Message { from, to, text, .. } = it {
@@ -895,7 +986,13 @@ pub fn layout_sequence(seq: &Sequence) -> SeqLayout {
     };
     for it in &seq.items {
         match it {
-            SeqItem::Message { from, to, text, dashed, head } => {
+            SeqItem::Message {
+                from,
+                to,
+                text,
+                dashed,
+                head,
+            } => {
                 number += 1;
                 let (tw, lines) = measure(text, SEQ_TEXT);
                 let th = lines as f32 * LINE_H;
@@ -908,7 +1005,11 @@ pub fn layout_sequence(seq: &Sequence) -> SeqLayout {
                     Rect::new((x1 + x2) / 2.0 - w / 2.0, y, w, th)
                 };
                 let line_y = y + th + if text.is_empty() { 2.0 } else { 6.0 };
-                let (lo, hi) = if self_loop { (x1, text_rect.right()) } else { (x1.min(x2), x1.max(x2)) };
+                let (lo, hi) = if self_loop {
+                    (x1, text_rect.right())
+                } else {
+                    (x1.min(x2), x1.max(x2))
+                };
                 widen(&mut frames, lo, hi);
                 max_x = max_x.max(hi);
                 messages.push(SeqMessage {
@@ -944,7 +1045,10 @@ pub fn layout_sequence(seq: &Sequence) -> SeqLayout {
                 widen(&mut frames, rect.x, rect.right());
                 min_x = min_x.min(rect.x);
                 max_x = max_x.max(rect.right());
-                notes.push(SeqNote { rect, text: text.clone() });
+                notes.push(SeqNote {
+                    rect,
+                    text: text.clone(),
+                });
                 y += h + 14.0;
             }
             SeqItem::BlockStart { kind, label } => {
@@ -961,7 +1065,11 @@ pub fn layout_sequence(seq: &Sequence) -> SeqLayout {
             }
             SeqItem::BlockSection { label, kind } => {
                 if let Some(f) = frames.last_mut() {
-                    let text = if label.is_empty() { kind.clone() } else { label.clone() };
+                    let text = if label.is_empty() {
+                        kind.clone()
+                    } else {
+                        label.clone()
+                    };
                     f.sections.push((y, text));
                 }
                 y += 28.0;
@@ -969,7 +1077,11 @@ pub fn layout_sequence(seq: &Sequence) -> SeqLayout {
             SeqItem::BlockEnd => {
                 let Some(f) = frames.pop() else { continue };
                 let pad = 16.0 + 10.0 * f.nested as f32;
-                let (lo, hi) = if f.min_x.is_finite() { (f.min_x, f.max_x) } else { (cx[0], cx[n - 1]) };
+                let (lo, hi) = if f.min_x.is_finite() {
+                    (f.min_x, f.max_x)
+                } else {
+                    (cx[0], cx[n - 1])
+                };
                 let tab_w = text_width(&f.kind) + text_width(&f.label) + 40.0;
                 let w = (hi - lo + pad * 2.0).max(tab_w);
                 let rect = Rect::new(lo - pad, f.top, w, y + 6.0 - f.top);
@@ -980,7 +1092,12 @@ pub fn layout_sequence(seq: &Sequence) -> SeqLayout {
                     parent.min_x = parent.min_x.min(rect.x);
                     parent.max_x = parent.max_x.max(rect.right());
                 }
-                blocks.push(SeqBlock { rect, kind: f.kind, label: f.label, sections: f.sections });
+                blocks.push(SeqBlock {
+                    rect,
+                    kind: f.kind,
+                    label: f.label,
+                    sections: f.sections,
+                });
                 y += 16.0;
             }
         }
@@ -1055,7 +1172,13 @@ pub fn layout_pie(pie: &Pie) -> PieLayout {
             let share = if total > 0.0 { v / total } else { 0.0 };
             let start = a;
             a += (share as f32) * std::f32::consts::TAU;
-            PieSlice { label: label.clone(), value: *v, share, start, end: a }
+            PieSlice {
+                label: label.clone(),
+                value: *v,
+                share,
+                start,
+                end: a,
+            }
         })
         .collect::<Vec<_>>();
     let lx = MARGIN + radius * 2.0 + 28.0;
@@ -1063,7 +1186,16 @@ pub fn layout_pie(pie: &Pie) -> PieLayout {
     let legend_w = pie
         .slices
         .iter()
-        .map(|(l, v)| text_width(&format!("{l}  100.0%{}", if pie.show_data { format!(" ({v})") } else { String::new() })) + 26.0)
+        .map(|(l, v)| {
+            text_width(&format!(
+                "{l}  100.0%{}",
+                if pie.show_data {
+                    format!(" ({v})")
+                } else {
+                    String::new()
+                }
+            )) + 26.0
+        })
         .fold(0.0, f32::max);
     let rows_h = row * pie.slices.len() as f32;
     let height = (radius * 2.0).max(rows_h) + MARGIN * 2.0;
@@ -1087,7 +1219,9 @@ mod tests {
     use super::*;
 
     fn flow(src: &str) -> (Flowchart, FlowLayout) {
-        let Diagram::Flow(f) = parse(src).unwrap() else { panic!() };
+        let Diagram::Flow(f) = parse(src).unwrap() else {
+            panic!()
+        };
         let l = layout_flow(&f);
         (f, l)
     }
@@ -1096,7 +1230,12 @@ mod tests {
         for (i, a) in l.nodes.iter().enumerate() {
             assert!(a.rect.w > 0.0 && a.rect.h > 0.0);
             assert!(a.rect.x >= 0.0 && a.rect.y >= 0.0);
-            assert!(a.rect.right() <= l.width + 0.5 && a.rect.bottom() <= l.height + 0.5, "{a:?} outside {}x{}", l.width, l.height);
+            assert!(
+                a.rect.right() <= l.width + 0.5 && a.rect.bottom() <= l.height + 0.5,
+                "{a:?} outside {}x{}",
+                l.width,
+                l.height
+            );
             for b in &l.nodes[i + 1..] {
                 assert!(!a.rect.overlaps(&b.rect), "{a:?} overlaps {b:?}");
             }
@@ -1110,13 +1249,25 @@ mod tests {
             EndRef::Cluster(c) => l.clusters.iter().find(|b| b.index == c).unwrap().rect,
         };
         let on_border = |r: Rect, p: Pt| {
-            let inside = p.0 >= r.x - 0.6 && p.0 <= r.right() + 0.6 && p.1 >= r.y - 0.6 && p.1 <= r.bottom() + 0.6;
-            let edge = (p.0 - r.x).abs() < 0.6 || (p.0 - r.right()).abs() < 0.6 || (p.1 - r.y).abs() < 0.6 || (p.1 - r.bottom()).abs() < 0.6;
+            let inside = p.0 >= r.x - 0.6
+                && p.0 <= r.right() + 0.6
+                && p.1 >= r.y - 0.6
+                && p.1 <= r.bottom() + 0.6;
+            let edge = (p.0 - r.x).abs() < 0.6
+                || (p.0 - r.right()).abs() < 0.6
+                || (p.1 - r.y).abs() < 0.6
+                || (p.1 - r.bottom()).abs() < 0.6;
             inside && edge
         };
         for e in &l.edges {
-            assert!(on_border(rect(e.from), e.curve[0]), "edge start off its source: {e:?}");
-            assert!(on_border(rect(e.to), e.curve[3]), "edge end off its target: {e:?}");
+            assert!(
+                on_border(rect(e.from), e.curve[0]),
+                "edge start off its source: {e:?}"
+            );
+            assert!(
+                on_border(rect(e.to), e.curve[3]),
+                "edge end off its target: {e:?}"
+            );
         }
     }
 
@@ -1155,7 +1306,12 @@ mod tests {
                 assert!(r.right() <= l.width + 0.5 && r.bottom() <= l.height + 0.5);
                 for n in &l.nodes {
                     if e.from != e.to {
-                        assert!(!r.overlaps(&n.rect), "label {:?} sits on node {:?}", e.label, n.label);
+                        assert!(
+                            !r.overlaps(&n.rect),
+                            "label {:?} sits on node {:?}",
+                            e.label,
+                            n.label
+                        );
                     }
                 }
             }
@@ -1172,8 +1328,20 @@ mod tests {
         );
         assert_no_overlaps(&l);
         assert_edges_connect(&l);
-        let cr = |id: &str| l.clusters.iter().find(|c| f.clusters[c.index].id == id).unwrap().rect;
-        let nr = |id: &str| l.nodes.iter().find(|n| f.nodes[n.index].id == id).unwrap().rect;
+        let cr = |id: &str| {
+            l.clusters
+                .iter()
+                .find(|c| f.clusters[c.index].id == id)
+                .unwrap()
+                .rect
+        };
+        let nr = |id: &str| {
+            l.nodes
+                .iter()
+                .find(|n| f.nodes[n.index].id == id)
+                .unwrap()
+                .rect
+        };
         for (c, n) in [("UI", "W"), ("UI", "M"), ("D", "S"), ("D", "E"), ("D", "K")] {
             assert!(cr(c).contains(&nr(n)), "{n} outside {c}");
         }
@@ -1196,13 +1364,17 @@ mod tests {
         assert_edges_connect(&l);
         let root = l.nodes[0].rect;
         let kids: Vec<f32> = l.nodes[1..].iter().map(|n| n.rect.cx()).collect();
-        let mid = (kids.iter().cloned().fold(f32::INFINITY, f32::min) + kids.iter().cloned().fold(f32::NEG_INFINITY, f32::max)) / 2.0;
+        let mid = (kids.iter().cloned().fold(f32::INFINITY, f32::min)
+            + kids.iter().cloned().fold(f32::NEG_INFINITY, f32::max))
+            / 2.0;
         assert!((root.cx() - mid).abs() < 2.0, "root centered over children");
     }
 
     #[test]
     fn state_layout() {
-        let (_, l) = flow("stateDiagram-v2\n [*] --> 草稿\n 草稿 --> 审核 : 提交\n state 审核 {\n  [*] --> 等待\n  等待 --> 通过\n }\n 审核 --> [*]");
+        let (_, l) = flow(
+            "stateDiagram-v2\n [*] --> 草稿\n 草稿 --> 审核 : 提交\n state 审核 {\n  [*] --> 等待\n  等待 --> 通过\n }\n 审核 --> [*]",
+        );
         assert_no_overlaps(&l);
         assert_edges_connect(&l);
     }
@@ -1257,7 +1429,9 @@ mod tests {
 
     #[test]
     fn pie_angles_cover_the_circle() {
-        let Diagram::Pie(p) = parse("pie\n\"a\": 1\n\"b\": 3").unwrap() else { panic!() };
+        let Diagram::Pie(p) = parse("pie\n\"a\": 1\n\"b\": 3").unwrap() else {
+            panic!()
+        };
         let l = layout_pie(&p);
         assert!((l.slices[0].share - 0.25).abs() < 1e-9);
         assert!((l.slices[1].end - std::f32::consts::TAU).abs() < 1e-4);

@@ -27,8 +27,8 @@ use crate::providers::{
     client_options, normalize_client,
 };
 use crate::{
-    AskAgentInput, AskAgentPlan, NativeWakeCommand, PendingNativeWake, build_native_wake_command_opts,
-    prepare_ask_agent, resolve_wake_target, try_memory_fast_path,
+    AskAgentInput, AskAgentPlan, NativeWakeCommand, PendingNativeWake,
+    build_native_wake_command_opts, prepare_ask_agent, resolve_wake_target, try_memory_fast_path,
 };
 
 const ROUTE_HINTS_SETTING_KEY: &str = "concierge_route_hints";
@@ -763,7 +763,10 @@ pub fn preview_concierge_route(
                 "这条对话".to_string(),
                 SessionDecision {
                     resume: true,
-                    reason: format!("接着这条对话在 {} 里的上下文", client_display_name(&target_client)),
+                    reason: format!(
+                        "接着这条对话在 {} 里的上下文",
+                        client_display_name(&target_client)
+                    ),
                     chosen_by_user: false,
                 },
             ),
@@ -780,8 +783,7 @@ pub fn preview_concierge_route(
                 },
             ),
         }
-    } else if let Some(ref osid) =
-        req.override_session_id
+    } else if let Some(ref osid) = req.override_session_id
         && !osid.trim().is_empty()
         && osid != "*"
         && req.session_choice != Some(SessionChoice::New)
@@ -862,7 +864,8 @@ pub fn preview_concierge_route(
         ConciergeDispatchMode::MemoryAnswer
     } else if switched_from_client.is_some() {
         ConciergeDispatchMode::SwitchClientHandoff
-    } else if can_answer_from_memory && thread.is_none() && !looks_like_explicit_execution(&prompt) {
+    } else if can_answer_from_memory && thread.is_none() && !looks_like_explicit_execution(&prompt)
+    {
         ConciergeDispatchMode::MemoryAnswer
     } else if supports_native_cmd {
         ConciergeDispatchMode::ResumeLatestSession
@@ -1067,7 +1070,12 @@ pub fn build_thread_handoff_brief(
             lines.extend(turns);
         }
         if !t.files.is_empty() {
-            let shown: Vec<&str> = t.files.iter().take(HANDOFF_FILES).map(String::as_str).collect();
+            let shown: Vec<&str> = t
+                .files
+                .iter()
+                .take(HANDOFF_FILES)
+                .map(String::as_str)
+                .collect();
             lines.push(format!("• 动过的文件：{}", shown.join("、")));
         }
     }
@@ -1110,7 +1118,11 @@ pub fn prepare_concierge_dispatch(
     let question = if preview.attachments.is_empty() {
         question
     } else {
-        let list: Vec<String> = preview.attachments.iter().map(|a| format!("- {a}")).collect();
+        let list: Vec<String> = preview
+            .attachments
+            .iter()
+            .map(|a| format!("- {a}"))
+            .collect();
         format!("{question}\n\n附件（请直接打开看）：\n{}", list.join("\n"))
     };
 
@@ -1161,7 +1173,10 @@ pub fn prepare_concierge_dispatch(
             },
             timeout: std::time::Duration::from_millis(crate::MAX_WAKE_TIMEOUT_MS),
         };
-        return Ok(ConciergeDispatchPrep::Live(Box::new(LiveDispatch { pending, launch_req })));
+        return Ok(ConciergeDispatchPrep::Live(Box::new(LiveDispatch {
+            pending,
+            launch_req,
+        })));
     }
     let (allow_memory_fast_path, attempt_native_wake, allow_fresh_session) = match preview.mode {
         ConciergeDispatchMode::MemoryAnswer => (true, false, false),
@@ -1198,7 +1213,10 @@ pub fn prepare_concierge_dispatch(
 
 #[derive(Debug, Clone)]
 pub enum ConciergeDispatchPrep {
-    ImmediateOverview { exchange_id: String, answer: String },
+    ImmediateOverview {
+        exchange_id: String,
+        answer: String,
+    },
     Roundtable(Box<AskAgentPlan>),
     /// Run now through the client's adapter; answers to its questions come back while it runs.
     Live(Box<LiveDispatch>),
@@ -1219,7 +1237,11 @@ pub fn live_execution(t: &LiveTracker) -> crate::NativeWakeExecution {
         fallback_reason: if t.answer.is_some() {
             None
         } else {
-            Some(t.error.clone().unwrap_or_else(|| "native_cli_empty_output".into()))
+            Some(
+                t.error
+                    .clone()
+                    .unwrap_or_else(|| "native_cli_empty_output".into()),
+            )
         },
     }
 }
@@ -1232,7 +1254,8 @@ pub fn stage_attachments(data_dir: &Path, task_id: &str, files: &[String]) -> Ve
         .iter()
         .map(|f| {
             let src = Path::new(f);
-            let small = std::fs::metadata(src).is_ok_and(|m| m.is_file() && m.len() <= 20 * 1024 * 1024);
+            let small =
+                std::fs::metadata(src).is_ok_and(|m| m.is_file() && m.len() <= 20 * 1024 * 1024);
             let already = src.starts_with(data_dir.join("attachments"));
             let Some(name) = src.file_name() else {
                 return f.clone();
@@ -1301,10 +1324,13 @@ pub fn dispatch_start_words(p: &ConciergeRoutePreview) -> String {
     match p.mode {
         ConciergeDispatchMode::MemoryAnswer if p.is_global_overview => "正在汇总所有项目…".into(),
         ConciergeDispatchMode::MemoryAnswer => "在 FULI 记得的内容里找答案…".into(),
-        _ if !p.client_cli_available
-            || p.mode == ConciergeDispatchMode::QueueClientInbox =>
-        {
-            queued_words(agent, &p.target_client, p.client_cli_available, p.allow_write)
+        _ if !p.client_cli_available || p.mode == ConciergeDispatchMode::QueueClientInbox => {
+            queued_words(
+                agent,
+                &p.target_client,
+                p.client_cli_available,
+                p.allow_write,
+            )
         }
         ConciergeDispatchMode::SwitchClientHandoff => match p.switched_from_client.as_deref() {
             Some(from) => format!(
@@ -1313,21 +1339,28 @@ pub fn dispatch_start_words(p: &ConciergeRoutePreview) -> String {
             ),
             None => format!("已交给 {agent}，换到 {client} 来做（进度和规矩一起带过去了）"),
         },
-        _ if p.target_session_id == "*" => format!("已交给 {agent}，在 {client} 里开了个新对话来做"),
+        _ if p.target_session_id == "*" => {
+            format!("已交给 {agent}，在 {client} 里开了个新对话来做")
+        }
         _ => format!("已交给 {agent}，在 {client} 里接着上次的对话做"),
     }
 }
 
 /// Why it could not start right away and where the message waits instead.
-pub fn queued_words(agent: &str, client_id: &str, cli_available: bool, allow_write: bool) -> String {
+pub fn queued_words(
+    agent: &str,
+    client_id: &str,
+    cli_available: bool,
+    allow_write: bool,
+) -> String {
     let client = client_display_name(client_id);
     let later = format!("话已经留给 {agent}，下次你在 {client} 里说话时它会先看到。");
     if !cli_available {
         format!("电脑上没找到 {client}，没法马上开工。{later}")
-    } else if !allow_write
-        && adapter_for(client_id).is_some_and(|a| !a.capabilities().read_only)
-    {
-        format!("{client} 没有只看不改的模式，所以没马上开工。{later}想让它现在就做，打开「允许改」再发一次。")
+    } else if !allow_write && adapter_for(client_id).is_some_and(|a| !a.capabilities().read_only) {
+        format!(
+            "{client} 没有只看不改的模式，所以没马上开工。{later}想让它现在就做，打开「允许改」再发一次。"
+        )
     } else {
         format!("{client} 现在没法直接叫起来。{later}")
     }
@@ -1350,7 +1383,10 @@ pub fn run_failed_words(client_id: &str, reason: Option<&str>) -> String {
             if detail.is_empty() {
                 "中途出错停下了".to_string()
             } else {
-                format!("中途出错停下了：{}", detail.chars().take(80).collect::<String>())
+                format!(
+                    "中途出错停下了：{}",
+                    detail.chars().take(80).collect::<String>()
+                )
             }
         }
         _ => "没做完".to_string(),
@@ -1361,8 +1397,15 @@ pub fn run_failed_words(client_id: &str, reason: Option<&str>) -> String {
 /// A read-only run stopped because it wanted to change something, e.g.
 /// "Codex 想改文件，现在是只看不改，没有放行".
 pub fn refused_words(client_id: &str, denied: &[String]) -> String {
-    let what = if denied.is_empty() { "做改动".to_string() } else { denied.join("、") };
-    format!("{} 想{what}，现在是只看不改，没有放行", client_display_name(client_id))
+    let what = if denied.is_empty() {
+        "做改动".to_string()
+    } else {
+        denied.join("、")
+    };
+    format!(
+        "{} 想{what}，现在是只看不改，没有放行",
+        client_display_name(client_id)
+    )
 }
 
 /// Status line when FULI answered from what it already knows.
@@ -1457,9 +1500,7 @@ fn score_bot_candidates(
             signal += tag_points;
             explicit = true;
             reasons.push(format!("你点名了「{}」", ledger.agent_name));
-        } else if let Some((_, shown)) = names
-            .iter()
-            .find(|(n, _)| contains_term(&prompt_lower, n))
+        } else if let Some((_, shown)) = names.iter().find(|(n, _)| contains_term(&prompt_lower, n))
         {
             // The full name scores above one of its parts, so "FULI 官网" beats "FULI".
             signal += if *shown == ledger.agent_name { 70 } else { 60 };
@@ -1731,8 +1772,21 @@ fn explicit_project_tags(prompt: &str) -> Vec<String> {
                 && !chars[end].is_whitespace()
                 && !matches!(
                     chars[end],
-                    '#' | '@' | '＃' | '＠' | ',' | '，' | '.' | '。' | '!' | '！' | '?' | '？'
-                        | ':' | '：' | ';' | '；'
+                    '#' | '@'
+                        | '＃'
+                        | '＠'
+                        | ','
+                        | '，'
+                        | '.'
+                        | '。'
+                        | '!'
+                        | '！'
+                        | '?'
+                        | '？'
+                        | ':'
+                        | '：'
+                        | ';'
+                        | '；'
                 )
             {
                 end += 1;
@@ -1832,30 +1886,28 @@ fn choose_client(
         let why = format!("这条对话在 {} 里做", client_display_name(&c));
         return (c, why);
     }
+    // Automatic guesses below skip clients this computer does not have.
     if let Some(s) = latest {
         let c = normalize_client_name(&s.client_id);
-        let why = format!("这个项目上次在 {} 里做的", client_display_name(&c));
-        return (c, why);
+        if installed(&c) {
+            let why = format!("这个项目上次在 {} 里做的", client_display_name(&c));
+            return (c, why);
+        }
     }
     if let Some(c) = req
         .default_client
         .as_deref()
         .filter(|s| !s.trim().is_empty() && *s != "auto")
     {
+        // Set by the person in settings: honoured even when not detected here.
         let c = normalize_client_name(c);
         let why = format!("默认用 {}", client_display_name(&c));
         return (c, why);
     }
     if let Some(a) = adapters().iter().find(|a| installed(a.id())) {
-        return (
-            a.id().to_string(),
-            format!("电脑上装了 {}", a.name()),
-        );
+        return (a.id().to_string(), format!("电脑上装了 {}", a.name()));
     }
-    (
-        "claude-code".to_string(),
-        "默认用 Claude Code".to_string(),
-    )
+    ("claude-code".to_string(), "默认用 Claude Code".to_string())
 }
 
 /// Resume when the person says so, the last talk was a moment ago, or it is the same topic and
@@ -1891,11 +1943,26 @@ pub fn decide_session(
 
     let lower = prompt.to_lowercase();
     const NEW_WORDS: &[&str] = &[
-        "新开", "新对话", "新会话", "重新开始", "从头", "另起", "新任务", "new session",
-        "start over", "from scratch",
+        "新开",
+        "新对话",
+        "新会话",
+        "重新开始",
+        "从头",
+        "另起",
+        "新任务",
+        "new session",
+        "start over",
+        "from scratch",
     ];
     const CONTINUE_WORDS: &[&str] = &[
-        "继续", "接着", "刚才", "上次", "还是那个", "follow up", "follow-up", "continue",
+        "继续",
+        "接着",
+        "刚才",
+        "上次",
+        "还是那个",
+        "follow up",
+        "follow-up",
+        "continue",
     ];
     if NEW_WORDS.iter().any(|w| lower.contains(w)) {
         return decided(false, "你说要重新开始，开个新对话".into(), false);
@@ -1982,8 +2049,22 @@ fn detect_client_mention(prompt: &str) -> Option<String> {
         ("pi", "pi"),
     ];
     const LEAD_INS: &[&str] = &[
-        "切换到", "切到", "换成", "换到", "改用", "交给", "让", "用", "在", "去", "到", "use",
-        "with", "via", "in", "to",
+        "切换到",
+        "切到",
+        "换成",
+        "换到",
+        "改用",
+        "交给",
+        "让",
+        "用",
+        "在",
+        "去",
+        "到",
+        "use",
+        "with",
+        "via",
+        "in",
+        "to",
     ];
     let lower = prompt.to_lowercase();
     let mut best: Option<(usize, &str)> = None;
@@ -2022,6 +2103,91 @@ fn normalize_client_name(raw: &str) -> String {
     normalize_client(raw)
 }
 
+/// Rebuild the concierge conversation after a restart from what it already stored: every
+/// dispatch writes one roundtable exchange from `fuli-concierge`. Newest first, like the
+/// live list.
+pub fn restore_concierge_tasks(store: &FuliStore, limit: usize) -> StoreResult<Vec<ConciergeTask>> {
+    let exchanges = store.list_roundtable_exchanges(None, None, false, limit * 8)?;
+    let mut out = Vec::new();
+    for ex in exchanges
+        .into_iter()
+        .filter(|e| e.from_client == "fuli-concierge")
+        .take(limit)
+    {
+        let is_overview = ex.to_client == "fuli-concierge";
+        let agent_name = match ex.agent_id.as_deref() {
+            Some(id) => store
+                .get_agent(id)?
+                .map(|a| a.name)
+                .unwrap_or_else(|| "FULI Bot".to_string()),
+            None if is_overview => "全局所有项目".to_string(),
+            None => "FULI Bot".to_string(),
+        };
+        // A hand-off question carries the brief first; show only what the person typed.
+        let prompt = ex
+            .question
+            .rsplit_once("[用户新指令]\n")
+            .map(|(_, own)| own.to_string())
+            .unwrap_or_else(|| ex.question.clone());
+        let client = client_display_name(&ex.to_client);
+        let (status, step_label, mode) = match ex.wake_status {
+            WakeStatus::WokenReplied if is_overview => (
+                ConciergeTaskStatus::Completed,
+                "大管家已汇总全部项目与会话实况（0 Token）".to_string(),
+                ConciergeDispatchMode::MemoryAnswer,
+            ),
+            WakeStatus::WokenReplied => (
+                ConciergeTaskStatus::Completed,
+                format!("{client} 已回复"),
+                ConciergeDispatchMode::ResumeLatestSession,
+            ),
+            WakeStatus::QueuedInbox => (
+                ConciergeTaskStatus::NeedsAttention,
+                format!("已送到 {client} 收件箱，下轮对话时带上"),
+                ConciergeDispatchMode::QueueClientInbox,
+            ),
+            WakeStatus::Failed => (
+                ConciergeTaskStatus::Failed,
+                if ex.fail_reason.is_empty() {
+                    format!("{client} 没能完成")
+                } else {
+                    format!("{client} 没能完成：{}", ex.fail_reason)
+                },
+                ConciergeDispatchMode::ResumeLatestSession,
+            ),
+        };
+        out.push(ConciergeTask {
+            id: ex.id.clone(),
+            prompt,
+            agent_id: ex.agent_id.clone(),
+            agent_name,
+            target_client: ex.to_client.clone(),
+            target_session_id: ex.to_session_id.clone(),
+            switched_from_client: None,
+            mode,
+            status,
+            step_label,
+            result_preview: ex.answer.clone(),
+            // Each restored exchange is its own thread: the turn grouping lived in memory.
+            thread_id: ex.id.clone(),
+            exchange_id: Some(ex.id),
+            was_corrected: false,
+            started_at: ex.created_at,
+            finished_at: ex.answered_at,
+            elapsed_ms: 0,
+            attachments: Vec::new(),
+            blocked_actions: Vec::new(),
+            one_off: false,
+            live: LiveState::default(),
+            blocked_on: None,
+            pending_ask: None,
+            steps: Vec::new(),
+            files_touched: Vec::new(),
+        });
+    }
+    Ok(out)
+}
+
 pub fn client_display_name(client: &str) -> &'static str {
     match adapter_for(client) {
         Some(a) => a.name(),
@@ -2033,16 +2199,29 @@ pub fn client_display_name(client: &str) -> &'static str {
 /// "这条用 Codex" / "这次用 Kiro": only this message goes there; the thread keeps its client.
 pub fn detect_one_off(prompt: &str) -> Option<String> {
     const ONE_OFF: &[&str] = &[
-        "这条用", "这条让", "这条交给", "这次用", "这次让", "这次交给", "这一条用", "只这条用",
-        "就这条用", "this one with", "just this once with",
+        "这条用",
+        "这条让",
+        "这条交给",
+        "这次用",
+        "这次让",
+        "这次交给",
+        "这一条用",
+        "只这条用",
+        "就这条用",
+        "this one with",
+        "just this once with",
     ];
     let lower = prompt.to_lowercase();
     ONE_OFF.iter().find_map(|lead| {
         let at = lower.find(lead)?;
         let rest = &lower[at + lead.len()..];
         // The client named right after the lead-in, as `detect_client_mention` reads it.
-        detect_client_mention(&format!("用 {}", rest.trim_start()))
-            .filter(|_| rest.trim_start().chars().next().is_some_and(|c| c.is_ascii_alphabetic()))
+        detect_client_mention(&format!("用 {}", rest.trim_start())).filter(|_| {
+            rest.trim_start()
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        })
     })
 }
 
@@ -2331,15 +2510,34 @@ mod tests {
         let fuli = store
             .create_agent("复利 (Fuli)", "个人知识库", "zh-CN", "")
             .unwrap();
-        let shop = store.create_agent("shop-web", "电商前端", "zh-CN", "").unwrap();
-        store
-            .upsert_session("codex", "s-fuli", Some(&fuli.id), None, "t:/a/fuli", Some("x"))
+        let shop = store
+            .create_agent("shop-web", "电商前端", "zh-CN", "")
             .unwrap();
         store
-            .upsert_session("claude-code", "s-shop", Some(&shop.id), None, "t:/a/shop", Some("y"))
+            .upsert_session(
+                "codex",
+                "s-fuli",
+                Some(&fuli.id),
+                None,
+                "t:/a/fuli",
+                Some("x"),
+            )
+            .unwrap();
+        store
+            .upsert_session(
+                "claude-code",
+                "s-shop",
+                Some(&shop.id),
+                None,
+                "t:/a/shop",
+                Some("y"),
+            )
             .unwrap();
         // shop-web is the freshest project, so recency alone would pick it.
-        assert_eq!(build_bot_session_ledgers(&store).unwrap()[0].agent_id, shop.id);
+        assert_eq!(
+            build_bot_session_ledgers(&store).unwrap()[0].agent_id,
+            shop.id
+        );
 
         let p = ask(&store, "FULI 在做什么现在");
         assert_eq!(p.selected_agent_id.as_deref(), Some(fuli.id.as_str()));
@@ -2349,8 +2547,14 @@ mod tests {
         assert_eq!(p.target_client, "codex");
         assert_eq!(p.client_reason, "这个项目上次在 Codex 里做的");
         // The Chinese name and the repo folder work too.
-        assert_eq!(ask(&store, "复利最近的进展").selected_agent_id, Some(fuli.id.clone()));
-        assert_eq!(ask(&store, "看下 shop 目录").selected_agent_id, Some(shop.id.clone()));
+        assert_eq!(
+            ask(&store, "复利最近的进展").selected_agent_id,
+            Some(fuli.id.clone())
+        );
+        assert_eq!(
+            ask(&store, "看下 shop 目录").selected_agent_id,
+            Some(shop.id.clone())
+        );
     }
 
     #[test]
@@ -2372,7 +2576,12 @@ mod tests {
         let store = FuliStore::open_in_memory().unwrap();
         let shop = store.create_agent("shop-web", "", "zh-CN", "").unwrap();
         let _fuli = store.create_agent("复利 (Fuli)", "", "zh-CN", "").unwrap();
-        add_fact(&store, &shop.id, "结账页优惠券弹窗", "优惠券弹窗在结账页底部弹出");
+        add_fact(
+            &store,
+            &shop.id,
+            "结账页优惠券弹窗",
+            "优惠券弹窗在结账页底部弹出",
+        );
         let p = ask(&store, "优惠券弹窗又挡住结账按钮了");
         assert_eq!(p.selected_agent_id.as_deref(), Some(shop.id.as_str()));
         assert!(p.reason.contains("优惠券弹窗"), "{}", p.reason);
@@ -2390,7 +2599,11 @@ mod tests {
         let p = ask(&store, "登录页又报错了");
         assert!(p.needs_choice, "two projects know about it equally");
         assert!(p.candidate_bots.len() <= 3);
-        let ids: Vec<_> = p.candidate_bots.iter().map(|c| c.agent_id.as_str()).collect();
+        let ids: Vec<_> = p
+            .candidate_bots
+            .iter()
+            .map(|c| c.agent_id.as_str())
+            .collect();
         assert!(ids.contains(&a.id.as_str()) && ids.contains(&b.id.as_str()));
 
         let p = ask(&store, "帮我看看天气");
@@ -2421,19 +2634,43 @@ mod tests {
         let none = |_: &str| false;
         let only_codex = |c: &str| c == "codex";
 
-        let (c, why) = choose_client(&req(None, None), "用 Codex 把测试补上", None, Some(&latest), none);
+        let (c, why) = choose_client(
+            &req(None, None),
+            "用 Codex 把测试补上",
+            None,
+            Some(&latest),
+            none,
+        );
         assert_eq!((c.as_str(), why.as_str()), ("codex", "你说了用 Codex"));
         // A bare mention is not a request to run there.
-        let (c, _) = choose_client(&req(None, None), "Cursor 的光标样式不对", None, Some(&latest), none);
+        let (c, _) = choose_client(
+            &req(None, None),
+            "Cursor 的光标样式不对",
+            None,
+            Some(&latest),
+            none,
+        );
         assert_eq!(c, "claude-code");
-        let (c, _) = choose_client(&req(Some("opencode"), None), "用 codex", None, Some(&latest), none);
+        let (c, _) = choose_client(
+            &req(Some("opencode"), None),
+            "用 codex",
+            None,
+            Some(&latest),
+            none,
+        );
         assert_eq!(c, "opencode", "a pick in the dropdown wins");
         let (c, why) = choose_client(&req(None, Some("codex")), "修一下", None, None, none);
         assert_eq!((c.as_str(), why.as_str()), ("codex", "默认用 Codex"));
         let (c, why) = choose_client(&req(None, None), "修一下", None, None, only_codex);
         assert_eq!((c.as_str(), why.as_str()), ("codex", "电脑上装了 Codex"));
-        assert_eq!(detect_client_mention("切到 claude code 继续"), Some("claude-code".into()));
-        assert_eq!(detect_client_mention("use cursor for this"), Some("cursor".into()));
+        assert_eq!(
+            detect_client_mention("切到 claude code 继续"),
+            Some("claude-code".into())
+        );
+        assert_eq!(
+            detect_client_mention("use cursor for this"),
+            Some("cursor".into())
+        );
         assert_eq!(detect_client_mention("codex 的输出格式"), None);
     }
 
@@ -2454,7 +2691,11 @@ mod tests {
 
         let recent = sess(1, "修登录页");
         let d = decide("顺便把按钮颜色也改了", Some(&recent), None, None);
-        assert!(d.resume && d.reason.contains("1 小时前刚聊过"), "{}", d.reason);
+        assert!(
+            d.resume && d.reason.contains("1 小时前刚聊过"),
+            "{}",
+            d.reason
+        );
 
         let old_same = sess(72, "圆桌三级路由调试");
         let d = decide("圆桌路由还有个问题", Some(&old_same), None, None);
@@ -2472,9 +2713,19 @@ mod tests {
         let d = decide("新开一个对话做这个", Some(&recent), None, None);
         assert!(!d.resume);
 
-        let d = decide("顺便改个颜色", Some(&recent), None, Some(SessionChoice::New));
+        let d = decide(
+            "顺便改个颜色",
+            Some(&recent),
+            None,
+            Some(SessionChoice::New),
+        );
         assert!(!d.resume && d.chosen_by_user);
-        let d = decide("帮我设计个新图标", Some(&stale), None, Some(SessionChoice::Resume));
+        let d = decide(
+            "帮我设计个新图标",
+            Some(&stale),
+            None,
+            Some(SessionChoice::Resume),
+        );
         assert!(d.resume && d.chosen_by_user);
         let d = decide("随便", None, None, None);
         assert!(!d.resume && d.reason.contains("还没聊过"));
@@ -2485,7 +2736,14 @@ mod tests {
         let store = FuliStore::open_in_memory().unwrap();
         let fuli = store.create_agent("复利 (Fuli)", "", "zh-CN", "").unwrap();
         store
-            .upsert_session("claude-code", "s-9", Some(&fuli.id), None, "t:/a/fuli", Some("x"))
+            .upsert_session(
+                "claude-code",
+                "s-9",
+                Some(&fuli.id),
+                None,
+                "t:/a/fuli",
+                Some("x"),
+            )
             .unwrap();
         let mut p = ask(&store, "复利 再跑一遍测试");
         assert_eq!(p.target_session_id, "s-9", "talked a moment ago: resume");
@@ -2512,7 +2770,10 @@ mod tests {
 
         p.client_cli_available = false;
         let words = dispatch_start_words(&p);
-        assert!(words.contains("电脑上没找到 Claude Code") && words.contains("下次"), "{words}");
+        assert!(
+            words.contains("电脑上没找到 Claude Code") && words.contains("下次"),
+            "{words}"
+        );
         for w in [
             dispatch_start_words(&p),
             run_failed_words("codex", Some("exit_1:boom")),
@@ -2612,16 +2873,28 @@ read eof"#,
         let (live, outcome) = run("claude-code");
         assert_eq!(live, vec!["正在看 main.rs".to_string()]);
         let sent = std::fs::read_to_string(bin.join("prompt.txt")).unwrap();
-        assert!(sent.contains(r#""type":"user""#) && sent.contains("检查一下构建"), "{sent}");
+        assert!(
+            sent.contains(r#""type":"user""#) && sent.contains("检查一下构建"),
+            "{sent}"
+        );
         assert_eq!(outcome.exchange.answer.as_deref(), Some("看完了，一切正常"));
         assert_eq!(outcome.exchange.wake_status, WakeStatus::WokenReplied);
         assert_eq!(outcome.captured_session_id.as_deref(), Some("fake-s1"));
         let ran_in = std::fs::read_to_string(bin.join("cwd.txt")).unwrap();
         assert!(ran_in.trim().ends_with("project"), "ran in {ran_in}");
-        assert!(store.get_session("claude-code", "fake-s1").unwrap().is_some());
+        assert!(
+            store
+                .get_session("claude-code", "fake-s1")
+                .unwrap()
+                .is_some()
+        );
 
         let (_, failed) = run("codex");
-        assert_eq!(failed.exchange.wake_status, WakeStatus::Failed, "not left in the inbox");
+        assert_eq!(
+            failed.exchange.wake_status,
+            WakeStatus::Failed,
+            "not left in the inbox"
+        );
         let words = run_failed_words("codex", failed.fallback_reason.as_deref());
         assert!(words.contains("出错") && words.contains("boom"), "{words}");
 
@@ -2631,12 +2904,27 @@ read eof"#,
 
     fn thread_store() -> (FuliStore, String) {
         let store = FuliStore::open_in_memory().unwrap();
-        let bot = store.create_agent("FULI", "Rust 桌面内核", "zh-CN", "").unwrap();
-        store
-            .bind_agent(&bot.id, BindingKind::DirPath, "t:/workspace/fuli", BindingRole::Own, "next")
+        let bot = store
+            .create_agent("FULI", "Rust 桌面内核", "zh-CN", "")
             .unwrap();
         store
-            .upsert_session("claude-code", "sess-cc-1", Some(&bot.id), None, "t:/workspace/fuli", Some("登录"))
+            .bind_agent(
+                &bot.id,
+                BindingKind::DirPath,
+                "t:/workspace/fuli",
+                BindingRole::Own,
+                "next",
+            )
+            .unwrap();
+        store
+            .upsert_session(
+                "claude-code",
+                "sess-cc-1",
+                Some(&bot.id),
+                None,
+                "t:/workspace/fuli",
+                Some("登录"),
+            )
             .unwrap();
         (store, bot.id)
     }
@@ -2684,21 +2972,43 @@ read eof"#,
         // Switch the thread to Codex: same conversation, new client, compact handoff.
         let ctx = thread_context(&tasks, "t1").unwrap();
         assert_eq!(ctx.client.as_deref(), Some("claude-code"));
-        assert_eq!(ctx.sessions.get("claude-code").map(String::as_str), Some("sess-cc-1"));
+        assert_eq!(
+            ctx.sessions.get("claude-code").map(String::as_str),
+            Some("sess-cc-1")
+        );
         let mut req = base("再补个单测");
         req.override_client = Some("codex".into());
         req.thread = Some(ctx);
-        let (p2, mut t2) = turn_in(&store, "t2", req, "th-codex-1", "补好了", &["tests/auth.rs"]);
+        let (p2, mut t2) = turn_in(
+            &store,
+            "t2",
+            req,
+            "th-codex-1",
+            "补好了",
+            &["tests/auth.rs"],
+        );
         assert_eq!(p2.target_client, "codex");
         assert_eq!(p2.switched_from_client.as_deref(), Some("claude-code"));
         assert_eq!(p2.mode, ConciergeDispatchMode::SwitchClientHandoff);
-        assert_eq!(p2.target_session_id, "*", "Codex has not seen this thread yet");
+        assert_eq!(
+            p2.target_session_id, "*",
+            "Codex has not seen this thread yet"
+        );
         assert_eq!(t2.thread_id, "t1", "still the same thread");
         let brief = p2.handoff_brief_preview.as_deref().unwrap();
         assert!(brief.contains("从 Claude Code 切换至 Codex"), "{brief}");
-        assert!(brief.contains("修一下登录 bug") && brief.contains("改了 auth.rs"), "{brief}");
-        assert!(brief.contains("src/auth.rs"), "files touched are listed: {brief}");
-        assert!(!brief.contains("RAW-LOG"), "no raw transcript dump: {brief}");
+        assert!(
+            brief.contains("修一下登录 bug") && brief.contains("改了 auth.rs"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("src/auth.rs"),
+            "files touched are listed: {brief}"
+        );
+        assert!(
+            !brief.contains("RAW-LOG"),
+            "no raw transcript dump: {brief}"
+        );
         assert_eq!(
             dispatch_start_words(&p2),
             "从 Claude Code 换到 Codex 接着做（进度和规矩一起带过去了）"
@@ -2727,7 +3037,11 @@ read eof"#,
         assert_eq!(p4.switched_from_client.as_deref(), Some("codex"));
         tasks.insert(0, t4);
         let ctx = thread_context(&tasks, "t1").unwrap();
-        assert_eq!(ctx.client.as_deref(), Some("codex"), "the thread stays with Codex");
+        assert_eq!(
+            ctx.client.as_deref(),
+            Some("codex"),
+            "the thread stays with Codex"
+        );
         assert_eq!(ctx.last_client.as_deref(), Some("claude-code"));
         assert_eq!(ctx.turns.len(), 3);
         assert_eq!(ctx.files, ["tests/auth.rs", "src/auth.rs"]);
@@ -2750,10 +3064,16 @@ read eof"#,
         });
         let mut p = preview_concierge_route(&store, None, &req).unwrap();
         p.client_cli_available = true;
-        let ConciergeDispatchPrep::Live(live) = prepare_concierge_dispatch(&store, None, &p).unwrap() else {
+        let ConciergeDispatchPrep::Live(live) =
+            prepare_concierge_dispatch(&store, None, &p).unwrap()
+        else {
             panic!("an installed client runs live");
         };
-        assert!(live.launch_req.prompt.starts_with("[FULI 跨客户端接力简报]"));
+        assert!(
+            live.launch_req
+                .prompt
+                .starts_with("[FULI 跨客户端接力简报]")
+        );
         assert!(live.launch_req.prompt.ends_with("[用户新指令]\n接着做"));
         assert_eq!(live.launch_req.cwd.as_deref(), Some("t:/workspace/fuli"));
         assert!(!live.launch_req.allow_write);
@@ -2768,10 +3088,17 @@ read eof"#,
 
     #[test]
     fn one_off_needs_a_client_name_right_after_the_lead_in() {
-        assert_eq!(detect_one_off("这条用 Codex 跑一下").as_deref(), Some("codex"));
+        assert_eq!(
+            detect_one_off("这条用 Codex 跑一下").as_deref(),
+            Some("codex")
+        );
         assert_eq!(detect_one_off("这次让kiro看看").as_deref(), Some("kiro"));
         assert_eq!(detect_one_off("这条用的是什么库"), None);
-        assert_eq!(detect_one_off("用 Codex 跑一下"), None, "a plain mention switches the thread");
+        assert_eq!(
+            detect_one_off("用 Codex 跑一下"),
+            None,
+            "a plain mention switches the thread"
+        );
     }
 
     #[test]
@@ -2789,7 +3116,10 @@ read eof"#,
         .unwrap();
         assert_eq!(p.target_client, "pi");
         let ids: Vec<_> = p.client_options.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["claude-code", "codex", "opencode", "cursor", "kiro", "pi"]);
+        assert_eq!(
+            ids,
+            ["claude-code", "codex", "opencode", "cursor", "kiro", "pi"]
+        );
         assert_eq!(client_display_name("kiro-cli"), "Kiro");
         assert_eq!(client_display_name("fuli-concierge"), "FULI 大管家");
     }
@@ -2803,13 +3133,83 @@ read eof"#,
         let src = outside.join("shot.png");
         std::fs::write(&src, b"png").unwrap();
         let data = root.join("data");
-        let staged = stage_attachments(&data, "task-1", &[src.display().to_string(), "/nope/x.md".into()]);
-        assert_eq!(staged[0], data.join("attachments/task-1/shot.png").display().to_string());
+        let staged = stage_attachments(
+            &data,
+            "task-1",
+            &[src.display().to_string(), "/nope/x.md".into()],
+        );
+        assert_eq!(
+            staged[0],
+            data.join("attachments/task-1/shot.png")
+                .display()
+                .to_string()
+        );
         assert_eq!(std::fs::read(&staged[0]).unwrap(), b"png");
-        assert_eq!(staged[1], "/nope/x.md", "missing files are passed through untouched");
+        assert_eq!(
+            staged[1], "/nope/x.md",
+            "missing files are passed through untouched"
+        );
         // Already staged files are not copied again.
         let again = stage_attachments(&data, "task-2", &staged[..1]);
         assert_eq!(again[0], staged[0]);
     }
 
+    #[test]
+    fn concierge_chat_is_rebuilt_from_stored_exchanges_after_restart() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let bot = store.create_agent("活动承接", "", "zh-CN", "").unwrap();
+        store
+            .insert_roundtable_exchange(
+                None,
+                "fuli-concierge",
+                "concierge",
+                "fuli-concierge",
+                "overview",
+                "看看所有项目",
+                Some("三个项目都在推进"),
+                WakeStatus::WokenReplied,
+            )
+            .unwrap();
+        store
+            .insert_roundtable_exchange(
+                Some(&bot.id),
+                "fuli-concierge",
+                "concierge",
+                "codex",
+                "*",
+                "接力简报……\n\n[用户新指令]\n检查 locale 规则",
+                None,
+                WakeStatus::QueuedInbox,
+            )
+            .unwrap();
+        // Someone else's question is not part of the concierge chat.
+        store
+            .insert_roundtable_exchange(
+                None,
+                "codex",
+                "s1",
+                "claude-code",
+                "s2",
+                "别的",
+                None,
+                WakeStatus::QueuedInbox,
+            )
+            .unwrap();
+
+        let tasks = restore_concierge_tasks(&store, 30).unwrap();
+        assert_eq!(tasks.len(), 2);
+        let inbox = tasks.iter().find(|t| t.target_client == "codex").unwrap();
+        assert_eq!(
+            inbox.prompt, "检查 locale 规则",
+            "hand-off brief is not shown"
+        );
+        assert_eq!(inbox.agent_name, "活动承接");
+        assert_eq!(inbox.status, ConciergeTaskStatus::NeedsAttention);
+        let overview = tasks
+            .iter()
+            .find(|t| t.target_client == "fuli-concierge")
+            .unwrap();
+        assert_eq!(overview.status, ConciergeTaskStatus::Completed);
+        assert_eq!(overview.result_preview.as_deref(), Some("三个项目都在推进"));
+    }
 }

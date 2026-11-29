@@ -1429,7 +1429,13 @@ pub fn fuli_shell(
     main_content: AnyElement,
     dock_content: AnyElement,
 ) -> Div {
-    fuli_shell_inset(top_left, top_right, main_content, dock_content, ShellInset::Clear)
+    fuli_shell_inset(
+        top_left,
+        top_right,
+        main_content,
+        dock_content,
+        ShellInset::Clear,
+    )
 }
 
 /// [`fuli_shell`] with the page's own choice of how to share the corner with the dock.
@@ -1590,6 +1596,11 @@ pub fn chat_bubble(mine: bool) -> Div {
     if mine {
         bubble.bg(colors::subtle()).text_color(colors::ink())
     } else {
-        bubble.max_w(px(760.0)).px(px(0.0)).py(px(0.0)).rounded(px(0.0)).text_color(colors::ink())
+        bubble
+            .max_w(px(760.0))
+            .px(px(0.0))
+            .py(px(0.0))
+            .rounded(px(0.0))
+            .text_color(colors::ink())
     }
 }

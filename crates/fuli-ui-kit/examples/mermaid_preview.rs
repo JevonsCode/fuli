@@ -79,7 +79,9 @@ impl Render for Preview {
                     .rounded(px(14.0))
                     .bg(colors::surface())
                     .text_color(colors::ink())
-                    .child(render_markdown_with_diagrams("preview", self.0, |tv| tv.selectable(true))),
+                    .child(render_markdown_with_diagrams("preview", self.0, |tv| {
+                        tv.selectable(true)
+                    })),
             )
     }
 }
@@ -91,23 +93,33 @@ fn main() {
         Some("tail") => &SAMPLE[SAMPLE.find("```mermaid\nstateDiagram").unwrap_or(0)..],
         _ => SAMPLE,
     };
-    gpui_kit::application().with_assets(FuliAssets).run(move |cx| {
-        gpui_kit::init(cx);
-        apply_fuli_theme(cx);
-        let bounds = Bounds { origin: point(px(80.0), px(60.0)), size: size(px(840.0), px(1500.0)) };
-        gpui_kit::open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
-            cx,
-            |_, cx| cx.new(|_| Preview(text)),
-        )
-        .expect("window");
-        cx.activate(true);
-        if let Some(secs) = close_after {
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_secs(secs)).await;
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        }
-    });
+    gpui_kit::application()
+        .with_assets(FuliAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            apply_fuli_theme(cx);
+            let bounds = Bounds {
+                origin: point(px(80.0), px(60.0)),
+                size: size(px(840.0), px(1500.0)),
+            };
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| Preview(text)),
+            )
+            .expect("window");
+            cx.activate(true);
+            if let Some(secs) = close_after {
+                cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(secs))
+                        .await;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+        });
 }

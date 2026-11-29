@@ -15,7 +15,13 @@ impl Render for Page {
         div()
             .size_full()
             .p(px(20.0))
-            .child(div().w(px(640.0)).child(render_markdown_with_diagrams("reply", REPLY, |tv| tv.selectable(true))))
+            .child(
+                div()
+                    .w(px(640.0))
+                    .child(render_markdown_with_diagrams("reply", REPLY, |tv| {
+                        tv.selectable(true)
+                    })),
+            )
     }
 }
 
@@ -38,12 +44,14 @@ fn mermaid_blocks_render_toggle_and_fall_back(cx: &mut TestAppContext) {
         .0
     });
     cx.run_until_parked();
-    cx.update_window(handle.into(), |_, window, cx| {
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         // Flowchart: every node label is on screen, none overlap, and the chart is below
         // the first paragraph's block start.
         let block = window.find("reply-d1-block").bounds();
-        let nodes: Vec<_> = (0..5).map(|i| window.find(format!("reply-d1-node-{i}")).bounds()).collect();
+        let nodes: Vec<_> = (0..5)
+            .map(|i| window.find(format!("reply-d1-node-{i}")).bounds())
+            .collect();
         for (i, a) in nodes.iter().enumerate() {
             assert!(a.size.width > px(0.) && a.size.height > px(0.));
             assert!(block.contains(&a.origin), "node {i} outside its block");

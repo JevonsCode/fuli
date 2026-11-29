@@ -348,9 +348,9 @@ impl CodexDriver {
                             .as_array()
                             .into_iter()
                             .flatten()
+                            .rev()
                             .filter(|i| i["type"] == "agentMessage")
-                            .filter_map(|i| i["text"].as_str())
-                            .last()
+                            .find_map(|i| i["text"].as_str())
                             .map(String::from)
                     });
                 match turn["status"].as_str() {

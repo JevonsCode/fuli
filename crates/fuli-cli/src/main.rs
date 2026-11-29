@@ -429,6 +429,8 @@ struct HostHookInput {
     cwd: Option<String>,
     prompt: Option<String>,
     event: Option<String>,
+    last_reply: Option<String>,
+    transcript_path: Option<String>,
 }
 
 fn non_empty_str(v: &Value, key: &str) -> Option<String> {
@@ -456,6 +458,8 @@ fn parse_host_hook_input(raw: &str) -> Option<HostHookInput> {
         cwd: non_empty_str(&v, "cwd"),
         prompt: non_empty_str(&v, "prompt"),
         event,
+        last_reply: non_empty_str(&v, "last_assistant_message"),
+        transcript_path: non_empty_str(&v, "transcript_path"),
     })
 }
 
@@ -574,6 +578,8 @@ fn cmd_hook(endpoint: &str, args: &[String]) -> i32 {
             session_id,
             event,
             user_prompt,
+            last_reply: host.last_reply,
+            transcript_path: host.transcript_path,
         },
     ) {
         Ok(IpcResponse::HookReply {
@@ -902,6 +908,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "run_doctor",
     "explain_last_error",
     "run_dreaming",
+    "check_outbox",
 ];
 
 /// Writes that end in the same state however often they run.
@@ -1115,6 +1122,17 @@ fn mcp_tool_definitions() -> Value {
                     "wakeTimeoutMs": { "type": "integer" }
                 },
                 "required": ["toClient", "question"]
+            }
+        },
+        {
+            "name": "check_outbox",
+            "description": "Read the answers to questions this client asked other clients with ask_agent: each with its answer (or still waiting) and, if a live wake failed, why.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thisSessionOnly": { "type": "boolean", "description": "Only questions asked from this session (default: every session of this client)." },
+                    "limit": { "type": "integer", "description": "1-50, default 10." }
+                }
             }
         },
         {
@@ -1702,7 +1720,7 @@ mod tests {
 
         let tools = mcp_tool_definitions();
         let arr = tools.as_array().unwrap();
-        assert_eq!(arr.len(), 26);
+        assert_eq!(arr.len(), 27);
     }
 
     #[test]
@@ -1790,17 +1808,32 @@ mod tests {
         ("confirm_kb_item", "human review: accept an AI proposal"),
         // Connecting a knowledge source is the person's own login in their browser;
         // Agents search sources through search_knowledge, never set them up.
-        ("kb_source_login", "human login: OAuth in the person's browser"),
+        (
+            "kb_source_login",
+            "human login: OAuth in the person's browser",
+        ),
         ("kb_source_login_status", "polls the person's own login"),
         ("kb_source_test", "setup wizard: test before saving"),
-        ("kb_sources_list", "setup wizard; search_knowledge already covers sources"),
+        (
+            "kb_sources_list",
+            "setup wizard; search_knowledge already covers sources",
+        ),
         // The concierge's "where did I work on X" answer and its 打开 button. Opening
         // launches an app or terminal on the person's screen, so it stays their click.
-        ("find_sessions_for_prompt", "concierge find mode in the desktop window"),
-        ("open_found_session", "opens an app or terminal on the person's screen"),
+        (
+            "find_sessions_for_prompt",
+            "concierge find mode in the desktop window",
+        ),
+        (
+            "open_found_session",
+            "opens an app or terminal on the person's screen",
+        ),
         // A running client asked the person for permission or a question; only the person
         // answers it from the reply card (an Agent approving its own request defeats the ask).
-        ("concierge_answer", "human approval of a running client's permission request"),
+        (
+            "concierge_answer",
+            "human approval of a running client's permission request",
+        ),
         ("deprecate_kb_item", "human review: retire knowledge"),
         (
             "feedback_kb_item",
@@ -1841,11 +1874,23 @@ mod tests {
         ("export_to_file", "whole-database backup to disk"),
         // Settings › 检索模型: downloading hundreds of MB, accepting a model license and
         // swapping the search model are the person's own choices about their machine.
-        ("embedding_models", "settings page listing local search models"),
-        ("embedding_model_download", "large download; may need the person's license consent"),
+        (
+            "embedding_models",
+            "settings page listing local search models",
+        ),
+        (
+            "embedding_model_download",
+            "large download; may need the person's license consent",
+        ),
         ("embedding_model_cancel", "pauses the person's own download"),
-        ("embedding_model_delete", "deletes model files from the person's disk"),
-        ("embedding_model_use", "switches the search model and re-embeds everything"),
+        (
+            "embedding_model_delete",
+            "deletes model files from the person's disk",
+        ),
+        (
+            "embedding_model_use",
+            "switches the search model and re-embeds everything",
+        ),
     ];
 
     /// Every action name the desktop app sends: the first string literal passed to

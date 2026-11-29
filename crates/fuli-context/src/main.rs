@@ -3,13 +3,14 @@
 mod ai_control;
 mod dispatch;
 mod embedding;
+mod git_turn;
 mod kb_sources;
-mod session_finder;
 mod memory;
 #[cfg(feature = "local-embed")]
 mod models;
 mod run_trace;
 mod server;
+mod session_finder;
 mod tray;
 mod ui_process;
 
@@ -359,6 +360,8 @@ mod e2e_tests {
                 session_id: Some("sess-claude-9".into()),
                 event: Some("prompt".into()),
                 user_prompt: Some("帮我接着做发版检查".into()),
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .unwrap();
@@ -381,6 +384,8 @@ mod e2e_tests {
                 session_id: Some("sess-claude-9".into()),
                 event: Some("prompt".into()),
                 user_prompt: None,
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .unwrap();
@@ -622,6 +627,8 @@ mod e2e_tests {
                 session_id: Some("sess-cursor-1".into()),
                 event: Some("prompt".into()),
                 user_prompt: Some("帮我检查样式".into()),
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .unwrap();
@@ -649,6 +656,8 @@ mod e2e_tests {
                 session_id: Some("sess-cursor-1".into()),
                 event: Some("prompt".into()),
                 user_prompt: None,
+                last_reply: None,
+                transcript_path: None,
             },
         )
         .unwrap();
@@ -948,7 +957,11 @@ read eof
         let task_id = sent["task"]["id"].as_str().unwrap().to_string();
 
         let task_now = |state: &Arc<DaemonState>| {
-            state.snapshot_concierge_tasks().into_iter().find(|t| t.id == task_id).unwrap()
+            state
+                .snapshot_concierge_tasks()
+                .into_iter()
+                .find(|t| t.id == task_id)
+                .unwrap()
         };
         let wait_for = |pred: &dyn Fn(&fuli_roundtable::ConciergeTask) -> bool| {
             for _ in 0..200 {
@@ -1003,7 +1016,12 @@ read eof
         );
         assert_eq!(prev["switched_from_client"], "kiro");
         assert_eq!(prev["mode"], "switch_client_handoff");
-        assert!(prev["handoff_brief_preview"].as_str().unwrap().contains("跑一下测试"));
+        assert!(
+            prev["handoff_brief_preview"]
+                .as_str()
+                .unwrap()
+                .contains("跑一下测试")
+        );
 
         // Nothing is waiting any more: a late answer is reported, not silently dropped.
         let late = json_of(
@@ -1023,5 +1041,4 @@ read eof
         let _ = send_request(&ep, &IpcRequest::Shutdown);
         server_thread.join().unwrap();
     }
-
 }

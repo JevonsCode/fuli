@@ -29,7 +29,9 @@ fn home() -> Option<PathBuf> {
 fn with_index<R>(store: &FuliStore, f: impl FnOnce(&SessionIndex) -> R) -> StoreResult<R> {
     let path = index_path(store).ok_or_else(|| StoreError::InvalidInput("没有数据目录".into()))?;
     let home = home().ok_or_else(|| StoreError::InvalidInput("找不到用户主目录".into()))?;
-    let mut guard = INDEX.lock().map_err(|_| StoreError::InvalidInput("会话索引被占用".into()))?;
+    let mut guard = INDEX
+        .lock()
+        .map_err(|_| StoreError::InvalidInput("会话索引被占用".into()))?;
     if guard.as_ref().is_none_or(|(p, _)| p != &path) {
         *guard = Some((path.clone(), SessionIndex::load(&path)));
     }
@@ -62,8 +64,9 @@ pub fn handle(store: &FuliStore, action: &str, payload: &Value) -> Option<StoreR
         "find_sessions" => Some((|| {
             let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
             let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
-            let matches =
-                with_index(store, |idx| search(idx.sessions(), query, now_secs(), limit.clamp(1, 20)))?;
+            let matches = with_index(store, |idx| {
+                search(idx.sessions(), query, now_secs(), limit.clamp(1, 20))
+            })?;
             Ok(json!({ "matches": matches }))
         })()),
         "open_found_session" => Some((|| {
@@ -72,7 +75,10 @@ pub fn handle(store: &FuliStore, action: &str, payload: &Value) -> Option<StoreR
                 .and_then(Value::as_str)
                 .and_then(Client::parse)
                 .ok_or_else(|| StoreError::InvalidInput("不认识这个客户端".into()))?;
-            let session_id = payload.get("session_id").and_then(Value::as_str).unwrap_or("");
+            let session_id = payload
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             // The command comes only from the indexed record, never from the request text.
             let plan = with_index(store, |idx| idx.find(client, session_id).map(open_plan))?
                 .ok_or_else(|| StoreError::InvalidInput("这个会话已经找不到了".into()))?;

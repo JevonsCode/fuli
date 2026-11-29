@@ -21,18 +21,18 @@ use fuli_domain::{
 };
 use fuli_ipc::{IpcRequest, resolve_ipc_name, send_request};
 use fuli_ui_kit::{
-    AvatarPresence, AvatarSize, BadgeTone, CheckState, ControlSize, FuliAssets, InputEvent,
-    InputState, LoadingSize, Locale, ToastPlacement, TourAnchor, apple_stagger_card,
-    apple_view_transition, apply_fuli_theme, colors, conflict_split_card, danger_button,
-    detail_drawer, divider, drop_line, drop_target, empty_state, floating_toast_overlay,
-    form_field, fuli_app_icon, fuli_avatar, fuli_brand_lockup, fuli_checkbox, fuli_icon,
-    fuli_loading, fuli_loading_mark, fuli_shell_inset, fuli_window_options, fuli_wordmark_en,
-    fuli_wordmark_zh, ghost_button, guided_tour_popover, hover_fill, kv_row, layout, modal_overlay,
-    notice_banner, orb_mini_indicator, primary_button, progress_bar_animated, scroll_area,
-    search_bar, secondary_button, section_card, section_header, segmented_tab, setting_toggle_row,
-    sidebar_nav_item, sparkline_line, spring_dock_slot, spring_folding_dock, spring_segment_slot,
-    spring_segmented_control, stat_tile, status_badge, status_pill_button, tag_chip, text_input,
-    toggle_switch, top_icon_button, typography, ShellInset, DOCK_COLUMN_CLEARANCE, DOCK_OPEN_WIDTH,
+    AvatarPresence, AvatarSize, BadgeTone, CheckState, ControlSize, DOCK_COLUMN_CLEARANCE,
+    DOCK_OPEN_WIDTH, FuliAssets, InputEvent, InputState, LoadingSize, Locale, ShellInset,
+    ToastPlacement, TourAnchor, apple_stagger_card, apple_view_transition, apply_fuli_theme,
+    colors, conflict_split_card, danger_button, detail_drawer, divider, drop_line, drop_target,
+    empty_state, floating_toast_overlay, form_field, fuli_app_icon, fuli_avatar, fuli_brand_lockup,
+    fuli_checkbox, fuli_icon, fuli_loading, fuli_loading_mark, fuli_shell_inset,
+    fuli_window_options, fuli_wordmark_en, fuli_wordmark_zh, ghost_button, guided_tour_popover,
+    hover_fill, kv_row, layout, modal_overlay, notice_banner, orb_mini_indicator, primary_button,
+    progress_bar_animated, scroll_area, search_bar, secondary_button, section_card, section_header,
+    segmented_tab, setting_toggle_row, sidebar_nav_item, sparkline_line, spring_dock_slot,
+    spring_folding_dock, spring_segment_slot, spring_segmented_control, stat_tile, status_badge,
+    status_pill_button, tag_chip, text_input, toggle_switch, top_icon_button, typography,
 };
 use fuli_ui_kit::{
     StatusKind, copy_icon_button, icon_button, primary_icon_button, status_mark, with_tooltip,

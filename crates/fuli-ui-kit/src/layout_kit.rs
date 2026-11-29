@@ -2,10 +2,10 @@
 //! reusable Sidebars, Apple Spring-Gliding Segmented Controls, Zero-Overflow Page Layouts & Spring Dock.
 
 use gpui_kit::{
-    AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Decorations, ElementId, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, RenderOnce, Rgba, SharedString, Size, Stateful,
-    StatefulInteractiveElement as _, Styled, TitlebarOptions, Window, WindowBounds,
-    SpringAnimation, SpringConfig, WindowControlArea, WindowOptions,
+    AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Decorations, ElementId,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Rgba,
+    SharedString, Size, SpringAnimation, SpringConfig, Stateful, StatefulInteractiveElement as _,
+    Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions,
     component::{Icon, IconName, Sizable as _},
     div, point, px, rgb, rgba,
 };
@@ -753,9 +753,15 @@ pub fn spring_folding_dock(
                 .flex_shrink_0()
                 .size(px(DOCK_SLOT))
                 .with_spring(
-                    (indicator_id.clone(), SharedString::from(format!("pop-{idx}"))),
-                    SpringAnimation::new(icon_spring)
-                        .to(if folded && others { 0.0_f32 } else { 1.0 }),
+                    (
+                        indicator_id.clone(),
+                        SharedString::from(format!("pop-{idx}")),
+                    ),
+                    SpringAnimation::new(icon_spring).to(if folded && others {
+                        0.0_f32
+                    } else {
+                        1.0
+                    }),
                     move |el, a| {
                         // Rises 10px into place and overshoots a little above it.
                         el.opacity(a.clamp(0.0, 1.0)).top(px((1.0 - a) * 10.0))
@@ -774,18 +780,17 @@ pub fn spring_folding_dock(
     } else {
         SpringConfig::new(300.0, 22.5, 1.0)
     };
-    let window = div()
-        .h(px(DOCK_SLOT))
-        .overflow_hidden()
-        .with_spring(
-            (indicator_id, SharedString::from("fold")),
-            SpringAnimation::new(fold_spring).to(if folded { 0.0_f32 } else { 1.0 }),
-            move |el, p| {
-                let p = p.clamp(-0.08, 1.12);
-                el.w(px((DOCK_SLOT + (full_w - DOCK_SLOT) * p).max(DOCK_SLOT * 0.9)))
-                    .child(row.ml(px(-active_x * (1.0 - p.clamp(0.0, 1.0)))))
-            },
-        );
+    let window = div().h(px(DOCK_SLOT)).overflow_hidden().with_spring(
+        (indicator_id, SharedString::from("fold")),
+        SpringAnimation::new(fold_spring).to(if folded { 0.0_f32 } else { 1.0 }),
+        move |el, p| {
+            let p = p.clamp(-0.08, 1.12);
+            el.w(px(
+                (DOCK_SLOT + (full_w - DOCK_SLOT) * p).max(DOCK_SLOT * 0.9)
+            ))
+            .child(row.ml(px(-active_x * (1.0 - p.clamp(0.0, 1.0)))))
+        },
+    );
 
     floating_dock()
         .px(px(6.0))

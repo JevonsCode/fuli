@@ -11,14 +11,14 @@ use fuli_ipc::{
     IpcRequest, IpcResponse, ListenerExt as _, bind_listener, cleanup_endpoint, read_frame,
     send_request, write_frame,
 };
+use fuli_roundtable::providers::{Answer, LiveEvent, LiveState, adapter_for, run::run_live};
 use fuli_roundtable::{
     AskAgentPlan, ConciergeDispatchPrep, ConciergeTask, ConciergeTaskStatus, RoundtableTier,
-    attach_files, execute_native_wake, execute_native_wake_live, finalize_native_wake,
-    finalize_native_wake_as, for_live_progress, memory_done_words,
+    attach_files, client_display_name, execute_native_wake, execute_native_wake_live,
+    finalize_native_wake, finalize_native_wake_as, for_live_progress, memory_done_words,
     new_concierge_task, prepare_concierge_dispatch, preview_concierge_route, queued_words,
-    record_concierge_route_correction, run_done_words, run_failed_words,
+    record_concierge_route_correction, run_done_words, run_failed_words, wake_failure_label,
 };
-use fuli_roundtable::providers::{Answer, LiveEvent, LiveState, adapter_for, run::run_live};
 use fuli_search::{DEFAULT_VECTOR_IDLE_TTL_SECS, IdleUnloadVectorCache};
 use fuli_store::FuliStore;
 
@@ -47,6 +47,8 @@ pub struct DaemonState {
     pub db_path_display: String,
     /// Milliseconds since `started_at` of the last hook or tool call; drives the tray animation.
     last_activity_ms: AtomicU64,
+    /// Git state at the start of each open AI turn, to say what the turn changed.
+    pub open_turns: crate::git_turn::OpenTurns,
     on_shutdown: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -62,6 +64,8 @@ impl DaemonState {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| ":memory:".to_string());
         let vector_cache = crate::embedding::build_vector_cache(&store);
+        // The concierge chat survives a restart: rebuild it from the stored exchanges.
+        let restored = fuli_roundtable::restore_concierge_tasks(&store, 30).unwrap_or_default();
         Self {
             endpoint,
             started_at: Instant::now(),
@@ -70,10 +74,11 @@ impl DaemonState {
             store: Mutex::new(store),
             vector_cache,
             last_dreaming: Mutex::new(None),
-            concierge_tasks: Mutex::new(Vec::new()),
+            concierge_tasks: Mutex::new(restored),
             concierge_answers: Mutex::new(HashMap::new()),
             db_path_display,
             last_activity_ms: AtomicU64::new(0),
+            open_turns: crate::git_turn::OpenTurns::default(),
             on_shutdown,
         }
     }
@@ -261,7 +266,12 @@ pub fn run_ipc_loop(state: Arc<DaemonState>) -> io::Result<()> {
         if let IpcRequest::UiAction { action, payload } = &request
             && action == "concierge_answer"
         {
-            let s = |k: &str| payload.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
+            let s = |k: &str| {
+                payload
+                    .get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+            };
             let resp = match serde_json::from_value::<Answer>(payload["answer"].clone()) {
                 Ok(answer) => IpcResponse::Json {
                     elapsed_us: 0,
@@ -299,6 +309,28 @@ pub fn run_ipc_loop(state: Arc<DaemonState>) -> io::Result<()> {
             let resp = handle_concierge_dispatch(&state, payload, t0);
             let _ = write_frame(&mut stream, &resp);
             continue;
+        }
+
+        // Git snapshots for "what did this turn change" run beside the hook, never in it.
+        if let IpcRequest::HookPrompt {
+            client,
+            cwd,
+            session_id,
+            event,
+            last_reply,
+            transcript_path,
+            ..
+        } = &request
+        {
+            track_turn(
+                &state,
+                client,
+                session_id.as_deref().unwrap_or("default"),
+                event.as_deref().unwrap_or("prompt"),
+                cwd,
+                last_reply.clone(),
+                transcript_path.clone(),
+            );
         }
 
         // Client setup may wait on an external CLI (`claude mcp add-json`) and needs no
@@ -469,6 +501,7 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
             session_id,
             event,
             user_prompt,
+            ..
         } => {
             state.mark_activity();
             let t0 = Instant::now();
@@ -663,6 +696,49 @@ fn thread_from_hint(thread_id: &str, hint: &serde_json::Value) -> fuli_roundtabl
     ctx
 }
 
+/// Note the repository at the start of a turn; at its end, record what changed and the
+/// last reply. Git runs on a background thread so the hook answers at once.
+fn track_turn(
+    state: &Arc<DaemonState>,
+    client: &str,
+    session: &str,
+    event: &str,
+    cwd: &str,
+    last_reply: Option<String>,
+    transcript_path: Option<String>,
+) {
+    let (state, client, session, cwd) = (
+        Arc::clone(state),
+        client.to_string(),
+        session.to_string(),
+        cwd.to_string(),
+    );
+    match event {
+        "prompt" => {
+            thread::spawn(move || state.open_turns.start(&client, &session, &cwd));
+        }
+        "stop" => {
+            thread::spawn(move || {
+                let diff = state.open_turns.finish(&client, &session);
+                if diff.is_none() && last_reply.is_none() {
+                    return;
+                }
+                if let Ok(guard) = state.store.lock() {
+                    crate::run_trace::record_turn_end(
+                        &guard,
+                        &client,
+                        &session,
+                        diff.as_ref(),
+                        last_reply.as_deref(),
+                        transcript_path.as_deref(),
+                    );
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
 fn handle_concierge_dispatch(
     state: &Arc<DaemonState>,
     payload: &serde_json::Value,
@@ -695,7 +771,10 @@ fn handle_concierge_dispatch(
                 };
             }
         };
-        if let Some(dir) = guard.db_path().and_then(|p| p.parent().map(ToOwned::to_owned)) {
+        if let Some(dir) = guard
+            .db_path()
+            .and_then(|p| p.parent().map(ToOwned::to_owned))
+        {
             req.attachments = fuli_roundtable::stage_attachments(&dir, &task_id, &req.attachments);
         }
         if let Err(err) = crate::ai_control::apply_concierge_defaults(&guard, &mut req) {
@@ -843,7 +922,15 @@ fn handle_concierge_dispatch(
                         preview.client_cli_available,
                         preview.allow_write,
                     ),
+                    RoundtableTier::Failed => format!(
+                        "没能交给 {}：{}",
+                        client_display_name(&task.target_client),
+                        wake_failure_label(&outcome.exchange.fail_reason)
+                    ),
                 };
+                if outcome.tier == RoundtableTier::Failed {
+                    task.status = ConciergeTaskStatus::Failed;
+                }
                 task.result_preview = outcome.exchange.answer.clone();
                 task.exchange_id = Some(outcome.exchange.id.clone());
                 task.finished_at = Some(now_rfc3339());
@@ -877,11 +964,9 @@ fn handle_concierge_dispatch(
                     });
                     let (exec, blocked) = (run.exec, run.blocked);
                     let fallback = exec.fallback_reason.clone();
-                    let finalized = bg_state
-                        .store
-                        .lock()
-                        .ok()
-                        .and_then(|guard| finalize_native_wake_as(&guard, pending, exec, true).ok());
+                    let finalized = bg_state.store.lock().ok().and_then(|guard| {
+                        finalize_native_wake_as(&guard, pending, exec, true).ok()
+                    });
                     let elapsed_ms = t0.elapsed().as_millis() as u64;
                     let done_at = now_rfc3339();
                     bg_state.update_concierge_task(&bg_task_id, |t| {

@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use fuli_ui_kit::{
-    BadgeTone, ControlSize, colors, ghost_button, notice_banner, primary_button,
-    progress_bar, secondary_button, section_card, status_badge, typography,
+    BadgeTone, ControlSize, colors, ghost_button, notice_banner, primary_button, progress_bar,
+    secondary_button, section_card, status_badge, typography,
 };
 use gpui_kit::*;
 use serde::Deserialize;
@@ -136,13 +136,16 @@ impl ModelsPanel {
         if self.data.busy() && self.poll.is_none() {
             self.poll = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_millis(700)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(700))
+                        .await;
                     let keep = this
                         .update(cx, |p, cx| {
-                            if let Ok(v) = dispatch_ui_action(&p.endpoint, "embedding_models", json!({})) {
-                                if let Ok(d) = serde_json::from_value::<ModelsData>(v) {
-                                    p.data = d;
-                                }
+                            if let Ok(v) =
+                                dispatch_ui_action(&p.endpoint, "embedding_models", json!({}))
+                                && let Ok(d) = serde_json::from_value::<ModelsData>(v)
+                            {
+                                p.data = d;
                             }
                             cx.notify();
                             p.data.busy()
@@ -176,12 +179,20 @@ impl ModelsPanel {
     }
 
     fn cancel(&mut self, id: String, cx: &mut Context<Self>) {
-        let res = dispatch_ui_action(&self.endpoint, "embedding_model_cancel", json!({ "id": id }));
+        let res = dispatch_ui_action(
+            &self.endpoint,
+            "embedding_model_cancel",
+            json!({ "id": id }),
+        );
         self.finish(res, None, cx);
     }
 
     fn delete(&mut self, id: String, cx: &mut Context<Self>) {
-        let res = dispatch_ui_action(&self.endpoint, "embedding_model_delete", json!({ "id": id }));
+        let res = dispatch_ui_action(
+            &self.endpoint,
+            "embedding_model_delete",
+            json!({ "id": id }),
+        );
         self.finish(res, Some("已删除，空间已经还给电脑"), cx);
     }
 
@@ -234,17 +245,23 @@ impl ModelsPanel {
             );
         } else if !m.installed {
             let needs = m.needs_consent;
-            let label = if m.download.as_ref().is_some_and(|d| d.state != "done") { "继续下载" } else { "下载" };
-            actions = actions.child(primary_button(("model-download", i), label, ControlSize::Sm).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if needs {
-                        this.consent_for = Some(id.clone());
-                        cx.notify();
-                    } else {
-                        this.download(id.clone(), false, cx);
-                    }
-                }),
-            ));
+            let label = if m.download.as_ref().is_some_and(|d| d.state != "done") {
+                "继续下载"
+            } else {
+                "下载"
+            };
+            actions = actions.child(
+                primary_button(("model-download", i), label, ControlSize::Sm).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if needs {
+                            this.consent_for = Some(id.clone());
+                            cx.notify();
+                        } else {
+                            this.download(id.clone(), false, cx);
+                        }
+                    }),
+                ),
+            );
         } else if !m.current {
             let del = m.id.clone();
             actions = actions.child(
@@ -273,8 +290,16 @@ impl ModelsPanel {
         if let Some(d) = &m.download
             && d.state != "done"
         {
-            let ratio = if d.total > 0 { d.done as f32 / d.total as f32 } else { 0.0 };
-            let tone = if d.state == "failed" { BadgeTone::Danger } else { BadgeTone::Gold };
+            let ratio = if d.total > 0 {
+                d.done as f32 / d.total as f32
+            } else {
+                0.0
+            };
+            let tone = if d.state == "failed" {
+                BadgeTone::Danger
+            } else {
+                BadgeTone::Gold
+            };
             card = card.child(
                 div()
                     .flex()
@@ -284,7 +309,11 @@ impl ModelsPanel {
                     .child(
                         div()
                             .text_size(typography::meta_size())
-                            .text_color(if d.state == "failed" { colors::danger() } else { colors::muted() })
+                            .text_color(if d.state == "failed" {
+                                colors::danger()
+                            } else {
+                                colors::muted()
+                            })
                             .child(download_line(d)),
                     ),
             );
@@ -292,7 +321,11 @@ impl ModelsPanel {
 
         if self.consent_for.as_deref() == Some(m.id.as_str()) {
             let yes = m.id.clone();
-            let terms = if m.license_note.is_empty() { m.license_plain.clone() } else { m.license_note.clone() };
+            let terms = if m.license_note.is_empty() {
+                m.license_plain.clone()
+            } else {
+                m.license_note.clone()
+            };
             card = card.child(
                 div()
                     .p(px(12.0))
@@ -305,23 +338,31 @@ impl ModelsPanel {
                         div()
                             .text_size(typography::control_size())
                             .text_color(colors::ink())
-                            .child(format!("这个模型用的是 {}。下载前请先看一下它的条款：{terms}", m.license_plain)),
+                            .child(format!(
+                                "这个模型用的是 {}。下载前请先看一下它的条款：{terms}",
+                                m.license_plain
+                            )),
                     )
                     .child(
                         div()
                             .flex()
                             .gap(px(8.0))
                             .child(
-                                primary_button(("model-agree", i), "我同意，开始下载", ControlSize::Sm)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.download(yes.clone(), true, cx))),
+                                primary_button(
+                                    ("model-agree", i),
+                                    "我同意，开始下载",
+                                    ControlSize::Sm,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.download(yes.clone(), true, cx),
+                                )),
                             )
                             .child(
-                                ghost_button(("model-disagree", i), "先不下", ControlSize::Sm).on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                ghost_button(("model-disagree", i), "先不下", ControlSize::Sm)
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.consent_for = None;
                                         cx.notify();
-                                    },
-                                )),
+                                    })),
                             ),
                     ),
             );
@@ -357,7 +398,11 @@ impl Render for ModelsPanel {
             col = col.child(notice_banner(*tone, msg.clone(), ""));
         }
         if let Some(r) = self.data.reembed.as_ref().filter(|r| r.running) {
-            let ratio = if r.total > 0 { r.done as f32 / r.total as f32 } else { 0.0 };
+            let ratio = if r.total > 0 {
+                r.done as f32 / r.total as f32
+            } else {
+                0.0
+            };
             col = col.child(
                 section_card()
                     .gap(px(8.0))
@@ -372,7 +417,9 @@ impl Render for ModelsPanel {
                         div()
                             .text_size(typography::meta_size())
                             .text_color(colors::muted())
-                            .child("换了模型，旧的整理结果不能混用。整理完之前，查找会先按关键词来。"),
+                            .child(
+                                "换了模型，旧的整理结果不能混用。整理完之前，查找会先按关键词来。",
+                            ),
                     ),
             );
         }
@@ -407,11 +454,24 @@ mod tests {
 
     #[test]
     fn progress_lines_are_plain() {
-        let r = Reembed { done: 120, total: 287, running: true };
+        let r = Reembed {
+            done: 120,
+            total: 287,
+            running: true,
+        };
         assert_eq!(reembed_line(&r), "正在重新整理 120/287 条");
-        let d = DownloadInfo { state: "running".into(), done: 45_000_000, total: 123_000_000, error: None };
+        let d = DownloadInfo {
+            state: "running".into(),
+            done: 45_000_000,
+            total: 123_000_000,
+            error: None,
+        };
         assert_eq!(download_line(&d), "正在下载 45 MB / 123 MB");
-        let f = DownloadInfo { state: "failed".into(), error: Some("断网了".into()), ..d.clone() };
+        let f = DownloadInfo {
+            state: "failed".into(),
+            error: Some("断网了".into()),
+            ..d.clone()
+        };
         assert!(download_line(&f).contains("断网了"));
     }
 
@@ -425,7 +485,14 @@ mod tests {
         }], "active": null, "reembed": null}"#;
         let d: ModelsData = serde_json::from_str(v).unwrap();
         assert!(d.busy());
-        let idle = ModelsData { reembed: Some(Reembed { done: 3, total: 3, running: false }), ..Default::default() };
+        let idle = ModelsData {
+            reembed: Some(Reembed {
+                done: 3,
+                total: 3,
+                running: false,
+            }),
+            ..Default::default()
+        };
         assert!(!idle.busy());
     }
 }

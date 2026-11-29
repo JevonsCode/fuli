@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreResult;
 
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 7;
 
 const DDL_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (
@@ -380,6 +380,32 @@ CREATE VIRTUAL TABLE IF NOT EXISTS kb_source_docs_fts USING fts5(
 );
 "#;
 
+/// v7: one spelling per client, so
+/// questions sent to `claude` reach the `claude-code` hook (they used to wait forever).
+const ROUNDTABLE_CLIENT_SPELLING: &str = r#"
+UPDATE roundtable_exchanges SET to_client = 'claude-code' WHERE lower(to_client) IN ('claude', 'claude_code');
+UPDATE roundtable_exchanges SET from_client = 'claude-code' WHERE lower(from_client) IN ('claude', 'claude_code');
+UPDATE roundtable_exchanges SET to_client = 'opencode' WHERE lower(to_client) IN ('open-code', 'open_code');
+UPDATE roundtable_exchanges SET from_client = 'opencode' WHERE lower(from_client) IN ('open-code', 'open_code');
+"#;
+
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    decl: &str,
+) -> StoreResult<()> {
+    let exists: bool = conn
+        .prepare(&format!(
+            "SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{column}'"
+        ))?
+        .exists([])?;
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+    }
+    Ok(())
+}
+
 pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -399,24 +425,123 @@ pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     if current_version < 4 {
         conn.execute_batch(DDL_V4_AGENT_SORT_ORDER)?;
     }
-    if current_version < 5 {
+    // Steps 5-7 were numbered differently on two branches (recall stats / source tables vs.
+    // the roundtable fail_reason column), so a database at 5 or 6 may hold either set.
+    // Everything from here is checked by existence and safe to run again.
+    if current_version < 7 {
         conn.execute_batch(DDL_V5_RECALL_STATS)?;
-    }
-    if current_version < 6 {
         conn.execute_batch(DDL_V6_KB_SOURCES)?;
-        // Per-project scope of a mounted source. Added only when missing, so reopening a
-        // database whose version was lowered (or a partly migrated one) still opens.
-        let has_scope: bool = conn
-            .prepare("SELECT 1 FROM pragma_table_info('agent_kb_mounts') WHERE name = 'scope_json'")?
-            .exists([])?;
-        if !has_scope {
-            conn.execute_batch(
-                "ALTER TABLE agent_kb_mounts ADD COLUMN scope_json TEXT NOT NULL DEFAULT '{}';",
-            )?;
-        }
+        add_column_if_missing(
+            conn,
+            "agent_kb_mounts",
+            "scope_json",
+            "TEXT NOT NULL DEFAULT '{}'",
+        )?;
+        add_column_if_missing(
+            conn,
+            "roundtable_exchanges",
+            "fail_reason",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        conn.execute_batch(ROUNDTABLE_CLIENT_SPELLING)?;
     }
     if current_version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v7_migration_adds_fail_reason_and_unsticks_claude_alias_messages() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(DDL_V1).unwrap();
+        conn.execute_batch(DDL_V2_RUN_STEPS).unwrap();
+        conn.execute_batch(DDL_V3_RUN_STEP_TOOL).unwrap();
+        conn.execute_batch(DDL_V4_AGENT_SORT_ORDER).unwrap();
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.execute(
+            "INSERT INTO roundtable_exchanges (id, from_client, from_session_id, to_client,
+                to_session_id, question, wake_status, created_at)
+             VALUES ('x1', 'claude', 's1', 'Claude', 's2', 'q', 'queued_inbox', '2026-11-28T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        initialize_database(&conn).unwrap();
+
+        let (to, from, reason): (String, String, String) = conn
+            .query_row(
+                "SELECT to_client, from_client, fail_reason FROM roundtable_exchanges WHERE id = 'x1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (to.as_str(), from.as_str(), reason.as_str()),
+            ("claude-code", "claude-code", "")
+        );
+        let v: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+
+        // Running again on an up-to-date database is a no-op.
+        initialize_database(&conn).unwrap();
+    }
+
+    /// A database written by either branch's numbering (5 = fail_reason only, 6 = recall
+    /// stats + sources only) opens and ends up with everything.
+    #[test]
+    fn databases_from_either_numbering_reach_v7_with_all_tables() {
+        for (version, extra) in [
+            (
+                5,
+                "ALTER TABLE roundtable_exchanges ADD COLUMN fail_reason TEXT NOT NULL DEFAULT '';",
+            ),
+            (6, ""),
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            for ddl in [
+                DDL_V1,
+                DDL_V2_RUN_STEPS,
+                DDL_V3_RUN_STEP_TOOL,
+                DDL_V4_AGENT_SORT_ORDER,
+            ] {
+                conn.execute_batch(ddl).unwrap();
+            }
+            if version == 6 {
+                conn.execute_batch(DDL_V5_RECALL_STATS).unwrap();
+                conn.execute_batch(DDL_V6_KB_SOURCES).unwrap();
+                conn.execute_batch(
+                    "ALTER TABLE agent_kb_mounts ADD COLUMN scope_json TEXT NOT NULL DEFAULT '{}';",
+                )
+                .unwrap();
+            }
+            conn.execute_batch(extra).unwrap();
+            conn.pragma_update(None, "user_version", version).unwrap();
+
+            initialize_database(&conn).unwrap();
+            initialize_database(&conn).unwrap();
+
+            for (table, column) in [
+                ("roundtable_exchanges", "fail_reason"),
+                ("agent_kb_mounts", "scope_json"),
+                ("recall_requests", "id"),
+                ("kb_sources", "kb_id"),
+            ] {
+                let ok: bool = conn
+                    .prepare(&format!(
+                        "SELECT 1 FROM pragma_table_info('{table}') WHERE name = '{column}'"
+                    ))
+                    .unwrap()
+                    .exists([])
+                    .unwrap();
+                assert!(ok, "from v{version}: {table}.{column} missing");
+            }
+        }
+    }
 }

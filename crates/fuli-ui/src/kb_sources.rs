@@ -8,8 +8,8 @@
 use fuli_domain::{KbSourceKind, MountScope};
 use fuli_ui_kit::{
     BadgeTone, ControlSize, InputState, colors, divider, empty_state, form_field, ghost_button,
-    inset_list_row, notice_banner, primary_button, secondary_button, section_card,
-    section_header, status_badge, text_input, typography,
+    inset_list_row, notice_banner, primary_button, secondary_button, section_card, section_header,
+    status_badge, text_input, typography,
 };
 use gpui_kit::*;
 use serde::Deserialize;
@@ -37,7 +37,6 @@ pub struct SourceRow {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SampleHit {
     pub title: String,
-    pub uri: String,
     #[serde(default)]
     pub snippet: String,
 }
@@ -113,9 +112,13 @@ pub fn kind_blurb(kind: KbSourceKind) -> &'static str {
 
 pub fn scope_hint(kind: KbSourceKind) -> &'static str {
     match kind {
-        KbSourceKind::LocalMarkdown => "可选。只看某些子文件夹，比如 Projects/Saturn，多个用逗号隔开",
+        KbSourceKind::LocalMarkdown => {
+            "可选。只看某些子文件夹，比如 Projects/Saturn，多个用逗号隔开"
+        }
         KbSourceKind::GitRepo => "可选。只看某些路径，比如 docs/**、adr/*.md，多个用逗号隔开",
-        KbSourceKind::Feishu => "可选。只要链接里带这些内容的文档，比如知识空间链接，多个用逗号隔开",
+        KbSourceKind::Feishu => {
+            "可选。只要链接里带这些内容的文档，比如知识空间链接，多个用逗号隔开"
+        }
         KbSourceKind::Notion => "可选。只查这些页面和它们下面的页面，填页面链接，多个用逗号隔开",
     }
 }
@@ -207,11 +210,21 @@ impl Wizard {
             Ok(r) => TestSummary {
                 ok: true,
                 headline: if r.samples.is_empty() {
-                    format!("连上了：{} · {}（这个词没找到内容，换个词试试）", r.identity.display_name, r.identity.detail)
+                    format!(
+                        "连上了：{} · {}（这个词没找到内容，换个词试试）",
+                        r.identity.display_name, r.identity.detail
+                    )
                 } else {
-                    format!("连上了：{} · {}", r.identity.display_name, r.identity.detail)
+                    format!(
+                        "连上了：{} · {}",
+                        r.identity.display_name, r.identity.detail
+                    )
                 },
-                samples: r.samples.into_iter().map(|s| (s.title, s.snippet)).collect(),
+                samples: r
+                    .samples
+                    .into_iter()
+                    .map(|s| (s.title, s.snippet))
+                    .collect(),
             },
             Err(e) => TestSummary {
                 ok: false,
@@ -259,7 +272,12 @@ impl KbSourcesPanel {
     }
 
     /// Call when the selected project changes.
-    pub fn set_agent(&mut self, agent_id: Option<String>, agent_name: &str, cx: &mut Context<Self>) {
+    pub fn set_agent(
+        &mut self,
+        agent_id: Option<String>,
+        agent_name: &str,
+        cx: &mut Context<Self>,
+    ) {
         if self.agent_id != agent_id {
             self.open = false;
             self.wizard = Wizard::default();
@@ -276,7 +294,9 @@ impl KbSourcesPanel {
             "kb_sources_list",
             json!({ "agent_id": self.agent_id }),
         ) {
-            Ok(v) => self.sources = serde_json::from_value(v["sources"].clone()).unwrap_or_default(),
+            Ok(v) => {
+                self.sources = serde_json::from_value(v["sources"].clone()).unwrap_or_default()
+            }
             Err(e) => self.notice = Some((BadgeTone::Danger, format!("读不到知识来源：{e}"))),
         }
         cx.notify();
@@ -286,7 +306,13 @@ impl KbSourcesPanel {
         input.read(cx).value().trim().to_string()
     }
 
-    fn act(&mut self, action: &str, payload: Value, ok: &str, cx: &mut Context<Self>) -> Option<Value> {
+    fn act(
+        &mut self,
+        action: &str,
+        payload: Value,
+        ok: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Value> {
         let res = dispatch_ui_action(&self.endpoint, action, payload);
         match &res {
             Ok(_) => self.notice = Some((BadgeTone::Success, ok.to_string())),
@@ -350,11 +376,18 @@ impl KbSourcesPanel {
                 cx,
             )
         } else {
-            let local = !matches!(self.wizard.kind, Some(KbSourceKind::Feishu | KbSourceKind::Notion));
+            let local = !matches!(
+                self.wizard.kind,
+                Some(KbSourceKind::Feishu | KbSourceKind::Notion)
+            );
             self.act(
                 "kb_source_add",
                 payload,
-                if local { "已保存，正在后台读取内容" } else { "已保存，用的时候会实时去查" },
+                if local {
+                    "已保存，正在后台读取内容"
+                } else {
+                    "已保存，用的时候会实时去查"
+                },
                 cx,
             )
         };
@@ -366,10 +399,17 @@ impl KbSourcesPanel {
 
     fn login(&mut self, cx: &mut Context<Self>) {
         let Some(kind) = self.wizard.kind else { return };
-        match dispatch_ui_action(&self.endpoint, "kb_source_login", json!({ "kind": kind.as_str() })) {
+        match dispatch_ui_action(
+            &self.endpoint,
+            "kb_source_login",
+            json!({ "kind": kind.as_str() }),
+        ) {
             Ok(v) => {
                 self.wizard.login_id = v["login_id"].as_str().map(str::to_string);
-                self.notice = Some((BadgeTone::Neutral, "已在浏览器打开登录页，登录完回来点“我登录好了”".into()));
+                self.notice = Some((
+                    BadgeTone::Neutral,
+                    "已在浏览器打开登录页，登录完回来点“我登录好了”".into(),
+                ));
             }
             Err(e) => self.notice = Some((BadgeTone::Danger, format!("打不开登录：{e}"))),
         }
@@ -377,15 +417,28 @@ impl KbSourcesPanel {
     }
 
     fn check_login(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.wizard.login_id.clone() else { return };
-        let state = dispatch_ui_action(&self.endpoint, "kb_source_login_status", json!({ "login_id": id }))
-            .map(|v| (v["state"].as_str().unwrap_or("").to_string(), v["message"].as_str().unwrap_or("").to_string()));
+        let Some(id) = self.wizard.login_id.clone() else {
+            return;
+        };
+        let state = dispatch_ui_action(
+            &self.endpoint,
+            "kb_source_login_status",
+            json!({ "login_id": id }),
+        )
+        .map(|v| {
+            (
+                v["state"].as_str().unwrap_or("").to_string(),
+                v["message"].as_str().unwrap_or("").to_string(),
+            )
+        });
         self.notice = Some(match state {
             Ok((s, _)) if s == "ok" => {
                 self.wizard.logged_in = true;
                 (BadgeTone::Success, "登录好了".into())
             }
-            Ok((s, _)) if s == "waiting" => (BadgeTone::Neutral, "还在等你在浏览器里完成登录".into()),
+            Ok((s, _)) if s == "waiting" => {
+                (BadgeTone::Neutral, "还在等你在浏览器里完成登录".into())
+            }
             Ok((_, m)) => (BadgeTone::Danger, format!("登录没完成：{m}")),
             Err(e) => (BadgeTone::Danger, e),
         });
@@ -422,11 +475,16 @@ impl KbSourcesPanel {
             }
             if s.doc_count.is_some() {
                 actions = actions.child(
-                    ghost_button(("src-sync", i), "立即更新", ControlSize::Sm).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.act("kb_source_sync", json!({ "kb_id": kb_id }), "正在后台更新", cx);
-                        },
-                    )),
+                    ghost_button(("src-sync", i), "立即更新", ControlSize::Sm).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.act(
+                                "kb_source_sync",
+                                json!({ "kb_id": kb_id }),
+                                "正在后台更新",
+                                cx,
+                            );
+                        }),
+                    ),
                 );
             }
             let agent = self.agent_id.clone();
@@ -473,12 +531,18 @@ impl KbSourcesPanel {
         .enumerate()
         {
             col = col.child(
-                inset_list_row(("src-kind", i), kind_title(kind), kind_blurb(kind), false, None)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.wizard.pick(kind);
-                        this.reset_inputs(window, cx);
-                        cx.notify();
-                    })),
+                inset_list_row(
+                    ("src-kind", i),
+                    kind_title(kind),
+                    kind_blurb(kind),
+                    false,
+                    None,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.wizard.pick(kind);
+                    this.reset_inputs(window, cx);
+                    cx.notify();
+                })),
             );
         }
         let reusable: Vec<&SourceRow> = self.sources.iter().filter(|s| !s.mounted).collect();
@@ -526,16 +590,18 @@ impl KbSourcesPanel {
             if self.wizard.logged_in {
                 row = row.child(status_badge("已登录", BadgeTone::Success));
             }
-            col = col
-                .child(row)
-                .child(form_field(
-                    "访问令牌（可选）",
-                    Some("登录不方便时再用。令牌只存在系统钥匙串里。".into()),
-                    text_input(&self.token_input, ControlSize::Md).into_any_element(),
-                ));
+            col = col.child(row).child(form_field(
+                "访问令牌（可选）",
+                Some("登录不方便时再用。令牌只存在系统钥匙串里。".into()),
+                text_input(&self.token_input, ControlSize::Md).into_any_element(),
+            ));
         } else {
             col = col.child(form_field(
-                if kind == KbSourceKind::GitRepo { "仓库所在文件夹" } else { "文件夹" },
+                if kind == KbSourceKind::GitRepo {
+                    "仓库所在文件夹"
+                } else {
+                    "文件夹"
+                },
                 Some(if kind == KbSourceKind::GitRepo {
                     "填本机上已经克隆好的仓库。只读已提交的文档，不读代码。".into()
                 } else {
@@ -585,12 +651,20 @@ impl KbSourcesPanel {
                     div()
                         .text_size(typography::meta_size())
                         .text_color(colors::ink())
-                        .child(if snip.is_empty() { title.clone() } else { format!("{title} — {snip}") }),
+                        .child(if snip.is_empty() {
+                            title.clone()
+                        } else {
+                            format!("{title} — {snip}")
+                        }),
                 );
             }
             col = col
                 .child(notice_banner(
-                    if t.ok { BadgeTone::Success } else { BadgeTone::Danger },
+                    if t.ok {
+                        BadgeTone::Success
+                    } else {
+                        BadgeTone::Danger
+                    },
                     t.headline.clone(),
                     "",
                 ))
@@ -611,11 +685,13 @@ impl KbSourcesPanel {
             (Step::Scope, Some(k)) => self.render_scope(k, cx),
         };
         let mut footer = div().flex().justify_end().gap(px(8.0)).child(
-            ghost_button("src-cancel", "取消", ControlSize::Md).on_click(cx.listener(|this, _, _, cx| {
-                this.open = false;
-                this.wizard = Wizard::default();
-                cx.notify();
-            })),
+            ghost_button("src-cancel", "取消", ControlSize::Md).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.open = false;
+                    this.wizard = Wizard::default();
+                    cx.notify();
+                },
+            )),
         );
         match self.wizard.step {
             Step::Pick => {}
@@ -623,12 +699,16 @@ impl KbSourcesPanel {
                 footer = footer.child(
                     primary_button("src-next", "下一步", ControlSize::Md).on_click(cx.listener(
                         |this, _, _, cx| {
-                            let (path, token) = (this.text(&this.path_input, cx), this.text(&this.token_input, cx));
+                            let (path, token) = (
+                                this.text(&this.path_input, cx),
+                                this.text(&this.token_input, cx),
+                            );
                             if this.wizard.can_continue(&path, &token) {
                                 this.wizard.step = Step::Scope;
                                 this.notice = None;
                             } else {
-                                this.notice = Some((BadgeTone::Warning, "先选好位置或者登录".into()));
+                                this.notice =
+                                    Some((BadgeTone::Warning, "先选好位置或者登录".into()));
                             }
                             cx.notify();
                         },
@@ -702,10 +782,20 @@ mod tests {
         assert_eq!(w.step, Step::Connect);
         assert!(!w.can_continue("", "token-ignored"));
         assert!(w.can_continue("/vault", ""));
-        let p = w.payload("a1", "笔记", "/vault", "", "Projects/Saturn， docs/**", "发版");
+        let p = w.payload(
+            "a1",
+            "笔记",
+            "/vault",
+            "",
+            "Projects/Saturn， docs/**",
+            "发版",
+        );
         assert_eq!(p["kind"], "local_markdown");
         assert_eq!(p["config"]["path"], "/vault");
-        assert_eq!(p["scope"]["path_globs"], json!(["Projects/Saturn", "docs/**"]));
+        assert_eq!(
+            p["scope"]["path_globs"],
+            json!(["Projects/Saturn", "docs/**"])
+        );
         assert!(p.get("token").is_none());
     }
 
@@ -733,8 +823,14 @@ mod tests {
         assert_eq!(w.payload("a2", "", "", "", "", "")["kb_id"], "kb9");
 
         w.record_test(Ok(TestReport {
-            identity: Identity { display_name: "笔记".into(), detail: "Obsidian 库 · 3 篇笔记".into() },
-            samples: vec![SampleHit { title: "发版".into(), uri: "file:///x".into(), snippet: "先跑单测".into() }],
+            identity: Identity {
+                display_name: "笔记".into(),
+                detail: "Obsidian 库 · 3 篇笔记".into(),
+            },
+            samples: vec![SampleHit {
+                title: "发版".into(),
+                snippet: "先跑单测".into(),
+            }],
         }));
         let t = w.tested.clone().unwrap();
         assert!(t.ok && t.headline.starts_with("连上了"));
