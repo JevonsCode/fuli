@@ -1,8 +1,9 @@
 //! FULI run log: what FULI did for each client turn, step by step.
 //!
-//! Kept deliberately small. Each step stores a tag, a one-line title and a short detail
-//! (<= 600 bytes: counts, IDs, titles), never knowledge bodies or the user's prompt.
-//! Old rows are pruned by `prune_run_steps` (default: 14 days or 5000 rows).
+//! Each step stores a tag, a one-line title and a short detail (<= 600 bytes) for the list,
+//! plus an optional full body (`run_step_bodies`): the person's message, the exact text
+//! injected, tool arguments and results, the reply. Everything stays in the local database.
+//! Old rows and their bodies are pruned by `prune_run_steps` (default: 14 days or 5000 rows).
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,9 @@ use crate::{FuliStore, StoreResult};
 pub const RUN_STEP_DETAIL_MAX_BYTES: usize = 600;
 pub const RUN_STEPS_KEEP_ROWS: i64 = 5000;
 pub const RUN_STEPS_KEEP_DAYS: i64 = 14;
+/// A single body larger than this is cut (with a note), so one huge tool result can't
+/// bloat the database.
+pub const RUN_STEP_BODY_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// One step of one trace. A trace is one Hook event or one MCP tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +40,12 @@ pub struct RunStep {
     pub duration_us: i64,
     pub tokens_est: i64,
     pub created_at: String,
+    /// Full content, written on insert only (lists leave it empty; see `get_run_step_body`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    /// Whether a full body can be opened for this step.
+    #[serde(default)]
+    pub has_body: bool,
 }
 
 /// A session as listed in the run log (newest first).
@@ -70,7 +80,22 @@ impl FuliStore {
                 tag, title, detail, agent_id, duration_us, tokens_est, created_at, tool)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )?;
+        let mut body_stmt = self.conn.prepare_cached(
+            "INSERT OR REPLACE INTO run_step_bodies (step_id, body) VALUES (?1, ?2)",
+        )?;
         for st in steps {
+            if !st.body.is_empty() {
+                let body = if st.body.len() > RUN_STEP_BODY_MAX_BYTES {
+                    format!(
+                        "{}\n\n（后面还有 {} 字节没存）",
+                        clip(&st.body, RUN_STEP_BODY_MAX_BYTES),
+                        st.body.len() - RUN_STEP_BODY_MAX_BYTES
+                    )
+                } else {
+                    st.body.clone()
+                };
+                body_stmt.execute(params![st.id, body])?;
+            }
             stmt.execute(params![
                 st.id,
                 st.client_id,
@@ -199,6 +224,32 @@ impl FuliStore {
         })
     }
 
+    /// The full content behind one step, if it has one.
+    pub fn get_run_step_body(&self, step_id: &str) -> StoreResult<Option<String>> {
+        use rusqlite::OptionalExtension as _;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT body FROM run_step_bodies WHERE step_id = ?1",
+                [step_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// One step by id (to find what kind of body it has).
+    pub fn get_run_step(&self, step_id: &str) -> StoreResult<Option<RunStep>> {
+        use rusqlite::OptionalExtension as _;
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {STEP_COLS} FROM run_steps WHERE id = ?1"),
+                [step_id],
+                row_to_step,
+            )
+            .optional()?)
+    }
+
     /// Keep the run log small: drop rows older than `keep_days` and beyond `keep_rows`.
     pub fn prune_run_steps(&self, keep_days: i64, keep_rows: i64) -> StoreResult<usize> {
         let by_age = self.conn.execute(
@@ -210,12 +261,17 @@ impl FuliStore {
                 SELECT id FROM run_steps ORDER BY created_at DESC, step_seq DESC LIMIT -1 OFFSET ?1)",
             [keep_rows],
         )?;
+        self.conn.execute(
+            "DELETE FROM run_step_bodies WHERE step_id NOT IN (SELECT id FROM run_steps)",
+            [],
+        )?;
         Ok(by_age + by_count)
     }
 }
 
 const STEP_COLS: &str = "id, client_id, session_id, turn_seq, trace_id, step_seq, source, tag, \
-    title, detail, agent_id, duration_us, tokens_est, created_at, tool";
+    title, detail, agent_id, duration_us, tokens_est, created_at, tool, \
+    EXISTS(SELECT 1 FROM run_step_bodies b WHERE b.step_id = run_steps.id)";
 
 fn row_to_step(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunStep> {
     Ok(RunStep {
@@ -234,6 +290,8 @@ fn row_to_step(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunStep> {
         tokens_est: row.get(12)?,
         created_at: row.get(13)?,
         tool: row.get(14)?,
+        body: String::new(),
+        has_body: row.get(15)?,
     })
 }
 
@@ -350,6 +408,8 @@ mod tests {
             duration_us: 10,
             tokens_est: 3,
             created_at: at.into(),
+            body: String::new(),
+            has_body: false,
             tool: String::new(),
         }
     }
@@ -419,6 +479,8 @@ mod search_tests {
             duration_us: 1,
             tokens_est: 1,
             created_at: at.into(),
+            body: String::new(),
+            has_body: false,
         }
     }
 

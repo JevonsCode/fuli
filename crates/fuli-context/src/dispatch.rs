@@ -938,6 +938,23 @@ pub fn handle_ui_action(
             let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(400) as usize;
             Ok(json!({ "steps": store.list_run_steps(client, session, limit.min(2000))? }))
         }
+        "run_step_body" => {
+            let id = str_arg(payload, &["id"])
+                .ok_or_else(|| StoreError::InvalidInput("id is required".into()))?;
+            let step = store
+                .get_run_step(id)?
+                .ok_or_else(|| StoreError::InvalidInput("这一步的记录已经被清理了".into()))?;
+            if step.tag == "context" {
+                // Read the host's session file now; it is never copied into FULI.
+                return match crate::transcript::read_turn_context(&step.detail) {
+                    Ok(ctx) => Ok(json!({ "context": ctx })),
+                    Err(err) => Ok(json!({
+                        "body": format!("打不开会话文件 {}：{err}", step.detail)
+                    })),
+                };
+            }
+            Ok(json!({ "body": store.get_run_step_body(id)?.unwrap_or_default() }))
+        }
         "confirm_kb_item" => {
             let id = str_arg(payload, &["id"])
                 .ok_or_else(|| StoreError::InvalidInput("id is required".into()))?;

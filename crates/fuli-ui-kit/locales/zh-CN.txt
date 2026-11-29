@@ -371,6 +371,7 @@ runlog.tag_write = 写入
 runlog.tag_epoch = 纪元
 runlog.tag_diff = 改动
 runlog.tag_reply = 回复
+runlog.tag_context = 模型收到
 runlog.tag_error = 出错
 runlog.tag_return = 返回
 runlog.tag_step = 步骤

@@ -1,7 +1,9 @@
 //! Turns one Hook event or MCP tool call into run-log steps.
 //!
-//! Steps are derived from the result FULI already computed (no extra queries), and only
-//! carry counts, IDs and short titles. Recording never fails the request it describes.
+//! Steps are derived from the result FULI already computed (no extra queries). The list
+//! shows counts, IDs and short titles; each step can also carry its full content (the
+//! person's message, the exact injected text, tool arguments and results, the reply),
+//! opened on demand. Recording never fails the request it describes.
 //!
 //! Layout (pluggable):
 //! - this module: the trace core — trigger / error / return steps, project attribution,
@@ -53,6 +55,19 @@ impl Builder {
         detail: impl Into<String>,
         tokens: i64,
     ) {
+        self.push_full(tag, title, detail, String::new(), tokens);
+    }
+
+    /// A step with its full content attached (opened on demand in the run log).
+    pub(super) fn push_full(
+        &mut self,
+        tag: &str,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        body: impl Into<String>,
+        tokens: i64,
+    ) {
+        let body = body.into();
         let seq = self.steps.len() as i64 + 1;
         self.steps.push(RunStep {
             id: new_id(),
@@ -71,6 +86,8 @@ impl Builder {
             tokens_est: tokens,
             // One timestamp per trace keeps a trace's steps together when listed.
             created_at: self.started_at.clone(),
+            has_body: !body.is_empty(),
+            body,
         });
     }
 
@@ -179,15 +196,25 @@ pub(super) fn push_delivery(b: &mut Builder, packet: &Value) {
     }
 }
 
-pub fn record_hook(
-    store: &FuliStore,
-    client: &str,
-    session: Option<&str>,
-    event: &str,
-    cwd: &str,
-    packet: &Value,
-    total_us: u64,
-) {
+/// One hook call as the host sent it.
+#[derive(Clone, Copy)]
+pub struct HookCall<'a> {
+    pub client: &'a str,
+    pub session: Option<&'a str>,
+    pub event: &'a str,
+    pub cwd: &'a str,
+    /// The person's message (UserPromptSubmit only).
+    pub user_prompt: Option<&'a str>,
+}
+
+pub fn record_hook(store: &FuliStore, call: &HookCall<'_>, packet: &Value, total_us: u64) {
+    let HookCall {
+        client,
+        session,
+        event,
+        cwd,
+        user_prompt,
+    } = *call;
     let session = session.unwrap_or("default");
     let mut b = Builder::new(client, session, "hook", event);
     b.turn_seq = n(packet, "/turn_seq");
@@ -212,7 +239,7 @@ pub fn record_hook(
             }
         }
         _ => {
-            b.push(
+            b.push_full(
                 "trigger",
                 "用户发了一条消息 (UserPromptSubmit)",
                 format!(
@@ -220,6 +247,7 @@ pub fn record_hook(
                     b.turn_seq,
                     n(packet, "/context_epoch")
                 ),
+                user_prompt.unwrap_or_default(),
                 0,
             );
             if s(packet, "/control_mode") == "disabled" {
@@ -228,15 +256,26 @@ pub fn record_hook(
                 push_resolution(&mut b, packet, cwd);
                 push_delivery(&mut b, packet);
                 let tokens = n(packet, "/tokens_sent_est");
+                let injected = fuli_adapters::hook_context::render_hook_context(packet);
+                let body = format!(
+                    "{}\n\n── FULI 算出的完整数据 ──\n{}",
+                    if injected.is_empty() {
+                        "（这一轮没有往对话里加东西）"
+                    } else {
+                        injected.as_str()
+                    },
+                    serde_json::to_string_pretty(packet).unwrap_or_default()
+                );
                 if tokens > 0 {
-                    b.push(
+                    b.push_full(
                         "return",
                         format!("注入给模型，约 {tokens} tokens"),
                         "",
+                        body,
                         tokens,
                     );
                 } else {
-                    b.push("return", "没有新内容需要注入", "", 0);
+                    b.push_full("return", "没有新内容需要注入", "", body, 0);
                 }
             }
         }
@@ -272,7 +311,7 @@ pub fn record_turn_end(
             if d.changed_files > d.files.len() {
                 detail.push_str(&format!(" 等 {} 个", d.changed_files));
             }
-            b.push("diff", title, detail, 0);
+            b.push_full("diff", title, detail, d.files.join("\n"), 0);
         }
     }
     if let Some(reply) = last_reply.map(str::trim).filter(|r| !r.is_empty()) {
@@ -282,11 +321,12 @@ pub fn record_turn_end(
         } else {
             ""
         };
-        let detail = match transcript_path {
-            Some(p) => format!("{short}{more}\n完整对话：{p}"),
-            None => format!("{short}{more}"),
-        };
-        b.push("reply", "最后一条回复", detail, 0);
+        b.push_full("reply", "最后一条回复", format!("{short}{more}"), reply, 0);
+    }
+    // What the model was given this turn (system prompt, injected context, tools) is read
+    // from the host's own transcript when the step is opened, never copied here.
+    if let Some(p) = transcript_path.filter(|p| !p.is_empty()) {
+        b.push("context", "模型这一轮收到的全部内容", p, 0);
     }
     b.finish(store, 0);
 }
@@ -325,19 +365,21 @@ pub fn record_tool(
     {
         b.agent_id = Some(agent.id);
     }
-    b.push(
+    b.push_full(
         "trigger",
         format!("模型调用工具 {tool}"),
         arg_summary(args),
+        serde_json::to_string_pretty(args).unwrap_or_default(),
         0,
     );
     let out = match result {
         Ok(v) => v,
         Err(msg) => {
-            b.push(
+            b.push_full(
                 "error",
                 "调用失败",
                 msg.chars().take(200).collect::<String>(),
+                msg,
                 0,
             );
             return b.finish(store, total_us);
@@ -348,10 +390,11 @@ pub fn record_tool(
     if let Some(tracer) = tools::registry().iter().find(|t| t.tool() == tool) {
         tracer.trace(args, out, &mut b);
     }
-    b.push(
+    b.push_full(
         "return",
         format!("返回给模型，约 {tokens} tokens"),
         format!("{bytes} 字节"),
+        serde_json::to_string_pretty(out).unwrap_or_default(),
         tokens,
     );
     b.finish(store, total_us);
@@ -368,15 +411,18 @@ mod tests {
         let packet = json!({
             "turn_seq": 2, "context_epoch": 0, "control_mode": "normal",
             "agent_resolution": { "status": "matched", "basis": "git_remote", "agent": { "id": "a1", "name": "FULI" } },
-            "hard_rules": [{ "pref_key": "reply.lang" }],
+            "hard_rules": [{ "pref_key": "reply.lang", "content": "回复用中文" }],
             "dedup_skipped_count": 3, "tokens_sent_est": 12, "tokens_saved_est": 40
         });
         record_hook(
             &store,
-            "claude-code",
-            Some("s1"),
-            "prompt",
-            "/w/fuli",
+            &HookCall {
+                client: "claude-code",
+                session: Some("s1"),
+                event: "prompt",
+                cwd: "/w/fuli",
+                user_prompt: Some("帮我看看活动承接"),
+            },
             &packet,
             900,
         );
@@ -415,5 +461,34 @@ mod tests {
         );
         let sessions = store.list_run_sessions(5).unwrap();
         assert_eq!(sessions[0].traces, 2);
+
+        // Full content is kept apart and opened on demand.
+        let body = |i: usize| store.get_run_step_body(&steps[i].id).unwrap();
+        assert!(steps[0].has_body && !steps[1].has_body);
+        assert_eq!(body(0).as_deref(), Some("帮我看看活动承接"));
+        let injected = body(4).unwrap();
+        assert!(injected.starts_with("[FULI]") && injected.contains("回复用中文"));
+        assert!(body(5).unwrap().contains("\"query\": \"活动承接\""));
+        assert!(body(8).unwrap().contains("排期规则"));
+    }
+
+    #[test]
+    fn turn_end_keeps_the_whole_reply_and_points_at_the_transcript() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let long = "很长的回复。".repeat(200);
+        record_turn_end(
+            &store,
+            "claude-code",
+            "s2",
+            None,
+            Some(&long),
+            Some("/t/s2.jsonl"),
+        );
+        let steps = store.list_run_steps("claude-code", "s2", 10).unwrap();
+        let tags: Vec<&str> = steps.iter().map(|s| s.tag.as_str()).collect();
+        assert_eq!(tags, ["reply", "context"]);
+        assert!(steps[0].detail.chars().count() < long.chars().count());
+        assert_eq!(store.get_run_step_body(&steps[0].id).unwrap(), Some(long));
+        assert_eq!(steps[1].detail, "/t/s2.jsonl");
     }
 }

@@ -478,71 +478,13 @@ fn read_host_hook_stdin() -> Option<HostHookInput> {
     parse_host_hook_input(&raw)
 }
 
-fn card_lines(packet: &Value, key: &str) -> Vec<String> {
-    packet
-        .get(key)
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|c| non_empty_str(c, "content"))
-                .map(|c| format!("- {c}"))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Render the plain-language context a host model should actually read this turn.
-/// Empty when nothing new needs injecting (dedup already delivered it).
-fn render_hook_context(packet: &Value) -> String {
-    let mut sections = Vec::new();
-    let rules = card_lines(packet, "hard_rules");
-    if !rules.is_empty() {
-        sections.push(format!("必须遵守：\n{}", rules.join("\n")));
-    }
-    let prefs = card_lines(packet, "preferences");
-    if !prefs.is_empty() {
-        sections.push(format!("用户习惯：\n{}", prefs.join("\n")));
-    }
-    if let Some(items) = packet.get("pending_inbox").and_then(Value::as_array) {
-        let lines: Vec<String> = items
-            .iter()
-            .filter_map(|c| {
-                let q = non_empty_str(c, "question")?;
-                let from = non_empty_str(c, "from_client").unwrap_or_else(|| "其他客户端".into());
-                let id = non_empty_str(c, "exchange_id").unwrap_or_default();
-                Some(format!(
-                    "- 来自 {from}：{q}（回复时调用 check_inbox，replyExchangeId={id}）"
-                ))
-            })
-            .collect();
-        if !lines.is_empty() {
-            sections.push(format!("圆桌有人在等你回复：\n{}", lines.join("\n")));
-        }
-    }
-    if let Some(items) = packet.get("open_workstreams").and_then(Value::as_array) {
-        let lines: Vec<String> = items
-            .iter()
-            .filter_map(|c| non_empty_str(c, "title"))
-            .map(|t| format!("- {t}"))
-            .collect();
-        if !lines.is_empty() {
-            sections.push(format!("进行中的工作线：\n{}", lines.join("\n")));
-        }
-    }
-    if sections.is_empty() {
-        return String::new();
-    }
-    format!("[FULI]\n{}", sections.join("\n\n"))
-}
-
 /// Host-native hook stdout. Claude Code / Codex drop JSON stdout that does not
 /// follow their hook schema, so the context must go in `additionalContext`.
 fn host_hook_output(event: &str, packet: &Value) -> Option<Value> {
     if event != "prompt" {
         return None;
     }
-    let context = render_hook_context(packet);
+    let context = fuli_adapters::hook_context::render_hook_context(packet);
     if context.is_empty() {
         return None;
     }
@@ -1870,6 +1812,10 @@ mod tests {
         // explain_last_error.
         ("run_sessions", "run-log viewer"),
         ("run_steps", "run-log viewer"),
+        (
+            "run_step_body",
+            "run-log viewer (full prompts and system prompts stay with the person)",
+        ),
         // Dumps the whole database to a file; too large and private for an AI context.
         ("export_to_file", "whole-database backup to disk"),
         // Settings › 检索模型: downloading hundreds of MB, accepting a model license and

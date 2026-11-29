@@ -371,6 +371,7 @@ runlog.tag_write = Write
 runlog.tag_epoch = Epoch
 runlog.tag_diff = Changes
 runlog.tag_reply = Reply
+runlog.tag_context = Model input
 runlog.tag_error = Error
 runlog.tag_return = Return
 runlog.tag_step = Step

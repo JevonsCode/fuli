@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreResult;
 
-pub const SCHEMA_VERSION: i32 = 7;
+pub const SCHEMA_VERSION: i32 = 8;
 
 const DDL_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (
@@ -389,6 +389,15 @@ UPDATE roundtable_exchanges SET to_client = 'opencode' WHERE lower(to_client) IN
 UPDATE roundtable_exchanges SET from_client = 'opencode' WHERE lower(from_client) IN ('open-code', 'open_code');
 "#;
 
+/// v8: the full content behind a run-log step (prompt, injected text, tool arguments and
+/// results, the reply). Kept apart from `run_steps` so lists stay light; read on expand.
+const DDL_V8_RUN_STEP_BODIES: &str = r#"
+CREATE TABLE IF NOT EXISTS run_step_bodies (
+    step_id TEXT PRIMARY KEY,
+    body    TEXT NOT NULL
+);
+"#;
+
 fn add_column_if_missing(
     conn: &Connection,
     table: &str,
@@ -444,6 +453,9 @@ pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
             "TEXT NOT NULL DEFAULT ''",
         )?;
         conn.execute_batch(ROUNDTABLE_CLIENT_SPELLING)?;
+    }
+    if current_version < 8 {
+        conn.execute_batch(DDL_V8_RUN_STEP_BODIES)?;
     }
     if current_version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -532,6 +544,7 @@ mod tests {
                 ("agent_kb_mounts", "scope_json"),
                 ("recall_requests", "id"),
                 ("kb_sources", "kb_id"),
+                ("run_step_bodies", "body"),
             ] {
                 let ok: bool = conn
                     .prepare(&format!(

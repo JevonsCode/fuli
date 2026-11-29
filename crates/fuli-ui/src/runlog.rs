@@ -2,12 +2,15 @@
 //!
 //! Left: recent sessions. Right: the selected session as a timeline, one group per
 //! Hook event or MCP call, each step a coloured tag + one-line title + short detail.
+//! A step with full content opens in place: the person's message, the exact injected text,
+//! tool arguments and results, the reply, or everything the model received that turn.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use fuli_ui_kit::{
-    BadgeTone, Locale, TimelineEntry, colors, empty_state, fuli_icon, fuli_timeline, hover_fill,
-    layout, section_card, section_header, typography,
+    BadgeTone, ControlSize, Locale, TimelineEntry, colors, copy_icon_button, empty_state,
+    fuli_icon, fuli_timeline, ghost_button, hover_fill, layout, section_card, section_header,
+    typography,
 };
 use gpui_kit::*;
 use serde::Deserialize;
@@ -29,6 +32,10 @@ pub struct RunSessionRow {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RunStepRow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub has_body: bool,
     pub trace_id: String,
     pub source: String,
     pub tag: String,
@@ -48,6 +55,65 @@ pub struct RunLogState {
     /// Indices of expanded traces (newest one opens by default).
     pub expanded: HashSet<usize>,
     pub error: Option<String>,
+    /// Full content of the steps opened so far, by step id.
+    pub opened: HashMap<String, StepContent>,
+    /// Open sections inside a step's "everything the model received": (step, group, section).
+    pub open_sections: HashSet<(String, usize, usize)>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ContextSection {
+    pub title: String,
+    pub chars: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ContextGroup {
+    pub title: String,
+    pub sections: Vec<ContextSection>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TurnContextData {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<ContextGroup>,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum StepContent {
+    Text(String),
+    Context(TurnContextData),
+    Failed(String),
+}
+
+/// Longest text drawn in place; the copy button always copies all of it.
+const SHOWN_CHARS: usize = 20_000;
+
+/// A fenced block the Markdown view shows as selectable text with a copy button.
+fn fenced(text: &str) -> String {
+    let shown: String = text.chars().take(SHOWN_CHARS).collect();
+    let lang = if shown.trim_start().starts_with('{') || shown.trim_start().starts_with('[') {
+        "json"
+    } else {
+        "text"
+    };
+    // A fence longer than any run of backticks inside, so nothing breaks out of it.
+    let mut fence = "```".to_string();
+    while shown.contains(&fence) {
+        fence.push('`');
+    }
+    format!("{fence}{lang}\n{shown}\n{fence}")
+}
+
+fn opens(st: &RunStepRow) -> bool {
+    st.has_body || st.tag == "context"
 }
 
 /// Plain-language tag label + chip colours (bg, fg). Colours come from kit tokens.
@@ -91,6 +157,11 @@ fn tag_style(l: Locale, tag: &str) -> (&'static str, Rgba, Rgba) {
         "epoch" => (l.s("runlog.tag_epoch"), colors::gold_soft(), colors::gold()),
         "diff" => (l.s("runlog.tag_diff"), colors::gold_soft(), colors::gold()),
         "reply" => (l.s("runlog.tag_reply"), colors::subtle(), colors::ink()),
+        "context" => (
+            l.s("runlog.tag_context"),
+            colors::gold_soft(),
+            colors::gold(),
+        ),
         "error" => (
             l.s("runlog.tag_error"),
             colors::danger_bg(),
@@ -187,6 +258,8 @@ impl RunLogState {
                 self.steps = serde_json::from_value(v["steps"].clone()).unwrap_or_default();
                 self.error = None;
                 self.expanded.clear();
+                self.opened.clear();
+                self.open_sections.clear();
                 let traces = self.trace_count();
                 if traces > 0 {
                     self.expanded.insert(traces - 1);
@@ -198,7 +271,161 @@ impl RunLogState {
     }
 }
 
+impl RunLogState {
+    /// Open or close a step's full content (fetched once, then kept while the page lives).
+    pub fn toggle_step(&mut self, endpoint: &str, step_id: &str) {
+        if self.opened.remove(step_id).is_some() {
+            return;
+        }
+        let content = match crate::state::dispatch_ui_action(
+            endpoint,
+            "run_step_body",
+            json!({ "id": step_id }),
+        ) {
+            Ok(v) => match serde_json::from_value::<TurnContextData>(v["context"].clone()) {
+                Ok(ctx) if v.get("context").is_some() => StepContent::Context(ctx),
+                _ => StepContent::Text(v["body"].as_str().unwrap_or_default().to_string()),
+            },
+            Err(e) => StepContent::Failed(e),
+        };
+        self.opened.insert(step_id.to_string(), content);
+    }
+}
+
+fn text_block(id: String, text: &str) -> AnyElement {
+    let full = text.to_string();
+    let cut = text.chars().count() > SHOWN_CHARS;
+    let md = fuli_ui_kit::render_markdown_with_diagrams(id.clone(), &fenced(text), |tv| {
+        tv.selectable(true).code_block_actions(|block, _, _| {
+            let code = block.code().to_string();
+            copy_icon_button("runlog-copy", false, ControlSize::Sm).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+            })
+        })
+    });
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .min_w(px(0.0))
+        .child(md);
+    if cut {
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(typography::meta_size())
+                .text_color(colors::muted())
+                .child(format!(
+                    "太长了，这里只显示前 {SHOWN_CHARS} 字（共 {} 字）",
+                    full.chars().count()
+                ))
+                .child(
+                    ghost_button(format!("{id}-all"), "复制全部", ControlSize::Sm).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                        },
+                    ),
+                ),
+        );
+    }
+    col.into_any_element()
+}
+
 impl FuliAppView {
+    fn render_step_content(&self, st: &RunStepRow, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let content = self.run_log.opened.get(&st.id)?;
+        let muted = |t: String| {
+            div()
+                .text_size(typography::meta_size())
+                .text_color(colors::muted())
+                .child(t)
+        };
+        Some(match content {
+            StepContent::Failed(e) => muted(format!("没读到：{e}")).into_any_element(),
+            StepContent::Text(t) if t.is_empty() => {
+                muted("这一步没有更多内容".into()).into_any_element()
+            }
+            StepContent::Text(t) => text_block(format!("runlog-body-{}", st.id), t),
+            StepContent::Context(ctx) => {
+                let mut col = div().flex().flex_col().gap(px(10.0)).min_w(px(0.0));
+                let mut head = format!("来自 {}", ctx.path);
+                if let Some(m) = &ctx.model {
+                    head = format!("模型 {m} · {head}");
+                }
+                col = col.child(muted(head));
+                if !ctx.note.is_empty() {
+                    col = col.child(muted(ctx.note.clone()));
+                }
+                for (gi, g) in ctx.groups.iter().enumerate() {
+                    let total: usize = g.sections.iter().map(|s| s.chars).sum();
+                    let mut group = div().flex().flex_col().gap(px(4.0)).child(
+                        div()
+                            .text_size(typography::body_size())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors::ink())
+                            .child(format!("{} · {total} 字", g.title)),
+                    );
+                    for (si, s) in g.sections.iter().enumerate() {
+                        let key = (st.id.clone(), gi, si);
+                        let open = self.run_log.open_sections.contains(&key);
+                        let toggle_key = key.clone();
+                        let row = div()
+                            .id(SharedString::from(format!("ctx-{}-{gi}-{si}", st.id)))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(layout::radius_control())
+                            .cursor_pointer()
+                            .relative()
+                            .child(hover_fill(
+                                "hover",
+                                layout::radius_control(),
+                                colors::hover(),
+                            ))
+                            .child(fuli_icon(
+                                if open {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                12.0,
+                                colors::muted(),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_size(typography::meta_size())
+                                    .text_color(colors::ink())
+                                    .child(s.title.clone()),
+                            )
+                            .child(muted(format!("{} 字", s.chars)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.run_log.open_sections.remove(&toggle_key) {
+                                    this.run_log.open_sections.insert(toggle_key.clone());
+                                }
+                                cx.notify();
+                            }));
+                        group = group.child(row);
+                        if open {
+                            group = group.child(div().pl(px(20.0)).child(text_block(
+                                format!("ctx-body-{}-{gi}-{si}", st.id),
+                                &s.text,
+                            )));
+                        }
+                    }
+                    col = col.child(group);
+                }
+                col.into_any_element()
+            }
+        })
+    }
+
     pub(crate) fn render_run_log(&self, cx: &mut Context<Self>) -> Div {
         let l = self.locale();
         let log = &self.run_log;
@@ -296,7 +523,11 @@ impl FuliAppView {
             let head = steps[0];
             let tokens: i64 = steps.iter().map(|s| s.tokens_est).sum();
             let mut detail = div().flex().flex_col().gap(px(8.0)).pt(px(4.0));
-            for st in steps.iter().skip(1) {
+            // The first step is the entry's own title; it shows here only to open its content.
+            for (si, st) in steps.iter().enumerate() {
+                if si == 0 && !opens(st) {
+                    continue;
+                }
                 let mut text = div().flex().flex_col().gap(px(2.0)).min_w(px(0.0)).child(
                     div()
                         .text_size(typography::body_size())
@@ -310,6 +541,27 @@ impl FuliAppView {
                             .text_color(colors::muted())
                             .child(st.detail.clone()),
                     );
+                }
+                if opens(st) {
+                    let open = log.opened.contains_key(&st.id);
+                    let id = st.id.clone();
+                    let label = match (open, st.tag.as_str()) {
+                        (true, _) => "收起",
+                        (false, "context") => "看模型收到的全部内容",
+                        (false, _) => "看完整内容",
+                    };
+                    text = text.child(
+                        div().flex().child(
+                            ghost_button(format!("runlog-open-{}", st.id), label, ControlSize::Sm)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_log.toggle_step(&this.endpoint, &id);
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                    if let Some(body) = self.render_step_content(st, cx) {
+                        text = text.child(body);
+                    }
                 }
                 detail = detail.child(
                     div()

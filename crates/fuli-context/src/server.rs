@@ -527,10 +527,13 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
                     let elapsed_us = t0.elapsed().as_micros() as u64;
                     crate::run_trace::record_hook(
                         &guard,
-                        &client,
-                        session_id.as_deref(),
-                        ev,
-                        &cwd,
+                        &crate::run_trace::HookCall {
+                            client: &client,
+                            session: session_id.as_deref(),
+                            event: ev,
+                            cwd: &cwd,
+                            user_prompt: user_prompt.as_deref(),
+                        },
                         &packet,
                         elapsed_us,
                     );

@@ -11,6 +11,7 @@ mod models;
 mod run_trace;
 mod server;
 mod session_finder;
+mod transcript;
 mod tray;
 mod ui_process;
 

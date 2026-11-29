@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+pub mod hook_context;
 pub mod sessions;
 pub use sessions::{
     DiscoveredSession, client_cli_program, discover_local_sessions, discover_local_sessions_in,
