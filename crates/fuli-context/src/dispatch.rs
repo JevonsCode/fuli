@@ -547,6 +547,32 @@ pub fn dispatch_tool(
             Ok(serde_json::to_value(outcome)?)
         }
 
+        "check_outbox" => {
+            let canonical = fuli_adapters::ClientKind::parse(client)
+                .map(|k| k.canonical_name().to_string())
+                .unwrap_or_else(|| client.to_string());
+            let this_session_only = args
+                .get("thisSessionOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(10)
+                .clamp(1, 50) as usize;
+            let asked = store.list_roundtable_asked_by(
+                &canonical,
+                this_session_only.then_some(session_id),
+                limit,
+            )?;
+            let answered = asked.iter().filter(|e| e.answer.is_some()).count();
+            Ok(json!({
+                "asked": asked,
+                "answered": answered,
+                "waiting": asked.len() - answered,
+            }))
+        }
+
         "check_inbox" => {
             if let Some(reply_id) = str_arg(args, &["replyExchangeId", "reply_exchange_id"]) {
                 let answer = str_arg(args, &["answer"])
@@ -1504,5 +1530,71 @@ mod locale_default_tests {
             assert_eq!(default_ui_locale(Some(other)), "en-US", "{other}");
         }
         assert_eq!(default_ui_locale(None), "en-US");
+    }
+
+    #[test]
+    fn the_asker_can_read_answers_with_check_outbox() {
+        let store = fuli_store::FuliStore::open_in_memory().unwrap();
+        let cache = fuli_search::IdleUnloadVectorCache::new();
+        store
+            .insert_roundtable_exchange(
+                None,
+                "codex",
+                "s1",
+                "claude-code",
+                "s2",
+                "测试过了吗",
+                Some("过了"),
+                fuli_domain::WakeStatus::WokenReplied,
+            )
+            .unwrap();
+        store
+            .insert_roundtable_exchange(
+                None,
+                "codex",
+                "s9",
+                "claude-code",
+                "s2",
+                "还有别的吗",
+                None,
+                fuli_domain::WakeStatus::QueuedInbox,
+            )
+            .unwrap();
+        store
+            .insert_roundtable_exchange(
+                None,
+                "cursor",
+                "c1",
+                "codex",
+                "s1",
+                "不是你问的",
+                None,
+                fuli_domain::WakeStatus::QueuedInbox,
+            )
+            .unwrap();
+        let out = crate::dispatch::dispatch_tool(
+            &store,
+            &cache,
+            "check_outbox",
+            "codex",
+            "s1",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        assert_eq!(
+            (out["answered"].as_u64(), out["waiting"].as_u64()),
+            (Some(1), Some(1))
+        );
+        let only_here = crate::dispatch::dispatch_tool(
+            &store,
+            &cache,
+            "check_outbox",
+            "codex",
+            "s1",
+            &serde_json::json!({ "thisSessionOnly": true }),
+        )
+        .unwrap();
+        assert_eq!(only_here["asked"].as_array().unwrap().len(), 1);
+        assert_eq!(only_here["asked"][0]["answer"], "过了");
     }
 }

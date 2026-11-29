@@ -897,6 +897,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "run_doctor",
     "explain_last_error",
     "run_dreaming",
+    "check_outbox",
 ];
 
 /// Writes that end in the same state however often they run.
@@ -1110,6 +1111,17 @@ fn mcp_tool_definitions() -> Value {
                     "wakeTimeoutMs": { "type": "integer" }
                 },
                 "required": ["toClient", "question"]
+            }
+        },
+        {
+            "name": "check_outbox",
+            "description": "Read the answers to questions this client asked other clients with ask_agent: each with its answer (or still waiting) and, if a live wake failed, why.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thisSessionOnly": { "type": "boolean", "description": "Only questions asked from this session (default: every session of this client)." },
+                    "limit": { "type": "integer", "description": "1-50, default 10." }
+                }
             }
         },
         {
@@ -1697,7 +1709,7 @@ mod tests {
 
         let tools = mcp_tool_definitions();
         let arr = tools.as_array().unwrap();
-        assert_eq!(arr.len(), 26);
+        assert_eq!(arr.len(), 27);
     }
 
     #[test]

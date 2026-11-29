@@ -1871,6 +1871,23 @@ impl FuliStore {
         Ok(())
     }
 
+    /// Questions this client (optionally this session) asked others, newest first, so the
+    /// asker can read the answers.
+    pub fn list_roundtable_asked_by(
+        &self,
+        from_client: &str,
+        from_session_id: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<RoundtableExchange>> {
+        let all = self.list_roundtable_exchanges(None, None, false, limit.max(1) * 10)?;
+        Ok(all
+            .into_iter()
+            .filter(|e| e.from_client == from_client)
+            .filter(|e| from_session_id.is_none_or(|s| e.from_session_id == s))
+            .take(limit)
+            .collect())
+    }
+
     pub fn list_roundtable_exchanges(
         &self,
         to_client: Option<&str>,
