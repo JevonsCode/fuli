@@ -438,6 +438,8 @@ pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     // the roundtable fail_reason column), so a database at 5 or 6 may hold either set.
     // Everything from here is checked by existence and safe to run again.
     if current_version < 7 {
+        // A P0-branch database stopped at 4 with fail_reason in place of sort_order.
+        add_column_if_missing(conn, "agents", "sort_order", "INTEGER NOT NULL DEFAULT 0")?;
         conn.execute_batch(DDL_V5_RECALL_STATS)?;
         conn.execute_batch(DDL_V6_KB_SOURCES)?;
         add_column_if_missing(
@@ -511,19 +513,22 @@ mod tests {
     fn databases_from_either_numbering_reach_v7_with_all_tables() {
         for (version, extra) in [
             (
+                4,
+                "ALTER TABLE roundtable_exchanges ADD COLUMN fail_reason TEXT NOT NULL DEFAULT '';",
+            ),
+            (
                 5,
                 "ALTER TABLE roundtable_exchanges ADD COLUMN fail_reason TEXT NOT NULL DEFAULT '';",
             ),
             (6, ""),
         ] {
             let conn = Connection::open_in_memory().unwrap();
-            for ddl in [
-                DDL_V1,
-                DDL_V2_RUN_STEPS,
-                DDL_V3_RUN_STEP_TOOL,
-                DDL_V4_AGENT_SORT_ORDER,
-            ] {
+            for ddl in [DDL_V1, DDL_V2_RUN_STEPS, DDL_V3_RUN_STEP_TOOL] {
                 conn.execute_batch(ddl).unwrap();
+            }
+            // The P0 branch's step 4 was fail_reason, not sort_order.
+            if version != 4 {
+                conn.execute_batch(DDL_V4_AGENT_SORT_ORDER).unwrap();
             }
             if version == 6 {
                 conn.execute_batch(DDL_V5_RECALL_STATS).unwrap();
@@ -545,6 +550,7 @@ mod tests {
                 ("recall_requests", "id"),
                 ("kb_sources", "kb_id"),
                 ("run_step_bodies", "body"),
+                ("agents", "sort_order"),
             ] {
                 let ok: bool = conn
                     .prepare(&format!(

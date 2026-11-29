@@ -698,6 +698,14 @@ impl FuliStore {
             None
         };
 
+        if let Some(prev) = &existing
+            && prev.kb_id != input.kb_id
+        {
+            // An id names one entry of one knowledge base; it never rewrites another's.
+            return Err(StoreError::InvalidInput(
+                "这条知识属于另一个知识库，不能在这里改".into(),
+            ));
+        }
         let item_id = if let Some(prev) = existing {
             let next_rev = prev.revision + 1;
             self.conn.execute(

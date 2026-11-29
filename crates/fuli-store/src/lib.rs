@@ -288,6 +288,38 @@ mod tests {
     }
 
     #[test]
+    fn an_item_id_cannot_rewrite_an_entry_of_another_knowledge_base() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let a = store.create_agent("甲", "", "zh-CN", "").unwrap();
+        let b = store.create_agent("乙", "", "zh-CN", "").unwrap();
+        let kb_a = store.primary_kb_for_agent(&a.id).unwrap().unwrap().id;
+        let kb_b = store.primary_kb_for_agent(&b.id).unwrap().unwrap().id;
+        let input = |id: Option<String>, kb_id: String| UpsertKbItemInput {
+            id,
+            kb_id,
+            stable_key: None,
+            item_type: KbItemType::Fact,
+            status: KbItemStatus::Proposal,
+            lang: "zh-CN".into(),
+            translation_of_id: None,
+            title: "端口".into(),
+            body: "8443".into(),
+            context_summary: String::new(),
+            aliases: vec![],
+            evidence: serde_json::json!({}),
+            change_reason: String::new(),
+            changed_by: "t".into(),
+        };
+        let item = store.upsert_kb_item(input(None, kb_a.clone())).unwrap();
+        assert!(
+            store
+                .upsert_kb_item(input(Some(item.id.clone()), kb_b))
+                .is_err()
+        );
+        assert_eq!(store.get_kb_item(&item.id).unwrap().unwrap().kb_id, kb_a);
+    }
+
+    #[test]
     fn workstream_checkpoint_records_compounding_events_and_portfolio_summary() {
         let store = FuliStore::open_in_memory().unwrap();
         let agent = store.create_agent("FULI", "", "zh-CN", "").unwrap();

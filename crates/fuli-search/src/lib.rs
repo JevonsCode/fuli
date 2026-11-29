@@ -593,6 +593,14 @@ fn resolve_authorized_kbs(
     kb_id: Option<&str>,
 ) -> StoreResult<Vec<AuthorizedKb>> {
     if let Some(kid) = kb_id {
+        // With a project, the knowledge base must be one it may read.
+        if let Some(aid) = agent_id {
+            return Ok(store
+                .authorized_kbs_for_agent(aid)?
+                .into_iter()
+                .filter(|kb| kb.kb_id == kid)
+                .collect());
+        }
         if let Some(kb) = store.get_kb(kid)? {
             return Ok(vec![AuthorizedKb {
                 kb_id: kb.id,

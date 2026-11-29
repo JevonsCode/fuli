@@ -1566,6 +1566,23 @@ fn session_env_keys(client: &str) -> &'static [&'static str] {
     }
 }
 
+/// One id per MCP process when the host gives none. Hosts start one MCP process per
+/// conversation (or per app run), so each gets its rules once instead of sharing one
+/// fixed id whose "already delivered" record never expires.
+fn is_declared_tool(name: &str) -> bool {
+    mcp_tool_definitions()
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(|t| t["name"] == name))
+}
+
+fn fallback_mcp_session() -> String {
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("mcp-{}-{started}", std::process::id())
+}
+
 fn cmd_mcp(endpoint: &str, args: &[String]) -> i32 {
     let default_client = extract_flag(args, "--client").unwrap_or_else(|| "mcp".into());
     // Hosts expose their real session id to the MCP child process; using it puts Hook and
@@ -1576,7 +1593,7 @@ fn cmd_mcp(endpoint: &str, args: &[String]) -> i32 {
                 .iter()
                 .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
         })
-        .unwrap_or_else(|| "mcp-default".into());
+        .unwrap_or_else(fallback_mcp_session);
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
 
@@ -1624,37 +1641,48 @@ fn cmd_mcp(endpoint: &str, args: &[String]) -> i32 {
                     .unwrap_or_else(|| json!({}));
 
                 let session = session_from_meta(&req).unwrap_or_else(|| default_session.clone());
-                match send_request(
-                    endpoint,
-                    &IpcRequest::ToolCall {
-                        tool,
-                        client: Some(default_client.clone()),
-                        session_id: Some(session),
-                        arguments,
-                    },
-                ) {
-                    Ok(IpcResponse::Json { data, .. }) => json!({
+                // Only tools this server lists. The daemon also serves desktop-only actions
+                // (dispatching a writing run, whole-database import) that a model must not
+                // reach by guessing their names.
+                if !is_declared_tool(&tool) {
+                    json!({
                         "jsonrpc": "2.0",
                         "id": reply_id,
-                        "result": {
-                            "content": [{ "type": "text", "text": data.to_string() }]
-                        }
-                    }),
-                    Ok(IpcResponse::Error { code, message }) => json!({
-                        "jsonrpc": "2.0",
-                        "id": reply_id,
-                        "error": { "code": -32001, "message": format!("{code}: {message}") }
-                    }),
-                    Ok(other) => json!({
-                        "jsonrpc": "2.0",
-                        "id": reply_id,
-                        "error": { "code": -32603, "message": format!("unexpected reply: {other:?}") }
-                    }),
-                    Err(err) => json!({
-                        "jsonrpc": "2.0",
-                        "id": reply_id,
-                        "error": { "code": -32000, "message": format!("fuli-context unreachable: {err}") }
-                    }),
+                        "error": { "code": -32602, "message": format!("unknown tool: {tool}") }
+                    })
+                } else {
+                    match send_request(
+                        endpoint,
+                        &IpcRequest::ToolCall {
+                            tool,
+                            client: Some(default_client.clone()),
+                            session_id: Some(session),
+                            arguments,
+                        },
+                    ) {
+                        Ok(IpcResponse::Json { data, .. }) => json!({
+                            "jsonrpc": "2.0",
+                            "id": reply_id,
+                            "result": {
+                                "content": [{ "type": "text", "text": data.to_string() }]
+                            }
+                        }),
+                        Ok(IpcResponse::Error { code, message }) => json!({
+                            "jsonrpc": "2.0",
+                            "id": reply_id,
+                            "error": { "code": -32001, "message": format!("{code}: {message}") }
+                        }),
+                        Ok(other) => json!({
+                            "jsonrpc": "2.0",
+                            "id": reply_id,
+                            "error": { "code": -32603, "message": format!("unexpected reply: {other:?}") }
+                        }),
+                        Err(err) => json!({
+                            "jsonrpc": "2.0",
+                            "id": reply_id,
+                            "error": { "code": -32000, "message": format!("fuli-context unreachable: {err}") }
+                        }),
+                    }
                 }
             }
             _ => json!({
@@ -1756,6 +1784,12 @@ mod tests {
         );
         assert!(!super::session_env_keys("opencode").contains(&"CLAUDE_CODE_SESSION_ID"));
         assert!(super::session_env_keys("cursor").is_empty());
+        // Without a host id each process gets its own, never a shared fixed one.
+        assert!(super::is_declared_tool("resolve_context"));
+        assert!(!super::is_declared_tool("concierge_dispatch"));
+        assert!(!super::is_declared_tool("import_portable"));
+        let id = super::fallback_mcp_session();
+        assert!(id.starts_with("mcp-") && id != "mcp-default");
     }
 
     #[test]

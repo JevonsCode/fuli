@@ -824,7 +824,8 @@ fn try_memory_fast_path(
     agent_id: Option<&str>,
     question: &str,
 ) -> StoreResult<Option<(String, Vec<MemorySourceRef>)>> {
-    if asks_the_session_itself(question) {
+    // Without a target project no memory is surely the target's: ask the session.
+    if agent_id.is_none() || asks_the_session_itself(question) {
         return Ok(None);
     }
     let q_terms = substantive_terms(question);

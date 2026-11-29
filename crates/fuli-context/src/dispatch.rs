@@ -152,15 +152,7 @@ pub fn dispatch_tool(
         }
 
         "list_workstreams" => {
-            let agent_id = match str_arg(args, &["agentId", "agent_id"]) {
-                Some(id) => Some(id.to_string()),
-                None => str_arg(args, &["cwd", "projectPath"]).and_then(|cwd| {
-                    match store.resolve_agent_by_cwd(cwd).ok()?.0 {
-                        AgentResolution::Matched { agent, .. } => Some(agent.id),
-                        _ => None,
-                    }
-                }),
-            };
+            let agent_id = read_scope_agent(store, client, args)?;
             let only_open = str_arg(args, &["status"]).is_none_or(|s| s != "all");
             let limit = args
                 .get("limit")
@@ -283,15 +275,7 @@ pub fn dispatch_tool(
                         .collect()
                 })
                 .unwrap_or_default();
-            let agent_id = match str_arg(args, &["agentId", "agent_id"]) {
-                Some(id) => Some(id.to_string()),
-                None => str_arg(args, &["cwd", "projectPath"]).and_then(|cwd| {
-                    match store.resolve_agent_by_cwd(cwd).ok()?.0 {
-                        AgentResolution::Matched { agent, .. } => Some(agent.id),
-                        _ => None,
-                    }
-                }),
-            };
+            let agent_id = read_scope_agent(store, client, args)?;
             let kb_id = str_arg(args, &["kbId", "kb_id"]).map(ToOwned::to_owned);
             let limit = args
                 .get("limit")
@@ -420,6 +404,11 @@ pub fn dispatch_tool(
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
 
+            if store.get_kb(&kb_id)?.is_some_and(|kb| kb.read_only) {
+                return Err(StoreError::InvalidInput(
+                    "这个知识库来自外部来源，只能读，不能往里写".into(),
+                ));
+            }
             let item = store.upsert_kb_item(UpsertKbItemInput {
                 id: str_arg(args, &["id"]).map(ToOwned::to_owned),
                 kb_id,
@@ -1482,6 +1471,24 @@ fn resolve_agent_id_arg(store: &FuliStore, args: &Value) -> StoreResult<String> 
 
 pub const TEMP_PROJECT_NAME: &str = "临时项目";
 
+/// Which project an AI's read (search, work lines) covers. A folder that belongs to no
+/// project reads the "临时项目" sandbox, the same place its writes go, never every
+/// project at once. Only the desktop window itself (`fuli-ui`) may search everything.
+fn read_scope_agent(store: &FuliStore, client: &str, args: &Value) -> StoreResult<Option<String>> {
+    if let Some(id) = str_arg(args, &["agentId", "agent_id"]) {
+        return Ok(Some(id.to_string()));
+    }
+    if let Some(cwd) = str_arg(args, &["cwd", "projectPath"])
+        && let AgentResolution::Matched { agent, .. } = store.resolve_agent_by_cwd(cwd)?.0
+    {
+        return Ok(Some(agent.id));
+    }
+    if client == "fuli-ui" {
+        return Ok(None);
+    }
+    Ok(Some(temporary_project_agent(store)?.id))
+}
+
 /// The single shared temporary project (created on first use; `create_agent` is
 /// idempotent by name). Its description is what the graph uses to draw it dashed.
 fn temporary_project_agent(store: &FuliStore) -> StoreResult<fuli_domain::FuliAgent> {
@@ -1754,6 +1761,57 @@ mod locale_default_tests {
 #[cfg(test)]
 mod recall_stats_tests {
     use super::*;
+
+    #[test]
+    fn a_folder_of_no_project_cannot_read_another_projects_knowledge_or_work() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let cache = IdleUnloadVectorCache::new();
+        let agent = store.create_agent("潮池账本", "", "zh-CN", "").unwrap();
+        handle_ui_action(
+            &store,
+            &cache,
+            "create_kb_item",
+            &json!({ "agentId": agent.id, "title": "预发布端口", "body": "预发布环境监听 8443 端口" }),
+        )
+        .unwrap();
+        dispatch_tool(
+            &store,
+            &cache,
+            "checkpoint_workstream",
+            "claude-code",
+            "s",
+            &json!({
+                "agentId": agent.id, "title": "改端口", "goal": "改端口"
+            }),
+        )
+        .unwrap();
+        let elsewhere =
+            json!({ "query": "预发布 端口", "includeProposals": true, "cwd": "/nowhere/else" });
+        let call = |tool: &str, client: &str, args: &Value| {
+            dispatch_tool(&store, &cache, tool, client, "s", args).unwrap()
+        };
+        let hits = call("search_knowledge", "codex", &elsewhere);
+        assert!(hits["hits"].as_array().unwrap().is_empty(), "{hits}");
+        let ws = call(
+            "list_workstreams",
+            "codex",
+            &json!({ "cwd": "/nowhere/else" }),
+        );
+        assert!(ws["workstreams"].as_array().unwrap().is_empty(), "{ws}");
+        // The project itself, and the desktop window, still find it.
+        let mine = call(
+            "search_knowledge",
+            "codex",
+            &json!({ "query": "预发布 端口", "includeProposals": true, "agentId": agent.id }),
+        );
+        assert!(!mine["hits"].as_array().unwrap().is_empty());
+        let ui = call(
+            "search_knowledge",
+            "fuli-ui",
+            &json!({ "query": "预发布 端口", "includeProposals": true }),
+        );
+        assert!(!ui["hits"].as_array().unwrap().is_empty());
+    }
 
     #[test]
     fn agent_searches_are_counted_and_checkpoint_reuse_marks_success() {
