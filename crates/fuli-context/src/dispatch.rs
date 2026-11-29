@@ -452,12 +452,14 @@ pub fn dispatch_tool(
                 } else {
                     PreferenceAspect::Taste
                 });
-            let pref_key = str_arg(args, &["prefKey", "pref_key", "key"])
-                .unwrap_or("general")
-                .to_string();
             let content = str_arg(args, &["content"])
                 .ok_or_else(|| StoreError::InvalidInput("content is required".into()))?
                 .to_string();
+            // Two rules conflict only when they share a key. Without one, each rule gets
+            // its own, so unrelated rules are never put up against each other.
+            let pref_key = str_arg(args, &["prefKey", "pref_key", "key"])
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| keyless_rule_key(&content));
             let explicit_human = args
                 .get("humanExplicit")
                 .or_else(|| args.get("human_explicit"))
@@ -495,8 +497,8 @@ pub fn dispatch_tool(
             let op = str_arg(args, &["op", "action"]).unwrap_or("list");
             match op {
                 "list" => {
-                    let aid = str_arg(args, &["agentId", "agent_id"]);
-                    let wfs = store.list_workflows(aid)?;
+                    let aid = read_scope_agent(store, client, args)?;
+                    let wfs = store.list_workflows(aid.as_deref())?;
                     Ok(json!({ "workflows": wfs }))
                 }
                 "upsert" | "propose" | "create" => {
@@ -1471,6 +1473,16 @@ fn resolve_agent_id_arg(store: &FuliStore, args: &Value) -> StoreResult<String> 
 
 pub const TEMP_PROJECT_NAME: &str = "临时项目";
 
+/// A stable key for a rule saved without one: the same words give the same key.
+fn keyless_rule_key(content: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in content.trim().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("rule.{:012x}", h & 0xffff_ffff_ffff)
+}
+
 /// Which project an AI's read (search, work lines) covers. A folder that belongs to no
 /// project reads the "临时项目" sandbox, the same place its writes go, never every
 /// project at once. Only the desktop window itself (`fuli-ui`) may search everything.
@@ -1763,6 +1775,36 @@ mod recall_stats_tests {
     use super::*;
 
     #[test]
+    fn rules_saved_without_a_key_are_both_delivered_not_a_conflict() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let cache = IdleUnloadVectorCache::new();
+        let agent = store.create_agent("演示", "", "zh-CN", "").unwrap();
+        for (scope, content) in [
+            ("personal_global", "回复一律用中文"),
+            ("agent", "提交前必须跑 cargo test"),
+        ] {
+            dispatch_tool(
+                &store,
+                &cache,
+                "save_rule_or_preference",
+                "claude-code",
+                "s",
+                &json!({
+                    "scopeKind": scope, "agentId": agent.id, "content": content,
+                    "constraintClass": "hard_rule", "humanExplicit": true
+                }),
+            )
+            .unwrap();
+        }
+        let rules = store
+            .resolve_effective_rules(Some(&agent.id), None)
+            .unwrap();
+        assert_eq!(rules.hard_rules.len(), 2, "{:?}", rules.conflicts);
+        assert!(rules.conflicts.is_empty());
+        assert_eq!(keyless_rule_key("a"), keyless_rule_key(" a "));
+    }
+
+    #[test]
     fn a_folder_of_no_project_cannot_read_another_projects_knowledge_or_work() {
         let store = FuliStore::open_in_memory().unwrap();
         let cache = IdleUnloadVectorCache::new();
@@ -1798,6 +1840,12 @@ mod recall_stats_tests {
             &json!({ "cwd": "/nowhere/else" }),
         );
         assert!(ws["workstreams"].as_array().unwrap().is_empty(), "{ws}");
+        let wf = call(
+            "manage_workflow",
+            "codex",
+            &json!({ "op": "list", "cwd": "/nowhere/else" }),
+        );
+        assert!(wf["workflows"].as_array().unwrap().is_empty(), "{wf}");
         // The project itself, and the desktop window, still find it.
         let mine = call(
             "search_knowledge",
