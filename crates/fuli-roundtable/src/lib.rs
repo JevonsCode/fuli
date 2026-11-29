@@ -824,6 +824,9 @@ fn try_memory_fast_path(
     agent_id: Option<&str>,
     question: &str,
 ) -> StoreResult<Option<(String, Vec<MemorySourceRef>)>> {
+    if asks_the_session_itself(question) {
+        return Ok(None);
+    }
     let q_terms = substantive_terms(question);
     if q_terms.is_empty() {
         return Ok(None);
@@ -1003,15 +1006,40 @@ fn count_term_overlap(query_terms: &[String], haystack: &str) -> usize {
         .count()
 }
 
+/// Memory may answer only when it covers most of the question. Chinese text splits into
+/// many two-character pieces, so a fixed "2 matches" let unrelated notes answer.
 fn meets_fast_path_gate(matched: usize, total: usize) -> bool {
     if total == 0 {
         return false;
     }
     if total <= 2 {
-        matched >= 1
+        matched == total
     } else {
-        matched >= 2
+        matched >= 2 && matched * 2 >= total
     }
+}
+
+/// A question to the other session about itself, right now ("你那边能看到吗", "你现在在做
+/// 什么"): only that session can answer, so memory never stands in for it.
+fn asks_the_session_itself(question: &str) -> bool {
+    let q = question.to_lowercase();
+    [
+        "你那边",
+        "你这边",
+        "你现在",
+        "你能看到",
+        "能看到",
+        "收到了吗",
+        "收到没",
+        "你在吗",
+        "回答我",
+        "回复我",
+        "can you see",
+        "are you there",
+        "right now",
+    ]
+    .iter()
+    .any(|m| q.contains(m))
 }
 
 /// Spawn external CLI command with cross-platform binary resolution (Win `.cmd`/`.exe` + macOS Homebrew),
@@ -1210,6 +1238,20 @@ mod tests {
         let write_oc =
             build_native_wake_command_opts("opencode", "sess-oc3", "修一下", false, true).unwrap();
         assert!(has(&write_oc, "--session"));
+    }
+
+    #[test]
+    fn memory_does_not_answer_questions_meant_for_the_live_session() {
+        // Seen live: a DingDong note "answered" a direct question to Claude Code because two
+        // of 22 two-character pieces matched.
+        assert!(super::asks_the_session_itself(
+            "你那边能看到这条 OpenCode 发来的测试问题吗？只回答能或不能"
+        ));
+        assert!(!super::asks_the_session_itself("托盘图标的明暗规则是什么"));
+        assert!(!super::meets_fast_path_gate(2, 22));
+        assert!(super::meets_fast_path_gate(11, 22));
+        assert!(!super::meets_fast_path_gate(1, 2));
+        assert!(super::meets_fast_path_gate(2, 2));
     }
 
     #[test]

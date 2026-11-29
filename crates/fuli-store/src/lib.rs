@@ -278,6 +278,13 @@ mod tests {
             .unwrap();
         assert_eq!(rules.hard_rules.len(), 1);
         assert_eq!(rules.preferences.len(), 1);
+
+        // A folder that matches no project gets the personal rule only, never the
+        // project's red line.
+        let unmatched = store.resolve_effective_rules(None, None).unwrap();
+        assert!(unmatched.hard_rules.is_empty());
+        assert_eq!(unmatched.preferences.len(), 1);
+        assert_eq!(store.list_all_rules().unwrap().len(), 2);
     }
 
     #[test]

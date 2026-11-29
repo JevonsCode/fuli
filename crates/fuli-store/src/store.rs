@@ -322,6 +322,14 @@ impl FuliStore {
             .map_err(Into::into)
     }
 
+    /// Remove one binding (the undo of `bind_agent`). Returns whether it existed.
+    pub fn unbind_agent(&self, binding_id: &str) -> StoreResult<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM agent_bindings WHERE id = ?1", [binding_id])?
+            > 0)
+    }
+
     pub fn list_agent_bindings(&self, agent_id: &str) -> StoreResult<Vec<AgentBinding>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, agent_id, kind, canonical_key, role, label, created_at
@@ -1227,6 +1235,9 @@ impl FuliStore {
             .map_err(Into::into)
     }
 
+    /// Rules that apply in one place: personal ones plus, when a project matched, that
+    /// project's. `None` (no project matched) gives personal rules only, never every
+    /// project's rules.
     pub fn list_rules_for_context(&self, agent_id: Option<&str>) -> StoreResult<Vec<RuleOrPref>> {
         let mut stmt = if agent_id.is_some() {
             self.conn.prepare(
@@ -1241,7 +1252,8 @@ impl FuliStore {
             self.conn.prepare(
                 "SELECT id, scope_kind, scope_id, constraint_class, aspect, pref_key,
                         authority, status, content, rationale, applicability_json, revision, created_at, updated_at
-                 FROM rules_and_prefs ORDER BY updated_at DESC",
+                 FROM rules_and_prefs WHERE scope_kind = 'personal_global'
+                 ORDER BY updated_at DESC",
             )?
         };
 
@@ -1250,6 +1262,17 @@ impl FuliStore {
         } else {
             stmt.query_map([], row_to_rule)?
         };
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Every rule of every scope (rules page, export, routing).
+    pub fn list_all_rules(&self) -> StoreResult<Vec<RuleOrPref>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, scope_kind, scope_id, constraint_class, aspect, pref_key,
+                    authority, status, content, rationale, applicability_json, revision, created_at, updated_at
+             FROM rules_and_prefs ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_rule)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 

@@ -809,6 +809,57 @@ pub fn dispatch_tool(
             let previous = store.move_kb_item(item_id, &to_kb_id)?;
             Ok(json!({ "item_id": item_id, "kb_id": to_kb_id, "previous_kb_id": previous }))
         }
+        "list_agents" => {
+            let mut out = Vec::new();
+            for a in store.list_agents(false)? {
+                let bindings = store.list_agent_bindings(&a.id)?;
+                out.push(json!({
+                    "id": a.id,
+                    "name": a.name,
+                    "description": a.description,
+                    "bindings": bindings,
+                }));
+            }
+            Ok(json!({ "agents": out }))
+        }
+        // Link an existing Bot to a repo or folder (imported Bots start with none).
+        "bind_agent" => {
+            let agent_id = str_arg(args, &["agentId", "agent_id"])
+                .ok_or_else(|| StoreError::InvalidInput("agentId is required".into()))?;
+            store
+                .get_agent(agent_id)?
+                .ok_or_else(|| StoreError::NotFound(format!("agent {agent_id}")))?;
+            let mut added = Vec::new();
+            if let Some(remote) = str_arg(args, &["gitRemote", "git_remote"]) {
+                added.push(store.bind_agent(
+                    agent_id,
+                    BindingKind::GitRemote,
+                    remote,
+                    BindingRole::Own,
+                    "origin",
+                )?);
+            }
+            if let Some(dir) = str_arg(args, &["dirPath", "dir_path"]) {
+                added.push(store.bind_agent(
+                    agent_id,
+                    BindingKind::DirPath,
+                    dir,
+                    BindingRole::Own,
+                    "local",
+                )?);
+            }
+            if added.is_empty() {
+                return Err(StoreError::InvalidInput(
+                    "gitRemote or dirPath is required".into(),
+                ));
+            }
+            Ok(json!({ "bindings": added }))
+        }
+        "unbind_agent" => {
+            let id = str_arg(args, &["bindingId", "binding_id", "id"])
+                .ok_or_else(|| StoreError::InvalidInput("bindingId is required".into()))?;
+            Ok(json!({ "removed": store.unbind_agent(id)? }))
+        }
         "reorder_agents" => {
             let ids: Vec<String> = args
                 .get("agentIds")
@@ -847,7 +898,7 @@ pub fn build_dashboard_snapshot(
     let kbs = store.list_kbs()?;
     let kb_links = store.list_kb_links()?;
     let kb_items = store.list_kb_items(None, None)?;
-    let rules = store.list_rules_for_context(None)?;
+    let rules = store.list_all_rules()?;
     let rule_conflicts = store.list_all_rule_conflicts()?;
     let pending = store.list_pending_items()?;
     let workstreams = store.list_workstreams(None, false)?;
@@ -1187,9 +1238,8 @@ pub fn handle_ui_action(
             payload,
         ),
         "ask_agent" => dispatch_tool(store, vector_cache, "ask_agent", "fuli-ui", "ui", payload),
-        "merge_agents" | "undo_merge" | "move_kb_item" | "reorder_agents" => {
-            dispatch_tool(store, vector_cache, action, "fuli-ui", "ui", payload)
-        }
+        "merge_agents" | "undo_merge" | "move_kb_item" | "reorder_agents" | "bind_agent"
+        | "unbind_agent" => dispatch_tool(store, vector_cache, action, "fuli-ui", "ui", payload),
         "concierge_preview" => {
             let mut req = parse_concierge_preview_request(payload)?;
             ai_control::apply_concierge_defaults(store, &mut req)?;
@@ -1446,6 +1496,34 @@ fn temporary_project_agent(store: &FuliStore) -> StoreResult<fuli_domain::FuliAg
 #[cfg(test)]
 mod arrange_tests {
     use super::*;
+
+    #[test]
+    fn an_imported_bot_can_be_linked_to_its_repo_and_unlinked_again() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let cache = IdleUnloadVectorCache::new();
+        let a = store.create_agent("复利", "", "zh-CN", "").unwrap().id;
+        let ui = |action: &str, payload: Value| handle_ui_action(&store, &cache, action, &payload);
+        let out = ui(
+            "bind_agent",
+            json!({ "agentId": a, "gitRemote": "git@github.com:Owner/Repo.git" }),
+        )
+        .unwrap();
+        let binding = out["bindings"][0]["id"].as_str().unwrap().to_string();
+        let listed = dispatch_tool(&store, &cache, "list_agents", "t", "s", &json!({})).unwrap();
+        assert_eq!(listed["agents"][0]["bindings"][0]["id"], binding.as_str());
+        assert_eq!(store.list_agent_bindings(&a).unwrap().len(), 1);
+        assert!(ui("bind_agent", json!({ "agentId": a })).is_err());
+        assert!(
+            ui(
+                "bind_agent",
+                json!({ "agentId": "nope", "dirPath": "/tmp" })
+            )
+            .is_err()
+        );
+        let removed = ui("unbind_agent", json!({ "bindingId": binding })).unwrap();
+        assert_eq!(removed["removed"], true);
+        assert!(store.list_agent_bindings(&a).unwrap().is_empty());
+    }
 
     #[test]
     fn ui_merge_returns_an_undo_record_that_the_undo_action_accepts() {

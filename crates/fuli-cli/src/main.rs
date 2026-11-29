@@ -851,6 +851,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "explain_last_error",
     "run_dreaming",
     "check_outbox",
+    "list_agents",
 ];
 
 /// Writes that end in the same state however often they run.
@@ -1208,6 +1209,33 @@ fn mcp_tool_definitions() -> Value {
             }
         },
         {
+            "name": "list_agents",
+            "description": "List every FULI Bot (project) with its id, description and repo/folder links. Use it to find the agentId other tools take.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "bind_agent",
+            "description": "Link an existing FULI Bot to a git remote and/or a local folder, so work in that repo (any clone or worktree) or folder is recognised as this Bot. Returns the bindings; pass a binding id to unbind_agent to undo.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agentId": { "type": "string" },
+                    "gitRemote": { "type": "string", "description": "e.g. https://github.com/owner/repo" },
+                    "dirPath": { "type": "string", "description": "Absolute folder path." }
+                },
+                "required": ["agentId"]
+            }
+        },
+        {
+            "name": "unbind_agent",
+            "description": "Remove one repo/folder link from a FULI Bot (the undo of bind_agent).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "bindingId": { "type": "string" } },
+                "required": ["bindingId"]
+            }
+        },
+        {
             "name": "reorder_agents",
             "description": "Set the order of the FULI Bot list. Bots not listed keep their place.",
             "inputSchema": {
@@ -1527,19 +1555,26 @@ fn session_from_meta(req: &Value) -> Option<String> {
     .map(str::to_string)
 }
 
+/// Environment variables that carry this host's own session id. Only the host's own
+/// variables count: OpenCode started from a Claude Code shell inherits
+/// `CLAUDE_CODE_SESSION_ID`, which is not OpenCode's session.
+fn session_env_keys(client: &str) -> &'static [&'static str] {
+    match client {
+        "claude-code" | "claude" => &["CLAUDE_CODE_SESSION_ID"],
+        "codex" => &["CODEX_SESSION_ID", "CODEX_THREAD_ID"],
+        _ => &[],
+    }
+}
+
 fn cmd_mcp(endpoint: &str, args: &[String]) -> i32 {
     let default_client = extract_flag(args, "--client").unwrap_or_else(|| "mcp".into());
     // Hosts expose their real session id to the MCP child process; using it puts Hook and
     // MCP steps of one conversation into the same run-log session.
     let default_session = extract_flag(args, "--session")
         .or_else(|| {
-            [
-                "CLAUDE_CODE_SESSION_ID",
-                "CODEX_SESSION_ID",
-                "CODEX_THREAD_ID",
-            ]
-            .iter()
-            .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+            session_env_keys(&default_client)
+                .iter()
+                .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
         })
         .unwrap_or_else(|| "mcp-default".into());
     let stdin = io::stdin();
@@ -1662,7 +1697,7 @@ mod tests {
 
         let tools = mcp_tool_definitions();
         let arr = tools.as_array().unwrap();
-        assert_eq!(arr.len(), 27);
+        assert_eq!(arr.len(), 30);
     }
 
     #[test]
@@ -1711,6 +1746,16 @@ mod tests {
             Some("s9")
         );
         assert!(session_from_meta(&json!({ "params": {} })).is_none());
+    }
+
+    #[test]
+    fn session_id_comes_only_from_the_hosts_own_variable() {
+        assert_eq!(
+            super::session_env_keys("claude-code"),
+            ["CLAUDE_CODE_SESSION_ID"]
+        );
+        assert!(!super::session_env_keys("opencode").contains(&"CLAUDE_CODE_SESSION_ID"));
+        assert!(super::session_env_keys("cursor").is_empty());
     }
 
     #[test]

@@ -66,7 +66,7 @@ impl FuliStore {
         let knowledge_bases = self.list_kbs()?;
         let kb_links = self.list_kb_links()?;
         let kb_items = self.list_kb_items(None, None)?;
-        let rules_and_prefs = self.list_rules_for_context(None)?;
+        let rules_and_prefs = self.list_all_rules()?;
         let workstreams = self.list_workstreams(None, false)?;
         let mut checkpoints = Vec::new();
         for ws in &workstreams {

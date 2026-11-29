@@ -570,7 +570,7 @@ pub fn hydrate_persisted_concierge_tasks(
 pub fn build_bot_session_ledgers(store: &FuliStore) -> StoreResult<Vec<BotSessionLedger>> {
     let agents = store.list_agents(false)?;
     let sessions = store.list_sessions(80)?;
-    let all_rules = store.list_rules_for_context(None)?;
+    let all_rules = store.list_all_rules()?;
 
     let mut sessions_by_agent: HashMap<String, Vec<SessionRecord>> = HashMap::new();
     for s in sessions {
