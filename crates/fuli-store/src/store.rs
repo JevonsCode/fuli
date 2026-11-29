@@ -2143,6 +2143,19 @@ impl FuliStore {
     }
 
     /// Return all unique active rule conflicts across PersonalGlobal + every active FULI Agent.
+    /// How many things are waiting for the person: proposed knowledge, pending rules,
+    /// proposed workflows and rule conflicts. Cheap enough for the tray to poll.
+    pub fn count_needs_person(&self) -> StoreResult<usize> {
+        let waiting: i64 = self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM kb_items WHERE status = 'proposal')
+                  + (SELECT COUNT(*) FROM rules_and_prefs WHERE status = 'pending')
+                  + (SELECT COUNT(*) FROM workflows WHERE status = 'proposed')",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(waiting as usize + self.list_all_rule_conflicts()?.len())
+    }
+
     pub fn list_all_rule_conflicts(&self) -> StoreResult<Vec<fuli_domain::RuleConflict>> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();

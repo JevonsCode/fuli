@@ -22,7 +22,7 @@ func variant(_ t: Double?) -> String {
   return s
 }
 
-func render(_ svgText: String, size: Int) -> Data {
+func render(_ svgText: String, size: Int, attention: Bool = false) -> Data {
   let mark = NSImage(data: svgText.data(using: .utf8)!)!
   let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32)!
@@ -39,6 +39,14 @@ func render(_ svgText: String, size: Int) -> Data {
   let m = plate.width * 0.86
   let r = NSRect(x: (S - m) / 2, y: (S - m) / 2, width: m, height: m)
   mark.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
+  if attention {
+    // "Needs you": an amber dot with a white ring in the top-right corner.
+    let d = S * 0.38
+    let dot = NSRect(x: S - d - S * 0.01, y: S - d - S * 0.01, width: d, height: d)
+    NSColor.white.setFill(); NSBezierPath(ovalIn: dot).fill()
+    NSColor(srgbRed: 0.91, green: 0.55, blue: 0.13, alpha: 1).setFill()
+    NSBezierPath(ovalIn: dot.insetBy(dx: d * 0.16, dy: d * 0.16)).fill()
+  }
   NSGraphicsContext.restoreGraphicsState()
   return rep.representation(using: .png, properties: [:])!
 }
@@ -59,6 +67,9 @@ for size in [32] {
   let png = render(variant(nil), size: size)
   try! png.write(to: URL(fileURLWithPath: "\(out)/fuli-tray-\(size).png"))
   try! rgba(png, size: size).write(to: URL(fileURLWithPath: "\(out)/fuli-tray-\(size).rgba"))
+  let att = render(variant(nil), size: size, attention: true)
+  try! att.write(to: URL(fileURLWithPath: "\(out)/fuli-tray-\(size)-attention.png"))
+  try! rgba(att, size: size).write(to: URL(fileURLWithPath: "\(out)/fuli-tray-\(size)-attention.rgba"))
   var all = Data()
   for f in 0..<frames {
     let p = render(variant(Double(f) / Double(frames)), size: size)
