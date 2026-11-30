@@ -56,8 +56,10 @@ pub struct RecentTurnCard {
     pub finished: bool,
 }
 
-/// How far back other sessions' turns are shared, and how many at most.
-pub const RECENT_TURNS_HOURS: i64 = 2;
+/// How far back other sessions' turns are shared, and how many at most. The newest few are
+/// shared however old they are (within this window), so work paused for days is still
+/// known when it picks up again; each turn reaches a session once.
+pub const RECENT_TURNS_DAYS: i64 = 30;
 pub const RECENT_TURNS_MAX: usize = 5;
 const RECENT_PROMPT_CHARS: usize = 300;
 const RECENT_REPLY_CHARS: usize = 500;
@@ -424,7 +426,7 @@ pub fn compute_entry_delivery_opts(
     if let Some(ref aid) = matched_agent_id {
         let delivered =
             load_delivered_turn_revs(store, client_id, session_id, session.context_epoch)?;
-        let since = fuli_domain::rfc3339_hours_ago(RECENT_TURNS_HOURS);
+        let since = fuli_domain::rfc3339_hours_ago(RECENT_TURNS_DAYS * 24);
         for t in store.list_recent_turns_for_agent(
             aid,
             client_id,

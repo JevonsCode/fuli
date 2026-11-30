@@ -14,7 +14,7 @@ use fuli_domain::{new_id, now_rfc3339};
 pub const TURN_PROMPT_MAX_CHARS: usize = 1200;
 pub const TURN_REPLY_MAX_CHARS: usize = 1500;
 pub const TURN_FILES_MAX: usize = 30;
-pub const TURNS_KEEP_DAYS: i64 = 7;
+pub const TURNS_KEEP_DAYS: i64 = 90;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTurn {

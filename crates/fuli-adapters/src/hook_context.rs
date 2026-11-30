@@ -33,7 +33,8 @@ fn ago(started_at: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     match mins {
         0 => "刚刚".into(),
         1..=59 => format!("{mins} 分钟前"),
-        _ => format!("{} 小时前", mins / 60),
+        60..=1439 => format!("{} 小时前", mins / 60),
+        _ => format!("{} 天前", mins / 1440),
     }
 }
 
@@ -133,7 +134,7 @@ pub fn render_hook_context(packet: &Value) -> String {
     let turns = recent_turn_lines(packet, chrono::Utc::now());
     if !turns.is_empty() {
         sections.push(format!(
-            "同一个项目的其他会话刚做了这些（接着做时以此为准，有冲突先问用户）：\n{}",
+            "同一个项目的其他会话最近做了这些（接着做时以此为准，有冲突先问用户）：\n{}",
             turns.join("\n")
         ));
     }
@@ -165,6 +166,19 @@ mod tests {
         );
         assert!(lines[1].starts_with("- 刚刚 · Codex：用户说「补测试」"));
         assert!(lines[1].ends_with("（这一轮还在进行中）"));
-        assert!(render_hook_context(&packet).contains("其他会话刚做了这些"));
+        assert!(render_hook_context(&packet).contains("其他会话最近做了这些"));
+    }
+}
+
+#[cfg(test)]
+mod ago_tests {
+    #[test]
+    fn older_turns_say_how_many_days_ago() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-30T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(super::ago("2026-11-30T11:57:00Z", now), "3 分钟前");
+        assert_eq!(super::ago("2026-11-30T09:00:00Z", now), "3 小时前");
+        assert_eq!(super::ago("2026-11-27T10:00:00Z", now), "3 天前");
     }
 }

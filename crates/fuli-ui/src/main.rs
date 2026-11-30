@@ -247,6 +247,9 @@ struct FuliAppView {
     graph_dragging: bool,
     graph_drag_last: Option<Point<Pixels>>,
     graph_did_drag: bool,
+    /// Where the person dragged a project or sub-project to (world px, by knowledge base).
+    graph_node_offsets: std::collections::HashMap<String, (f32, f32)>,
+    graph_drag_node: Option<String>,
     graph_inspector_open: bool,
     run_log: runlog::RunLogState,
     toast_seq: u64,
@@ -376,6 +379,8 @@ impl FuliAppView {
             graph_dragging: false,
             graph_drag_last: None,
             graph_did_drag: false,
+            graph_node_offsets: std::collections::HashMap::new(),
+            graph_drag_node: None,
             graph_inspector_open: false,
             run_log: runlog::RunLogState::default(),
             toast_seq: 0,

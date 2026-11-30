@@ -140,6 +140,14 @@ fn paint_squircle_outline(
 }
 
 impl FuliAppView {
+    /// Pressing on a project or sub-project starts moving it instead of the whole map.
+    fn start_node_drag(&mut self, key: String, at: Point<Pixels>) {
+        self.graph_drag_node = Some(key);
+        self.graph_dragging = true;
+        self.graph_did_drag = false;
+        self.graph_drag_last = Some(at);
+    }
+
     pub(crate) fn render_graph(&self, cx: &mut Context<Self>) -> Div {
         let l = self.locale();
         let data = &self.status.data;
@@ -155,6 +163,7 @@ impl FuliAppView {
         /// A FULI Bot's other knowledge bases (old FULI sub-projects), shown as folders.
         #[derive(Clone)]
         struct SubKb {
+            kb_id: String,
             name: String,
             item_count: usize,
         }
@@ -200,6 +209,7 @@ impl FuliAppView {
                     .iter()
                     .filter(|m| m.kb_id != kb_id)
                     .map(|m| SubKb {
+                        kb_id: m.kb_id.clone(),
                         name: m.kb_name.replace(" 知识库", ""),
                         item_count: data.kb_items.iter().filter(|i| i.kb_id == m.kb_id).count(),
                     })
@@ -332,6 +342,12 @@ impl FuliAppView {
                 let angle = -FRAC_PI_2 + (o_pos as f32 + 0.5) * (TAU / denom);
                 (angle.cos() * r_outer * 1.15, angle.sin() * r_outer * 0.92)
             };
+            let (dx, dy) = self
+                .graph_node_offsets
+                .get(&item.kb_id)
+                .copied()
+                .unwrap_or((0.0, 0.0));
+            let (wx, wy) = (wx + dx, wy + dy);
             nodes.push(ConstellationNode {
                 agent_id: item.agent_id.clone(),
                 kb_id: item.kb_id.clone(),
@@ -501,32 +517,46 @@ impl FuliAppView {
             .filter(|r| r.scope_kind == RuleScope::PersonalGlobal && r.status == RuleStatus::Active)
             .count();
 
-        // Sub-projects fan out just beyond their project, away from the center.
+        // Sub-projects hang off their project as a tree: one column on the outer side,
+        // one row per sub-project, so names never cover each other. Each can be dragged.
+        const SUB_CHIP_W: f32 = 150.0;
+        const SUB_ROW_H: f32 = 34.0;
         let sub_positions: Vec<Vec<(f32, f32)>> = nodes
             .iter()
             .map(|n| {
                 let count = n.subs.len();
-                if count == 0 {
-                    return Vec::new();
-                }
-                let base = n.wy.atan2(n.wx);
-                let step = 0.5_f32.min(2.6 / count as f32);
-                let start = base - step * (count as f32 - 1.0) * 0.5;
-                (0..count)
-                    .map(|si| {
-                        let a = start + step * si as f32;
-                        let ring = 112.0
-                            + if count > 4 { 22.0 } else { 0.0 }
-                            + if si % 2 == 1 && count > 4 { 34.0 } else { 0.0 };
-                        (n.wx + a.cos() * ring, n.wy + a.sin() * ring)
+                let side = if n.wx >= 0.0 { 1.0 } else { -1.0 };
+                let col_x = n.wx + side * (74.0 * 0.5 + 44.0 + SUB_CHIP_W * 0.5);
+                let top = n.wy - SUB_ROW_H * (count as f32 - 1.0) * 0.5;
+                n.subs
+                    .iter()
+                    .enumerate()
+                    .map(|(si, sub)| {
+                        let (dx, dy) = self
+                            .graph_node_offsets
+                            .get(&sub.kb_id)
+                            .copied()
+                            .unwrap_or((0.0, 0.0));
+                        (col_x + dx, top + SUB_ROW_H * si as f32 + dy)
                     })
                     .collect()
             })
             .collect();
+        // Elbow lines: out of the project's side, down the trunk, into each chip.
         let sub_lines: Vec<(f32, f32, f32, f32)> = nodes
             .iter()
             .zip(&sub_positions)
-            .flat_map(|(n, ps)| ps.iter().map(move |&(x, y)| (n.wx, n.wy, x, y)))
+            .flat_map(|(n, ps)| {
+                ps.iter().map(move |&(x, y)| {
+                    let side = if x >= n.wx { 1.0 } else { -1.0 };
+                    (
+                        n.wx + side * (74.0 * 0.5 + 2.0),
+                        n.wy,
+                        x - side * SUB_CHIP_W * 0.5,
+                        y,
+                    )
+                })
+            })
             .collect();
 
         let tile_world = 74.0_f32;
@@ -653,19 +683,20 @@ impl FuliAppView {
                                 }
                             }
 
-                            // 3b. Thin lines from a project to its sub-projects
+                            // 3b. Tree lines from a project to its sub-projects
                             for &(x1, y1, x2, y2) in &subs_list {
-                                let d = (x2 - x1).hypot(y2 - y1).max(1.0);
-                                let (ux, uy) = ((x2 - x1) / d, (y2 - y1) / d);
-                                let from = tile_world * 0.5 + 4.0;
-                                let to = (d - 14.0).max(from + 2.0);
-                                let (sx1, sy1) = to_screen(x1 + ux * from, y1 + uy * from);
-                                let (sx2, sy2) = to_screen(x1 + ux * to, y1 + uy * to);
+                                let mid = x1 + (x2 - x1) * 0.4;
+                                let (a1, b1) = to_screen(x1, y1);
+                                let (a2, b2) = to_screen(mid, y1);
+                                let (a3, b3) = to_screen(mid, y2);
+                                let (a4, b4) = to_screen(x2, y2);
                                 let mut pb = PathBuilder::stroke(px(1.0));
-                                pb.move_to(point(ox + px(sx1), oy + px(sy1)));
-                                pb.line_to(point(ox + px(sx2), oy + px(sy2)));
+                                pb.move_to(point(ox + px(a1), oy + px(b1)));
+                                pb.line_to(point(ox + px(a2), oy + px(b2)));
+                                pb.line_to(point(ox + px(a3), oy + px(b3)));
+                                pb.line_to(point(ox + px(a4), oy + px(b4)));
                                 if let Ok(path) = pb.build() {
-                                    window.paint_path(path, rgba(0x17171a2a));
+                                    window.paint_path(path, rgba(0x17171a30));
                                 }
                             }
 
@@ -819,8 +850,14 @@ impl FuliAppView {
                         this.graph_did_drag = true;
                     }
                     let z = this.graph_zoom.clamp(0.45, 1.85);
-                    this.graph_pan.0 += dx / z;
-                    this.graph_pan.1 += dy / z;
+                    if let Some(key) = this.graph_drag_node.clone() {
+                        let off = this.graph_node_offsets.entry(key).or_insert((0.0, 0.0));
+                        off.0 += dx / z;
+                        off.1 += dy / z;
+                    } else {
+                        this.graph_pan.0 += dx / z;
+                        this.graph_pan.1 += dy / z;
+                    }
                     this.graph_drag_last = Some(ev.position);
                     cx.notify();
                 }
@@ -830,12 +867,14 @@ impl FuliAppView {
                 cx.listener(|this, _, _, cx| {
                     this.graph_dragging = false;
                     this.graph_drag_last = None;
+                    this.graph_drag_node = None;
                     cx.notify();
                 }),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, _| {
                 this.graph_dragging = false;
                 this.graph_drag_last = None;
+                this.graph_drag_node = None;
             }))
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                 if this.graph_did_drag {
@@ -1157,11 +1196,18 @@ impl FuliAppView {
                 .items_center()
                 .gap(px(6.0 * zoom.sqrt()))
                 .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
+                .on_mouse_down(MouseButton::Left, {
+                    let key = n.kb_id.clone();
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.start_node_drag(key.clone(), ev.position);
+                    })
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
+                    if std::mem::take(&mut this.graph_did_drag) {
+                        return;
+                    }
                     this.graph_selected_kb_id = Some(kb_sel.clone());
                     this.graph_inspector_open = true;
                     cx.notify();
@@ -1228,11 +1274,18 @@ impl FuliAppView {
                     .flex()
                     .justify_center()
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
+                    .on_mouse_down(MouseButton::Left, {
+                        let key = sub.kb_id.clone();
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.start_node_drag(key.clone(), ev.position);
+                        })
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
+                        if std::mem::take(&mut this.graph_did_drag) {
+                            return;
+                        }
                         this.graph_selected_kb_id = Some(parent_kb.clone());
                         this.graph_inspector_open = true;
                         cx.notify();
@@ -1491,6 +1544,7 @@ impl FuliAppView {
                         cx.stop_propagation();
                         this.graph_pan = (0.0, 0.0);
                         this.graph_zoom = 1.0;
+                        this.graph_node_offsets.clear();
                         cx.notify();
                     }))
                     .child(l.s("graph.fit")),
