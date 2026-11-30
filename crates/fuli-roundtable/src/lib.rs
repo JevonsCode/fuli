@@ -23,6 +23,7 @@ use fuli_search::{IdleUnloadVectorCache, SearchOptions, search_knowledge_with_ca
 use fuli_store::{FuliStore, StoreResult, tokenize_query_terms};
 use serde::{Deserialize, Serialize};
 
+pub mod brain;
 pub mod concierge;
 pub mod live_run;
 pub mod providers;

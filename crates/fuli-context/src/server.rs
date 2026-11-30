@@ -841,8 +841,218 @@ fn handle_concierge_dispatch(
     payload: &serde_json::Value,
     t0: Instant,
 ) -> IpcResponse {
-    let payload = &state.with_thread_context(payload);
-    let task_id = new_id();
+    let payload = state.with_thread_context(payload);
+    dispatch_concierge(state, &payload, t0, new_id(), true)
+}
+
+/// What the concierge needs to think a message through with one of the person's clients.
+struct BrainSetup {
+    client: String,
+    session: Option<String>,
+    model: Option<String>,
+    cwd: String,
+    projects: Vec<fuli_roundtable::brain::BrainProject>,
+    clients: Vec<String>,
+}
+
+/// The concierge thinks with a client when nothing was picked by hand, the message does not
+/// continue a thread, and a client for it is installed.
+fn brain_setup(
+    store: &FuliStore,
+    req: &fuli_roundtable::ConciergePreviewRequest,
+    preview: &fuli_roundtable::ConciergeRoutePreview,
+) -> Option<BrainSetup> {
+    use fuli_roundtable::brain::{BRAIN_CLIENTS, SETTING_CONCIERGE_BRAIN, brain_session_key};
+    // Tests never start a real client.
+    if cfg!(test)
+        || req.override_agent_id.is_some()
+        || req.thread.is_some()
+        || preview.is_global_overview
+    {
+        return None;
+    }
+    let choice = store
+        .get_setting(SETTING_CONCIERGE_BRAIN)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "auto".into());
+    if choice == "off" {
+        return None;
+    }
+    let installed = |c: &str| fuli_adapters::is_client_cli_available(c);
+    let client = if BRAIN_CLIENTS.contains(&choice.as_str()) && installed(&choice) {
+        choice
+    } else {
+        BRAIN_CLIENTS.iter().find(|c| installed(c))?.to_string()
+    };
+    let ledgers = fuli_roundtable::build_bot_session_ledgers(store).ok()?;
+    if ledgers.is_empty() {
+        return None;
+    }
+    let projects = ledgers
+        .into_iter()
+        .map(|ledger| {
+            let places = store
+                .list_agent_bindings(&ledger.agent_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|b| b.canonical_key)
+                .collect();
+            let subs = store
+                .list_agent_mounts(&ledger.agent_id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| m.mount_role != fuli_domain::MountRole::Primary)
+                .map(|m| m.kb_name)
+                .collect();
+            fuli_roundtable::brain::BrainProject {
+                ledger,
+                places,
+                subs,
+            }
+        })
+        .collect();
+    let clients = fuli_roundtable::providers::adapters()
+        .iter()
+        .map(|a| a.id().to_string())
+        .filter(|c| installed(c))
+        .collect();
+    let cwd = store
+        .db_path()
+        .and_then(|p| p.parent().map(|d| d.display().to_string()))
+        .unwrap_or_else(|| std::env::temp_dir().display().to_string());
+    Some(BrainSetup {
+        session: store
+            .get_setting(&brain_session_key(&client))
+            .ok()
+            .flatten(),
+        model: req.model.clone(),
+        client,
+        cwd,
+        projects,
+        clients,
+    })
+}
+
+/// Ask the concierge's own conversation where the message goes, then dispatch it there.
+/// Falls back to the rule-based route when the client gives nothing usable.
+fn think_then_dispatch(
+    state: Arc<DaemonState>,
+    payload: serde_json::Value,
+    prompt: String,
+    setup: BrainSetup,
+    t0: Instant,
+    task_id: String,
+) {
+    use fuli_roundtable::brain::{brain_prompt, brain_session_key, parse_brain_decision};
+    use fuli_roundtable::providers::LaunchRequest;
+    let decision = adapter_for(&setup.client).and_then(|adapter| {
+        let req = LaunchRequest {
+            prompt: brain_prompt(&prompt, &setup.projects, &setup.clients),
+            session_id: setup.session.clone(),
+            allow_write: false,
+            model: setup.model.clone(),
+            attachments: Vec::new(),
+            cwd: Some(setup.cwd.clone()),
+        };
+        let (_tx, rx) = mpsc::channel::<(String, Answer)>();
+        let tracker = run_live(
+            adapter.launch(&req),
+            Some(&setup.cwd),
+            Duration::from_secs(90),
+            &rx,
+            |_, _| {},
+        );
+        // Each turn continues from the last, so the concierge remembers earlier calls.
+        if let (Some(sid), Ok(guard)) = (tracker.session_id.as_deref(), state.store.lock()) {
+            let _ = guard.set_setting(&brain_session_key(&setup.client), sid);
+        }
+        let text = tracker.answer.clone().unwrap_or(tracker.live_text.clone());
+        parse_brain_decision(&text, &setup.projects, &setup.clients)
+    });
+
+    if let Some(d) = &decision
+        && d.agent_id.is_none()
+        && let Some(q) = &d.question
+    {
+        let q = q.clone();
+        state.update_concierge_task(&task_id, |t| {
+            t.status = ConciergeTaskStatus::NeedsAttention;
+            t.live = LiveState::Done;
+            t.step_label = "大管家想先问你一句".into();
+            t.result_preview = Some(q);
+            t.finished_at = Some(now_rfc3339());
+            t.elapsed_ms = t0.elapsed().as_millis() as u64;
+        });
+        return;
+    }
+
+    let mut next = payload;
+    if let Some(d) = &decision {
+        if let Some(aid) = &d.agent_id {
+            next["override_agent_id"] = serde_json::json!(aid);
+        }
+        if next
+            .get("override_client")
+            .is_none_or(serde_json::Value::is_null)
+            && let Some(c) = &d.client
+        {
+            next["override_client"] = serde_json::json!(c);
+        }
+        if next
+            .get("session_choice")
+            .is_none_or(serde_json::Value::is_null)
+            && let Some(r) = d.resume
+        {
+            next["session_choice"] = serde_json::json!(if r { "resume" } else { "new" });
+        }
+    }
+    let reason = decision.map(|d| d.reason).unwrap_or_default();
+    // The thinking card hands over to the real run under the same id.
+    if let Ok(mut tasks) = state.concierge_tasks.lock() {
+        tasks.retain(|t| t.id != task_id);
+    }
+    match dispatch_concierge(&state, &next, t0, task_id.clone(), false) {
+        IpcResponse::Json { data, .. } if data["needs_choice"].as_bool() == Some(true) => {
+            let names: Vec<String> = data["preview"]["candidate_bots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["agent_name"].as_str().map(String::from))
+                .collect();
+            let preview: Option<fuli_roundtable::ConciergeRoutePreview> =
+                serde_json::from_value(data["preview"].clone()).ok();
+            if let Some(p) = preview {
+                let mut t = new_concierge_task(task_id, &p, false);
+                t.status = ConciergeTaskStatus::NeedsAttention;
+                t.live = LiveState::Done;
+                t.step_label = "拿不准交给哪个项目".into();
+                t.result_preview = Some(format!(
+                    "可能是：{}。在输入框上面选一个项目再发一次。",
+                    names.join("、")
+                ));
+                t.finished_at = Some(now_rfc3339());
+                state.push_concierge_task(t);
+            }
+        }
+        IpcResponse::Error { message, .. } => {
+            eprintln!("concierge dispatch after thinking failed: {message}");
+        }
+        _ => {
+            if !reason.is_empty() {
+                eprintln!("concierge picked: {reason}");
+            }
+        }
+    }
+}
+
+fn dispatch_concierge(
+    state: &Arc<DaemonState>,
+    payload: &serde_json::Value,
+    t0: Instant,
+    task_id: String,
+    think: bool,
+) -> IpcResponse {
     let mut req = match parse_concierge_preview_request(payload) {
         Ok(r) => r,
         Err(err) => {
@@ -889,6 +1099,28 @@ fn handle_concierge_dispatch(
                 };
             }
         };
+        // Let the concierge's own client read the message and decide; the card shows it
+        // thinking and turns into the real run.
+        if think && let Some(setup) = brain_setup(&guard, &req, &preview) {
+            let mut task = new_concierge_task(task_id.clone(), &preview, was_corrected);
+            task.agent_id = None;
+            task.agent_name = "大管家".into();
+            task.target_client = setup.client.clone();
+            task.status = ConciergeTaskStatus::Running;
+            task.live = LiveState::Working;
+            task.step_label = "大管家在想交给谁".into();
+            state.push_concierge_task(task.clone());
+            let bg = Arc::clone(state);
+            let mut next = payload.clone();
+            next["attachments"] = serde_json::json!(req.attachments);
+            let prompt = req.prompt.clone();
+            let id = task_id.clone();
+            thread::spawn(move || think_then_dispatch(bg, next, prompt, setup, t0, id));
+            return IpcResponse::Json {
+                elapsed_us: t0.elapsed().as_micros() as u64,
+                data: serde_json::json!({ "task": task, "async": true }),
+            };
+        }
         // A close call between projects: ask the person instead of guessing.
         if preview.needs_choice {
             return IpcResponse::Json {

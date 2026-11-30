@@ -120,6 +120,9 @@ pub fn get_settings(store: &FuliStore) -> StoreResult<Value> {
         SETTING_LINK_TITLES: fetch_link_titles(store)?,
         SETTING_CONCIERGE_CLIENT: concierge_client(store)?.unwrap_or_else(|| "auto".into()),
         SETTING_CONCIERGE_MODEL: concierge_model(store)?.unwrap_or_default(),
+        fuli_roundtable::brain::SETTING_CONCIERGE_BRAIN: store
+            .get_setting(fuli_roundtable::brain::SETTING_CONCIERGE_BRAIN)?
+            .unwrap_or_else(|| "auto".into()),
         "clients": clients,
         "changeable": [
             {
@@ -146,6 +149,11 @@ pub fn get_settings(store: &FuliStore) -> StoreResult<Value> {
                 "key": SETTING_CONCIERGE_MODEL,
                 "values": "模型名，如 sonnet、opus、gpt-5.5；空字符串 = 用客户端自己的默认模型",
                 "meaning": "大管家拉起客户端时指定的模型"
+            },
+            {
+                "key": fuli_roundtable::brain::SETTING_CONCIERGE_BRAIN,
+                "values": ["auto", "claude-code", "codex", "opencode", "off"],
+                "meaning": "大管家用哪个客户端来想「这句话交给哪个项目、哪个客户端」：它在这个客户端里有一段自己的对话，会记得以前的安排。auto = 电脑上装的第一个；off = 只按规则分"
             }
         ],
         "not_changeable_here": "接入或断开 AI 客户端会改别的软件的配置文件，请让用户在「设置 · AI 客户端」里点开关"
@@ -205,6 +213,19 @@ pub fn update_setting(store: &FuliStore, key: &str, value: &Value) -> StoreResul
             store.set_setting(SETTING_CONCIERGE_CLIENT, client)?;
             Ok(json!({ "key": SETTING_CONCIERGE_CLIENT, "value": client, "saved": true }))
         }
+        fuli_roundtable::brain::SETTING_CONCIERGE_BRAIN => {
+            let raw = value.as_str().map(str::trim).unwrap_or("");
+            let ok = raw == "auto"
+                || raw == "off"
+                || fuli_roundtable::brain::BRAIN_CLIENTS.contains(&raw);
+            if !ok {
+                return Err(bad("auto / claude-code / codex / opencode / off"));
+            }
+            store.set_setting(fuli_roundtable::brain::SETTING_CONCIERGE_BRAIN, raw)?;
+            Ok(
+                json!({ "key": fuli_roundtable::brain::SETTING_CONCIERGE_BRAIN, "value": raw, "saved": true }),
+            )
+        }
         SETTING_CONCIERGE_MODEL => {
             let raw = value.as_str().map(str::trim).unwrap_or("");
             let model = if raw.is_empty() {
@@ -217,7 +238,7 @@ pub fn update_setting(store: &FuliStore, key: &str, value: &Value) -> StoreResul
             Ok(json!({ "key": SETTING_CONCIERGE_MODEL, "value": model, "saved": true }))
         }
         other => Err(StoreError::InvalidInput(format!(
-            "没有叫 {other} 的设置，可改的有：{SETTING_AUTONOMY} / {SETTING_LOCALE} / {SETTING_LINK_TITLES} / {SETTING_CONCIERGE_CLIENT} / {SETTING_CONCIERGE_MODEL}"
+            "没有叫 {other} 的设置，可改的有：{SETTING_AUTONOMY} / {SETTING_LOCALE} / {SETTING_LINK_TITLES} / {SETTING_CONCIERGE_CLIENT} / {SETTING_CONCIERGE_MODEL} / concierge_brain"
         ))),
     }
 }
