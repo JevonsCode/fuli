@@ -920,6 +920,10 @@ impl FuliAppView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    // Pressing on empty canvas always moves the map. A node press stops
+                    // here first; its release can be swallowed by the node's click, so a
+                    // node picked earlier must not stay "held" (Jevons 11-30).
+                    this.graph_drag_node = None;
                     this.graph_dragging = true;
                     this.graph_did_drag = false;
                     this.graph_drag_last = Some(ev.position);
@@ -1293,6 +1297,8 @@ impl FuliAppView {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
+                    this.graph_drag_node = None;
+                    this.graph_dragging = false;
                     if std::mem::take(&mut this.graph_did_drag) {
                         return;
                     }
@@ -1372,6 +1378,8 @@ impl FuliAppView {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
+                        this.graph_drag_node = None;
+                        this.graph_dragging = false;
                         if std::mem::take(&mut this.graph_did_drag) {
                             return;
                         }
@@ -1817,6 +1825,12 @@ impl FuliAppView {
                                 && lk.from_kb_id == me
                                 && lk.to_kb_id == other.kb_id
                         });
+                        let suggested = !on
+                            && active_links.iter().any(|lk| {
+                                lk.authority == LinkAuthority::Suggested
+                                    && lk.from_kb_id == me
+                                    && lk.to_kb_id == other.kb_id
+                            });
                         let (from, to) = (me.clone(), other.kb_id.clone());
                         picks = picks.child(
                             div()
@@ -1836,6 +1850,11 @@ impl FuliAppView {
                                 .hover(|st| st.opacity(0.85))
                                 .children(on.then(|| fuli_icon("check", 11.0, colors::surface())))
                                 .child(other.name.clone())
+                                .children(suggested.then(|| {
+                                    div()
+                                        .text_color(colors::muted())
+                                        .child(l.s("graph.suggested_tag"))
+                                }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.run_action(

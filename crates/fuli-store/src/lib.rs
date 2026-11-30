@@ -1,6 +1,7 @@
 pub mod arrange;
 pub mod error;
 pub mod family;
+pub mod link_suggest;
 pub mod portable;
 pub mod recall_stats;
 pub mod repo_detect;

@@ -757,8 +757,13 @@ pub fn dispatch_tool(
         }
 
         "run_dreaming" => {
-            let report = run_layer1_scan(store)?;
-            Ok(serde_json::to_value(report)?)
+            let proposed = store.suggest_kb_links()?;
+            let mut report = serde_json::to_value(run_layer1_scan(store)?)?;
+            report["links_proposed"] = json!(proposed
+                .iter()
+                .map(|l| format!("{} → {}（{} 条提到）", l.from_agent, l.to_agent, l.mentions))
+                .collect::<Vec<_>>());
+            Ok(report)
         }
 
         "export_portable" => {
@@ -1316,8 +1321,13 @@ pub fn handle_ui_action(
             }))
         }
         "run_dreaming" => {
-            let report = run_layer1_scan(store)?;
-            Ok(serde_json::to_value(report)?)
+            let proposed = store.suggest_kb_links()?;
+            let mut report = serde_json::to_value(run_layer1_scan(store)?)?;
+            report["links_proposed"] = json!(proposed
+                .iter()
+                .map(|l| format!("{} → {}（{} 条提到）", l.from_agent, l.to_agent, l.mentions))
+                .collect::<Vec<_>>());
+            Ok(report)
         }
         "search_knowledge" => dispatch_tool(
             store,

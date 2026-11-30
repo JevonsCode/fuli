@@ -317,6 +317,7 @@ graph.items = 知识
 graph.sub_projects = 子项目
 graph.link_to = 可以参考的其他项目
 graph.link_to_hint = 点一下连上：这个项目和它下面的项目回答时，也会查对方的知识。再点一下断开。
+graph.suggested_tag = · 建议
 graph.rules = 规矩
 graph.relationship_map = 关系图谱
 graph.shared = 已授权

@@ -317,6 +317,7 @@ graph.items = items
 graph.sub_projects = Sub-projects
 graph.link_to = Other projects it can read
 graph.link_to_hint = Click to link: this project and the ones under it will also read that project's knowledge. Click again to unlink.
+graph.suggested_tag = · suggested
 graph.rules = rules
 graph.relationship_map = Relationship Map
 graph.shared = Shared

@@ -224,12 +224,17 @@ impl DaemonState {
                                 None => true,
                                 Some((at, _)) => at.elapsed().as_secs() >= DREAMING_INTERVAL_SECS,
                             });
-                    if should_scan
-                        && let Ok(guard) = state.store.lock()
-                        && let Ok(report) = run_layer1_scan(&guard)
-                        && let Ok(mut dguard) = state.last_dreaming.lock()
-                    {
-                        *dguard = Some((Instant::now(), report));
+                    if should_scan && let Ok(guard) = state.store.lock() {
+                        // Projects whose knowledge keeps naming each other get a dashed
+                        // "suggested" link for the person to confirm.
+                        if let Err(err) = guard.suggest_kb_links() {
+                            eprintln!("fuli-context link suggestions failed: {err}");
+                        }
+                        if let Ok(report) = run_layer1_scan(&guard)
+                            && let Ok(mut dguard) = state.last_dreaming.lock()
+                        {
+                            *dguard = Some((Instant::now(), report));
+                        }
                     }
                 }
             }
