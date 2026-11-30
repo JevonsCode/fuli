@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use fuli_domain::{
     AgentBinding, AgentKbMount, BindingKind, ConstraintClass, FuliAgent, KbItem, KbItemStatus,
-    KbItemType, KbLink, KnowledgeBase, MountRole, PreferenceAspect, RuleApplicability,
-    RuleAuthority, RuleOrPref, RuleScope, RuleStatus, Workflow, Workstream, WorkstreamCheckpoint,
+    KbItemType, KbLink, KnowledgeBase, PreferenceAspect, RuleApplicability, RuleAuthority,
+    RuleOrPref, RuleScope, RuleStatus, Workflow, Workstream, WorkstreamCheckpoint,
     normalize_name_key, now_rfc3339,
 };
 use serde::{Deserialize, Serialize};
@@ -263,7 +263,7 @@ impl FuliStore {
     }
 
     /// Like [`Self::import_v1_export_json`]; with `into_agent` (a FULI Bot name) the old
-    /// project becomes one more knowledge base of that bot instead of a new bot. Old FULI
+    /// project becomes a long-lived child Bot under it instead of a top-level one. Old FULI
     /// sub-projects (`PART_OF` another project) land this way under their parent.
     pub fn import_v1_export_json_into(
         &self,
@@ -300,9 +300,16 @@ impl FuliStore {
             if dry_run {
                 (parent.id, "dry-kb".to_string())
             } else {
-                let kb = self.create_kb(project_name, project_desc, "zh-CN", false)?;
-                self.mount_kb_to_agent(&parent.id, &kb.id, MountRole::AttachedReadonly)?;
-                (parent.id, kb.id)
+                let child = self.create_child_agent(
+                    &parent.id,
+                    project_name,
+                    project_desc,
+                    fuli_domain::LIFESPAN_LONG,
+                )?;
+                let kb = self
+                    .primary_kb_for_agent(&child.id)?
+                    .ok_or_else(|| StoreError::NotFound("primary kb".into()))?;
+                (child.id, kb.id)
             }
         } else if dry_run {
             summary.agents_imported += 1;

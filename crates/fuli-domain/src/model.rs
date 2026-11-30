@@ -14,6 +14,25 @@ pub struct FuliAgent {
     pub archived: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// The FULI Bot this one sits under; it reads the parent's knowledge and rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// `long` (kept) or `temp` (put away once idle, after the person picks what to keep).
+    #[serde(default = "default_lifespan")]
+    pub lifespan: String,
+}
+
+fn default_lifespan() -> String {
+    LIFESPAN_LONG.to_string()
+}
+
+pub const LIFESPAN_LONG: &str = "long";
+pub const LIFESPAN_TEMP: &str = "temp";
+
+impl FuliAgent {
+    pub fn is_temp(&self) -> bool {
+        self.lifespan == LIFESPAN_TEMP
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +96,7 @@ pub struct AgentBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // built once per turn; boxing would ripple through every match
 pub enum AgentResolution {
     Matched {
         basis: String,

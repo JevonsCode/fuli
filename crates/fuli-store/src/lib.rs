@@ -1,5 +1,6 @@
 pub mod arrange;
 pub mod error;
+pub mod family;
 pub mod portable;
 pub mod recall_stats;
 pub mod repo_detect;
@@ -270,15 +271,13 @@ mod tests {
             .import_v1_export_json_into(v1_json, false, Some("活动承接"))
             .unwrap();
         assert_eq!(sub.kb_items_imported, 2);
-        assert_eq!(parent.list_agents(false).unwrap().len(), 1);
-        let mounts = parent.list_agent_mounts(&bot.id).unwrap();
-        assert_eq!(mounts.len(), 2);
-        assert!(
-            mounts
-                .iter()
-                .any(|m| m.mount_role == fuli_domain::MountRole::AttachedReadonly)
+        let kids = parent.list_child_agents(&bot.id).unwrap();
+        assert_eq!(kids.len(), 1);
+        // The child reads its own knowledge and the parent's.
+        assert_eq!(
+            parent.authorized_kbs_for_agent(&kids[0].id).unwrap().len(),
+            2
         );
-        assert_eq!(parent.authorized_kbs_for_agent(&bot.id).unwrap().len(), 2);
 
         let store = FuliStore::open_in_memory().unwrap();
         let preview = store.import_v1_export_json(v1_json, true).unwrap();

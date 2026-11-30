@@ -725,7 +725,7 @@ fn record_turn_start(
     model: Option<&str>,
     packet: &serde_json::Value,
 ) {
-    if packet["control_mode"] != "normal" {
+    if packet["control_mode"] != "normal" || packet["session_command"] == true {
         return;
     }
     let Some(prompt) = prompt.map(str::trim).filter(|p| !p.is_empty()) else {
@@ -905,10 +905,18 @@ fn brain_setup(
                 .filter(|m| m.mount_role != fuli_domain::MountRole::Primary)
                 .map(|m| m.kb_name)
                 .collect();
+            let agent = store.get_agent(&ledger.agent_id).ok().flatten();
+            let parent = agent
+                .as_ref()
+                .and_then(|a| a.parent_id.as_deref())
+                .and_then(|p| store.get_agent(p).ok().flatten())
+                .map(|p| p.name);
             fuli_roundtable::brain::BrainProject {
                 ledger,
                 places,
                 subs,
+                parent,
+                temp: agent.is_some_and(|a| a.is_temp()),
             }
         })
         .collect();
@@ -989,7 +997,21 @@ fn think_then_dispatch(
 
     let mut next = payload;
     if let Some(d) = &decision {
-        if let Some(aid) = &d.agent_id {
+        // A new piece of work: a temporary FULI Bot under the one it belongs to.
+        let target = match (&d.agent_id, &d.new_temp_name) {
+            (Some(parent), Some(name)) => state
+                .store
+                .lock()
+                .ok()
+                .and_then(|g| {
+                    g.create_child_agent(parent, name, &prompt, fuli_domain::LIFESPAN_TEMP)
+                        .ok()
+                })
+                .map(|a| a.id)
+                .or_else(|| Some(parent.clone())),
+            (aid, _) => aid.clone(),
+        };
+        if let Some(aid) = &target {
             next["override_agent_id"] = serde_json::json!(aid);
         }
         if next

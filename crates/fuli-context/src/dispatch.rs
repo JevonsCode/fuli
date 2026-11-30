@@ -65,6 +65,7 @@ pub fn handle_hook_event(
             ))
         }
         _ => {
+            let command = user_prompt.and_then(session_command);
             let packet = compute_entry_delivery(
                 store,
                 client,
@@ -76,8 +77,51 @@ pub fn handle_hook_event(
                 "hook_prompt",
             )?;
             let summary = format_hook_summary(&packet);
-            Ok((summary, serde_json::to_value(&packet)?))
+            let mut value = serde_json::to_value(&packet)?;
+            if let Some((mode, notice)) = command {
+                // The session row exists now; switch it and say so instead of the usual context.
+                store.set_session_control_mode(client, sess, mode)?;
+                value = json!({
+                    "client_id": client,
+                    "session_id": sess,
+                    "control_mode": mode.as_str(),
+                    "agent_resolution": value["agent_resolution"].clone(),
+                    "session_command": true,
+                    "session_notice": notice,
+                });
+                return Ok((notice.to_string(), value));
+            }
+            Ok((summary, value))
         }
+    }
+}
+
+/// Built-in commands typed as the whole message, in any client: turn FULI's record of this
+/// session off, pause it, or turn it back on.
+pub fn session_command(prompt: &str) -> Option<(SessionControlMode, &'static str)> {
+    let t: String = prompt
+        .trim()
+        .trim_start_matches('/')
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("");
+    let rest = t.strip_prefix("fuli")?;
+    let rest = rest.trim_start_matches([':', '：', '-', '_']);
+    match rest {
+        "off" | "close" | "关闭" | "关闭记录" | "停止记录" | "不要记录" | "别记录" | "关掉记录" => Some((
+            SessionControlMode::Disabled,
+            "FULI 已关闭这个会话的记录：之后不再记下这里说的话，也不再给它带项目上下文。想恢复就发「fuli 恢复记录」。",
+        )),
+        "pause" | "暂停" | "暂停记录" => Some((
+            SessionControlMode::CapturePaused,
+            "FULI 已暂停记录这个会话：项目上下文照常带上，但这里说的话不再记下。想恢复就发「fuli 恢复记录」。",
+        )),
+        "on" | "resume" | "恢复" | "恢复记录" | "打开记录" | "开始记录" | "继续记录" => Some((
+            SessionControlMode::Normal,
+            "FULI 已恢复记录这个会话。",
+        )),
+        _ => None,
     }
 }
 
@@ -815,6 +859,81 @@ pub fn dispatch_tool(
             Ok(json!({ "agents": out }))
         }
         // Link an existing Bot to a repo or folder (imported Bots start with none).
+        "create_child_bot" => {
+            let parent = str_arg(args, &["parentId", "parent_id"])
+                .ok_or_else(|| StoreError::InvalidInput("parentId is required".into()))?;
+            let name = str_arg(args, &["name"])
+                .ok_or_else(|| StoreError::InvalidInput("name is required".into()))?;
+            let lifespan = str_arg(args, &["lifespan"]).unwrap_or(fuli_domain::LIFESPAN_LONG);
+            let agent = store.create_child_agent(
+                parent,
+                name,
+                str_arg(args, &["description"]).unwrap_or(""),
+                lifespan,
+            )?;
+            Ok(json!({ "agent": agent }))
+        }
+        "set_bot_parent" => {
+            let aid = str_arg(args, &["agentId", "agent_id"])
+                .ok_or_else(|| StoreError::InvalidInput("agentId is required".into()))?;
+            if args.get("parentId").is_some() || args.get("parent_id").is_some() {
+                store.set_agent_parent(aid, str_arg(args, &["parentId", "parent_id"]))?;
+            }
+            if let Some(l) = str_arg(args, &["lifespan"]) {
+                store.set_agent_lifespan(aid, l)?;
+            }
+            Ok(json!({ "agent": store.get_agent(aid)? }))
+        }
+        "split_kb_into_child" => {
+            let aid = str_arg(args, &["agentId", "agent_id"])
+                .ok_or_else(|| StoreError::InvalidInput("agentId is required".into()))?;
+            let kb = str_arg(args, &["kbId", "kb_id"])
+                .ok_or_else(|| StoreError::InvalidInput("kbId is required".into()))?;
+            Ok(json!({ "agent": store.split_kb_into_child(aid, kb)? }))
+        }
+        "promote_to_parent" => {
+            let aid = str_arg(args, &["agentId", "agent_id"])
+                .ok_or_else(|| StoreError::InvalidInput("agentId is required".into()))?;
+            let mut moved = Vec::new();
+            for id in string_list(args, &["itemIds", "item_ids"]) {
+                let from = store.promote_kb_item_to_parent(aid, &id)?;
+                moved.push(json!({ "itemId": id, "fromKbId": from }));
+            }
+            Ok(json!({ "moved": moved }))
+        }
+        "list_idle_temp_bots" => {
+            let days = args
+                .get("idleDays")
+                .and_then(Value::as_i64)
+                .unwrap_or(fuli_store::family::TEMP_IDLE_DAYS);
+            let mut bots = Vec::new();
+            for a in store.idle_temp_agents(days)? {
+                let items = match store.primary_kb_for_agent(&a.id)? {
+                    Some(kb) => store
+                        .list_kb_items(Some(&kb.id), None)?
+                        .into_iter()
+                        .map(|i| json!({ "id": i.id, "title": i.title, "status": i.status }))
+                        .collect(),
+                    None => Vec::new(),
+                };
+                bots.push(json!({ "agent": a, "items": items }));
+            }
+            Ok(json!({ "bots": bots }))
+        }
+        "retire_bot" => {
+            let aid = str_arg(args, &["agentId", "agent_id"])
+                .ok_or_else(|| StoreError::InvalidInput("agentId is required".into()))?;
+            let keep = string_list(args, &["keepItemIds", "keep_item_ids"]);
+            let out = store.retire_agent(aid, &keep)?;
+            Ok(json!({ "undo": out }))
+        }
+        "undo_retire_bot" => {
+            let undo: fuli_store::family::RetireOutcome =
+                serde_json::from_value(args.get("undo").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| StoreError::InvalidInput(format!("undo: {e}")))?;
+            store.undo_retire_agent(&undo)?;
+            Ok(json!({ "restored": undo.agent_id }))
+        }
         "bind_agent" => {
             let agent_id = str_arg(args, &["agentId", "agent_id"])
                 .ok_or_else(|| StoreError::InvalidInput("agentId is required".into()))?;
@@ -971,6 +1090,17 @@ pub fn handle_ui_action(
                 ..q
             };
             Ok(serde_json::to_value(store.search_run_log(&q)?)?)
+        }
+        "set_session_recording" => {
+            let client = str_arg(payload, &["client", "clientId"])
+                .ok_or_else(|| StoreError::InvalidInput("client is required".into()))?;
+            let session = str_arg(payload, &["session", "sessionId"])
+                .ok_or_else(|| StoreError::InvalidInput("session is required".into()))?;
+            let mode = str_arg(payload, &["mode"]).unwrap_or("normal");
+            let mode = SessionControlMode::parse(mode)
+                .ok_or_else(|| StoreError::InvalidInput(format!("invalid mode: {mode}")))?;
+            let sess = store.set_session_control_mode(client, session, mode)?;
+            Ok(json!({ "session": sess }))
         }
         "run_log_facets" => Ok(serde_json::to_value(store.run_log_facets()?)?),
         "run_steps" => {
@@ -1230,8 +1360,19 @@ pub fn handle_ui_action(
             payload,
         ),
         "ask_agent" => dispatch_tool(store, vector_cache, "ask_agent", "fuli-ui", "ui", payload),
-        "merge_agents" | "undo_merge" | "move_kb_item" | "reorder_agents" | "bind_agent"
-        | "unbind_agent" => dispatch_tool(store, vector_cache, action, "fuli-ui", "ui", payload),
+        "merge_agents"
+        | "undo_merge"
+        | "move_kb_item"
+        | "reorder_agents"
+        | "bind_agent"
+        | "unbind_agent"
+        | "create_child_bot"
+        | "set_bot_parent"
+        | "split_kb_into_child"
+        | "promote_to_parent"
+        | "list_idle_temp_bots"
+        | "retire_bot"
+        | "undo_retire_bot" => dispatch_tool(store, vector_cache, action, "fuli-ui", "ui", payload),
         "concierge_preview" => {
             let mut req = parse_concierge_preview_request(payload)?;
             ai_control::apply_concierge_defaults(store, &mut req)?;
@@ -1444,6 +1585,15 @@ pub(crate) fn default_ui_locale(system: Option<&str>) -> &'static str {
         Some(tag) if tag.to_ascii_lowercase().starts_with("zh") => "zh-CN",
         _ => "en-US",
     }
+}
+
+fn string_list(args: &Value, keys: &[&str]) -> Vec<String> {
+    keys.iter()
+        .find_map(|k| args.get(*k).and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
 }
 
 fn str_arg<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -1918,5 +2068,51 @@ mod recall_stats_tests {
 
         let snap = build_dashboard_snapshot(&store, &cache, &[]).unwrap();
         assert_eq!(snap["recall_stats"]["last_7_days"]["requests"], 2);
+    }
+}
+
+#[cfg(test)]
+mod session_command_tests {
+    use super::*;
+
+    #[test]
+    fn whole_message_commands_switch_recording() {
+        assert_eq!(
+            session_command("/fuli off").map(|c| c.0),
+            Some(SessionControlMode::Disabled)
+        );
+        assert_eq!(
+            session_command(" FULI 停止记录 ").map(|c| c.0),
+            Some(SessionControlMode::Disabled)
+        );
+        assert_eq!(
+            session_command("fuli：暂停记录").map(|c| c.0),
+            Some(SessionControlMode::CapturePaused)
+        );
+        assert_eq!(
+            session_command("fuli 恢复记录").map(|c| c.0),
+            Some(SessionControlMode::Normal)
+        );
+        assert!(session_command("帮我看看 fuli off 这个命令怎么实现").is_none());
+        assert!(session_command("fuli").is_none());
+    }
+
+    #[test]
+    fn the_command_turns_the_session_off_and_is_not_recorded() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let (_, packet) =
+            handle_hook_event(&store, "codex", "prompt", "/w", Some("s1"), Some("fuli off"))
+                .unwrap();
+        assert_eq!(packet["control_mode"], "disabled");
+        assert_eq!(packet["session_command"], true);
+        assert_eq!(
+            store.get_session("codex", "s1").unwrap().unwrap().control_mode,
+            SessionControlMode::Disabled
+        );
+        handle_hook_event(&store, "codex", "prompt", "/w", Some("s1"), Some("fuli on")).unwrap();
+        assert_eq!(
+            store.get_session("codex", "s1").unwrap().unwrap().control_mode,
+            SessionControlMode::Normal
+        );
     }
 }

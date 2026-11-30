@@ -256,7 +256,7 @@ impl FuliStore {
     pub fn get_agent(&self, id: &str) -> StoreResult<Option<FuliAgent>> {
         self.conn
             .query_row(
-                "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at
+                "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at, parent_id, lifespan
                  FROM agents WHERE id = ?1",
                 [id],
                 row_to_agent,
@@ -268,7 +268,7 @@ impl FuliStore {
     pub fn find_agent_by_name_key(&self, name_key: &str) -> StoreResult<Option<FuliAgent>> {
         self.conn
             .query_row(
-                "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at
+                "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at, parent_id, lifespan
                  FROM agents WHERE name_key = ?1",
                 [name_key],
                 row_to_agent,
@@ -279,10 +279,10 @@ impl FuliStore {
 
     pub fn list_agents(&self, include_archived: bool) -> StoreResult<Vec<FuliAgent>> {
         let sql = if include_archived {
-            "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at
+            "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at, parent_id, lifespan
              FROM agents ORDER BY sort_order ASC, updated_at DESC"
         } else {
-            "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at
+            "SELECT id, name, name_key, description, reply_lang, persona_note, archived, created_at, updated_at, parent_id, lifespan
              FROM agents WHERE archived = 0 ORDER BY sort_order ASC, updated_at DESC"
         };
         let mut stmt = self.conn.prepare(sql)?;
@@ -372,7 +372,7 @@ impl FuliStore {
 
         // Step 2: Longest dir_path prefix
         let mut stmt = self.conn.prepare(
-            "SELECT b.canonical_key, a.id, a.name, a.name_key, a.description, a.reply_lang, a.persona_note, a.archived, a.created_at, a.updated_at
+            "SELECT b.canonical_key, a.id, a.name, a.name_key, a.description, a.reply_lang, a.persona_note, a.archived, a.created_at, a.updated_at, a.parent_id, a.lifespan
              FROM agent_bindings b
              JOIN agents a ON a.id = b.agent_id
              WHERE b.kind = 'dir_path' AND b.role = 'own' AND a.archived = 0",
@@ -389,6 +389,8 @@ impl FuliStore {
                 archived: row.get::<_, i64>(7)? != 0,
                 created_at: row.get(8)?,
                 updated_at: row.get(9)?,
+                parent_id: row.get(10)?,
+                lifespan: row.get(11)?,
             };
             Ok((key, agent))
         })?;
@@ -456,7 +458,7 @@ impl FuliStore {
         canonical_key: &str,
     ) -> StoreResult<Vec<FuliAgent>> {
         let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT a.id, a.name, a.name_key, a.description, a.reply_lang, a.persona_note, a.archived, a.created_at, a.updated_at
+            "SELECT DISTINCT a.id, a.name, a.name_key, a.description, a.reply_lang, a.persona_note, a.archived, a.created_at, a.updated_at, a.parent_id, a.lifespan
              FROM agent_bindings b
              JOIN agents a ON a.id = b.agent_id
              WHERE b.kind = ?1 AND b.canonical_key = ?2 AND b.role = 'own' AND a.archived = 0
@@ -650,6 +652,22 @@ impl FuliStore {
     /// `WITH RECURSIVE` over `kb_links` (`authority = 'human_confirmed'`, <= 2 hops, cycle-safe).
     /// This single query replaces Neo4j's `PERSONAL_PROJECT_RELATION*1..2` traversal!
     pub fn authorized_kbs_for_agent(&self, agent_id: &str) -> StoreResult<Vec<AuthorizedKb>> {
+        // A FULI Bot also reads what its parents know, one hop further per level.
+        let mut out = self.authorized_kbs_own(agent_id)?;
+        for (level, parent) in self.agent_ancestors(agent_id)?.iter().enumerate() {
+            for mut kb in self.authorized_kbs_own(&parent.id)? {
+                if out.iter().any(|k| k.kb_id == kb.kb_id) {
+                    continue;
+                }
+                kb.hop = kb.hop.saturating_add(level as u8 + 1);
+                kb.weight *= 0.9_f64.powi(level as i32 + 1);
+                out.push(kb);
+            }
+        }
+        Ok(out)
+    }
+
+    fn authorized_kbs_own(&self, agent_id: &str) -> StoreResult<Vec<AuthorizedKb>> {
         let mut stmt = self.conn.prepare(
             "WITH RECURSIVE auth_kb(kb_id, hop, weight, path) AS (
                  SELECT m.kb_id, 0, 1.0, ',' || m.kb_id || ','
@@ -1247,6 +1265,27 @@ impl FuliStore {
     /// project's. `None` (no project matched) gives personal rules only, never every
     /// project's rules.
     pub fn list_rules_for_context(&self, agent_id: Option<&str>) -> StoreResult<Vec<RuleOrPref>> {
+        let mut rules = self.list_rules_own(agent_id)?;
+        // A FULI Bot follows its parents' rules too; its own rule wins on the same key.
+        if let Some(aid) = agent_id {
+            for parent in self.agent_ancestors(aid)? {
+                for r in self.list_rules_own(Some(&parent.id))? {
+                    let dup = rules.iter().any(|x| {
+                        x.id == r.id
+                            || (!r.pref_key.is_empty()
+                                && x.pref_key == r.pref_key
+                                && x.scope_kind == RuleScope::Agent)
+                    });
+                    if r.scope_kind == RuleScope::Agent && !dup {
+                        rules.push(r);
+                    }
+                }
+            }
+        }
+        Ok(rules)
+    }
+
+    fn list_rules_own(&self, agent_id: Option<&str>) -> StoreResult<Vec<RuleOrPref>> {
         let mut stmt = if agent_id.is_some() {
             self.conn.prepare(
                 "SELECT id, scope_kind, scope_id, constraint_class, aspect, pref_key,
@@ -2291,6 +2330,8 @@ fn row_to_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<FuliAgent> {
         archived: row.get::<_, i64>(6)? != 0,
         created_at: row.get(7)?,
         updated_at: row.get(8)?,
+        parent_id: row.get(9)?,
+        lifespan: row.get(10)?,
     })
 }
 

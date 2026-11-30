@@ -55,7 +55,7 @@ pub use motion::{
     FuliSpring, HoverFill, HoverText, HoverTransition, apple_ease_out, apple_stagger_card,
     apple_view_transition, backdrop_fade, collapsible_reveal, handoff_beam, hover_fill, hover_text,
     hover_transition, lerp_px, live_pulse_dot, mix_hsla, progress_bar_animated,
-    sheet_spring_entrance, spring_dock_indicator, spring_entrance, spring_segmented_pill,
+    sheet_spring_entrance, spring_dock_indicator, spring_entrance, spring_entrance_fill, spring_segmented_pill,
     toast_countdown_bar, working_ring_wrap,
 };
 pub use orb::{OrbState, fuli_concierge_orb, orb_mini_indicator};

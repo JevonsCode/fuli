@@ -27,6 +27,9 @@ pub struct BrainProject {
     pub places: Vec<String>,
     /// Sub-project names (its other knowledge bases).
     pub subs: Vec<String>,
+    /// The FULI Bot it sits under, by name.
+    pub parent: Option<String>,
+    pub temp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +42,8 @@ pub struct BrainDecision {
     pub reason: String,
     /// The concierge could not tell and asks this instead.
     pub question: Option<String>,
+    /// No FULI Bot fits: make a temporary one with this name under `agent_id`.
+    pub new_temp_name: Option<String>,
 }
 
 fn short(s: &str, max: usize) -> String {
@@ -58,7 +63,10 @@ pub fn brain_prompt(message: &str, projects: &[BrainProject], clients: &[String]
          用哪个客户端、接着原来的会话还是新开一个，不要动手做这件事，也不要调用任何工具。\n\
          只回一行 JSON，不要别的文字：\n\
          {\"project\":\"项目编号或 null\",\"client\":\"客户端或 null\",\"session\":\"resume|new|auto\",\
-         \"reason\":\"一句话理由，说人话\",\"question\":\"拿不准时问用户的一句话，否则 null\"}\n\
+         \"reason\":\"一句话理由，说人话\",\"question\":\"拿不准时问用户的一句话，否则 null\",\"new_temp\":\"新临时 FULI Bot 的名字或 null\"}\n\
+         一个 FULI Bot 是一件事的记忆，可以有下级；越具体的下级越合适就选下级。\n\
+         这句话是一件具体的新任务、现有 FULI Bot 都不是专门做它的：new_temp 填一个按这件事起的短名字（比如「首屏白屏排查」），\
+         project 填它应该挂在下面的那个 FULI Bot，FULI 会在那下面新建一个临时 FULI Bot；否则 new_temp 填 null。\n\
          拿不准是哪个项目时 project 填 null 并写 question；问所有项目的整体情况时 project 也填 null、question 填 null。\n\n",
     );
     out.push_str(&format!("能用的客户端：{}\n\n项目：\n", clients.join("、")));
@@ -70,6 +78,12 @@ pub fn brain_prompt(message: &str, projects: &[BrainProject], clients: &[String]
             l.agent_id,
             l.agent_name
         ));
+        if let Some(parent) = &p.parent {
+            out.push_str(&format!("（在「{parent}」下面）"));
+        }
+        if p.temp {
+            out.push_str("（临时）");
+        }
         if !l.description.trim().is_empty() {
             out.push_str(&format!("：{}", short(&l.description, 120)));
         }
@@ -132,6 +146,7 @@ pub fn parse_brain_decision(
         resume,
         reason: s("reason").unwrap_or_default(),
         question: s("question"),
+        new_temp_name: s("new_temp").map(|n| n.chars().take(40).collect()),
     })
 }
 
@@ -154,6 +169,8 @@ mod tests {
             },
             places: vec!["git.example.com/team/spark-station".into()],
             subs: vec!["Halfday".into()],
+            parent: None,
+            temp: false,
         }
     }
 
@@ -195,5 +212,12 @@ mod tests {
         let d = parse_brain_decision(r#"{"project":"活动承接"}"#, &ps, &clients).unwrap();
         assert_eq!(d.agent_id.as_deref(), Some("a1"));
         assert!(parse_brain_decision("没有 JSON", &ps, &clients).is_none());
+        let d = parse_brain_decision(
+            r#"{"project":"a1","new_temp":"首屏白屏排查"}"#,
+            &ps,
+            &clients,
+        )
+        .unwrap();
+        assert_eq!(d.new_temp_name.as_deref(), Some("首屏白屏排查"));
     }
 }

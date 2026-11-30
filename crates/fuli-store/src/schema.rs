@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreResult;
 
-pub const SCHEMA_VERSION: i32 = 9;
+pub const SCHEMA_VERSION: i32 = 10;
 
 const DDL_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (
@@ -482,6 +482,17 @@ pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     if current_version < 9 {
         conn.execute_batch(DDL_V9_SESSION_TURNS)?;
         add_column_if_missing(conn, "sessions", "model", "TEXT NOT NULL DEFAULT ''")?;
+    }
+    if current_version < 10 {
+        // A FULI Bot can sit under another one, and be long-lived or temporary.
+        add_column_if_missing(
+            conn,
+            "agents",
+            "parent_id",
+            "TEXT REFERENCES agents(id) ON DELETE SET NULL",
+        )?;
+        add_column_if_missing(conn, "agents", "lifespan", "TEXT NOT NULL DEFAULT 'long'")?;
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_agents_parent ON agents(parent_id);")?;
     }
     if current_version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -909,6 +911,7 @@ fn cmd_setup(args: &[String]) -> i32 {
 /// (Codex `default_tools_approval_mode = "auto"` rejects un-annotated tools when
 /// approvals are off). Writes stay local, additive and versioned, never destructive.
 const READ_ONLY_TOOLS: &[&str] = &[
+    "list_idle_temp_bots",
     "resolve_context",
     "list_workstreams",
     "resume_workstream",
@@ -1294,6 +1297,83 @@ fn mcp_tool_definitions() -> Value {
                     "dirPath": { "type": "string", "description": "Absolute folder path." }
                 },
                 "required": ["agentId"]
+            }
+        },
+        {
+            "name": "create_child_bot",
+            "description": "Create a FULI Bot under another one (at most two levels). It reads its parent's knowledge and rules and keeps what it learns itself. lifespan: long (kept) or temp (put away once idle, after the person picks what moves up). Name it by the work, e.g. 首屏白屏排查.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "parentId": { "type": "string" },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "lifespan": { "type": "string", "enum": ["long", "temp"] }
+                },
+                "required": ["parentId", "name"]
+            }
+        },
+        {
+            "name": "set_bot_parent",
+            "description": "Move a FULI Bot under another one, or to the top level with parentId null. Refuses loops and a third level.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agentId": { "type": "string" },
+                    "parentId": { "type": ["string", "null"] },
+                    "lifespan": { "type": "string", "enum": ["long", "temp"] }
+                },
+                "required": ["agentId"]
+            }
+        },
+        {
+            "name": "split_kb_into_child",
+            "description": "Turn a knowledge base attached to a FULI Bot (an old sub-project) into a long-lived child Bot that owns it. Items, sources and history stay as they are.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "agentId": { "type": "string" }, "kbId": { "type": "string" } },
+                "required": ["agentId", "kbId"]
+            }
+        },
+        {
+            "name": "promote_to_parent",
+            "description": "Move knowledge items of a FULI Bot up to its parent's own knowledge base, so the parent and its other children use them too. Returns where each came from (pass to move_kb_item to undo).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agentId": { "type": "string" },
+                    "itemIds": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["agentId", "itemIds"]
+            }
+        },
+        {
+            "name": "list_idle_temp_bots",
+            "description": "Temporary FULI Bots with nothing new for some days, each with its items, so the person can pick what moves up before it is put away.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "idleDays": { "type": "integer" } }
+            }
+        },
+        {
+            "name": "retire_bot",
+            "description": "Put a temporary FULI Bot away: keepItemIds move up to its parent, the rest stay with the archived Bot (nothing is deleted). Returns an undo token for undo_retire_bot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "agentId": { "type": "string" },
+                    "keepItemIds": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["agentId"]
+            }
+        },
+        {
+            "name": "undo_retire_bot",
+            "description": "Bring back a FULI Bot put away by retire_bot, moving its promoted items back.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "undo": { "type": "object" } },
+                "required": ["undo"]
             }
         },
         {
@@ -1796,7 +1876,8 @@ mod tests {
 
         let tools = mcp_tool_definitions();
         let arr = tools.as_array().unwrap();
-        assert_eq!(arr.len(), 30);
+        // +7 for FULI Bots under FULI Bots (create_child_bot … undo_retire_bot).
+        assert_eq!(arr.len(), 37);
     }
 
     #[test]
@@ -1995,6 +2076,10 @@ mod tests {
         // Run-log viewer for the human watching what AI did; AI reads failures with
         // explain_last_error.
         ("run_sessions", "run-log viewer"),
+        (
+            "set_session_recording",
+            "the person switching recording of a session; AI uses session_control",
+        ),
         ("run_steps", "run-log viewer"),
         (
             "run_step_body",

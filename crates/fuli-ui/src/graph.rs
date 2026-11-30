@@ -15,7 +15,7 @@ use fuli_domain::{KbLinkType, LinkAuthority, MountRole, RuleScope, RuleStatus};
 use fuli_ui_kit::{
     BadgeTone, ControlSize, StatusKind, colors, divider, empty_state, fuli_icon, hover_fill,
     hover_text, layout, primary_button, scroll_area, secondary_button, section_header,
-    spring_entrance, status_badge, status_mark, top_icon_button, typography, with_tooltip,
+    spring_entrance_fill, status_badge, status_mark, top_icon_button, typography, with_tooltip,
 };
 use gpui_kit::*;
 use serde_json::json;
@@ -164,8 +164,10 @@ impl FuliAppView {
         #[derive(Clone)]
         struct SubKb {
             kb_id: String,
+            agent_id: String,
             name: String,
             item_count: usize,
+            temp: bool,
         }
 
         #[derive(Clone)]
@@ -180,40 +182,83 @@ impl FuliAppView {
             is_temp: bool,
         }
 
+        let primary_kb = |ac: &crate::state::AgentCardData| -> String {
+            ac.mounts
+                .iter()
+                .find(|m| m.mount_role == MountRole::Primary)
+                .or_else(|| ac.mounts.first())
+                .map(|m| m.kb_id.clone())
+                .or_else(|| {
+                    data.knowledge_bases
+                        .iter()
+                        .find(|k| k.name.starts_with(&ac.agent.name))
+                        .map(|k| k.id.clone())
+                })
+                .unwrap_or_default()
+        };
+        let known = |id: &str| data.agents.iter().any(|a| a.agent.id == id);
+        // Child Bots (and theirs) hang off the top-level Bot they belong to.
+        let children_of = |pid: &str| -> Vec<SubKb> {
+            let mut out = Vec::new();
+            for c in data
+                .agents
+                .iter()
+                .filter(|a| a.agent.parent_id.as_deref() == Some(pid))
+            {
+                let kb = primary_kb(c);
+                out.push(SubKb {
+                    item_count: data.kb_items.iter().filter(|i| i.kb_id == kb).count(),
+                    kb_id: kb,
+                    agent_id: c.agent.id.clone(),
+                    name: c.agent.name.clone(),
+                    temp: c.agent.is_temp(),
+                });
+                for g in data
+                    .agents
+                    .iter()
+                    .filter(|a| a.agent.parent_id.as_deref() == Some(c.agent.id.as_str()))
+                {
+                    let kb = primary_kb(g);
+                    out.push(SubKb {
+                        item_count: data.kb_items.iter().filter(|i| i.kb_id == kb).count(),
+                        kb_id: kb,
+                        agent_id: g.agent.id.clone(),
+                        name: format!("{} › {}", c.agent.name, g.agent.name),
+                        temp: g.agent.is_temp(),
+                    });
+                }
+            }
+            out
+        };
+
         let mut raw_items: Vec<RawItem> = data
             .agents
             .iter()
+            .filter(|ac| ac.agent.parent_id.as_deref().is_none_or(|p| !known(p)))
             .map(|ac| {
-                let kb_id = ac
-                    .mounts
-                    .iter()
-                    .find(|m| m.mount_role == MountRole::Primary)
-                    .or_else(|| ac.mounts.first())
-                    .map(|m| m.kb_id.clone())
-                    .or_else(|| {
-                        data.knowledge_bases
-                            .iter()
-                            .find(|k| k.name.starts_with(&ac.agent.name))
-                            .map(|k| k.id.clone())
-                    })
-                    .unwrap_or_default();
+                let kb_id = primary_kb(ac);
                 let item_count = data.kb_items.iter().filter(|i| i.kb_id == kb_id).count();
                 let rule_count = data
                     .rules
                     .iter()
                     .filter(|r| r.scope_kind == RuleScope::Agent && r.scope_id == ac.agent.id)
                     .count();
-                let is_temp = is_temporary_project(&ac.agent.name, &ac.agent.description);
-                let subs = ac
-                    .mounts
-                    .iter()
-                    .filter(|m| m.kb_id != kb_id)
-                    .map(|m| SubKb {
-                        kb_id: m.kb_id.clone(),
-                        name: m.kb_name.replace(" 知识库", ""),
-                        item_count: data.kb_items.iter().filter(|i| i.kb_id == m.kb_id).count(),
-                    })
-                    .collect();
+                let is_temp = ac.agent.is_temp()
+                    || is_temporary_project(&ac.agent.name, &ac.agent.description);
+                let mut subs = children_of(&ac.agent.id);
+                // Knowledge bases still attached the old way.
+                subs.extend(
+                    ac.mounts
+                        .iter()
+                        .filter(|m| m.kb_id != kb_id)
+                        .map(|m| SubKb {
+                            kb_id: m.kb_id.clone(),
+                            agent_id: String::new(),
+                            name: m.kb_name.replace(" 知识库", ""),
+                            item_count: data.kb_items.iter().filter(|i| i.kb_id == m.kb_id).count(),
+                            temp: false,
+                        }),
+                );
                 RawItem {
                     agent_id: ac.agent.id.clone(),
                     kb_id,
@@ -360,6 +405,46 @@ impl FuliAppView {
                 wx,
                 wy,
             });
+        }
+
+        // Sub-projects can be picked on their own: each one gets an inspector entry.
+        let mut sub_nodes: Vec<ConstellationNode> = Vec::new();
+        for n in &nodes {
+            for sub in &n.subs {
+                let own = data.agents.iter().find(|a| a.agent.id == sub.agent_id);
+                sub_nodes.push(ConstellationNode {
+                    agent_id: if sub.agent_id.is_empty() {
+                        n.agent_id.clone()
+                    } else {
+                        sub.agent_id.clone()
+                    },
+                    kb_id: sub.kb_id.clone(),
+                    subs: if sub.agent_id.is_empty() {
+                        Vec::new()
+                    } else {
+                        children_of(&sub.agent_id)
+                    },
+                    name: sub.name.clone(),
+                    description: own
+                        .map(|a| a.agent.description.clone())
+                        .or_else(|| {
+                            data.knowledge_bases
+                                .iter()
+                                .find(|k| k.id == sub.kb_id)
+                                .map(|k| k.description.clone())
+                        })
+                        .unwrap_or_default(),
+                    item_count: sub.item_count,
+                    rule_count: data
+                        .rules
+                        .iter()
+                        .filter(|r| r.scope_kind == RuleScope::Agent && r.scope_id == sub.agent_id)
+                        .count(),
+                    is_temp: false,
+                    wx: n.wx,
+                    wy: n.wy,
+                });
+            }
         }
 
         let selected_kb = self.graph_selected_kb_id.as_deref();
@@ -1074,7 +1159,8 @@ impl FuliAppView {
         for (idx, n) in nodes.iter().enumerate() {
             let kb_sel = n.kb_id.clone();
             let is_sel = selected_kb == Some(n.kb_id.as_str());
-            let related = is_related(&n.kb_id);
+            let related = is_related(&n.kb_id)
+                || n.subs.iter().any(|s| selected_kb == Some(s.kb_id.as_str()));
             let has_confirmed_link = active_links.iter().any(|lk| {
                 lk.authority == LinkAuthority::HumanConfirmed
                     && (lk.from_kb_id == n.kb_id || lk.to_kb_id == n.kb_id)
@@ -1263,7 +1349,8 @@ impl FuliAppView {
 
             let chip_w = 150.0_f32;
             for (si, (sub, &(sx, sy))) in n.subs.iter().zip(&sub_positions[idx]).enumerate() {
-                let parent_kb = n.kb_id.clone();
+                let child_kb = sub.kb_id.clone();
+                let is_sel = selected_kb == Some(sub.kb_id.as_str());
                 let chip = div()
                     .id(format!("gnode-sub-{idx}-{si}"))
                     .absolute()
@@ -1288,7 +1375,7 @@ impl FuliAppView {
                         if std::mem::take(&mut this.graph_did_drag) {
                             return;
                         }
-                        this.graph_selected_kb_id = Some(parent_kb.clone());
+                        this.graph_selected_kb_id = Some(child_kb.clone());
                         this.graph_inspector_open = true;
                         cx.notify();
                     }))
@@ -1320,7 +1407,13 @@ impl FuliAppView {
                                     .text_size(px((10.0 * zoom.sqrt()).clamp(9.0, 12.0)))
                                     .text_color(colors::muted())
                                     .child(sub.item_count.to_string()),
-                            ),
+                            )
+                            .children(sub.temp.then(|| {
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(colors::muted())
+                                    .child(l.s("graph.temp"))
+                            })),
                     );
                 canvas_stage = canvas_stage.child(chip);
             }
@@ -1561,6 +1654,7 @@ impl FuliAppView {
         if self.graph_inspector_open {
             let selected_node = nodes
                 .iter()
+                .chain(sub_nodes.iter())
                 .find(|n| self.graph_selected_kb_id.as_deref() == Some(n.kb_id.as_str()));
 
             let mut right_col = div().flex().flex_col().gap(px(12.0)).pb(px(12.0));
@@ -1661,12 +1755,25 @@ impl FuliAppView {
                             .text_color(colors::muted())
                             .child(l.s("graph.sub_projects")),
                     );
-                    for sub in &sn.subs {
+                    for (si, sub) in sn.subs.iter().enumerate() {
+                        let pick = sub.kb_id.clone();
                         list = list.child(
                             div()
+                                .id(format!("graph-inspector-sub-{si}"))
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
+                                .px(px(6.0))
+                                .py(px(3.0))
+                                .mx(px(-6.0))
+                                .rounded(layout::radius_control())
+                                .cursor_pointer()
+                                .hover(|st| st.bg(colors::hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.graph_selected_kb_id = Some(pick.clone());
+                                    cx.notify();
+                                }))
                                 .child(fuli_icon("folder", 13.0, colors::muted()))
                                 .child(
                                     div()
@@ -1688,6 +1795,83 @@ impl FuliAppView {
                         );
                     }
                     right_col = right_col.child(list);
+                }
+
+                // Other projects this one can read: one click links or unlinks.
+                if !is_temp {
+                    let me = sn.kb_id.clone();
+                    let mut picks = div().flex().flex_wrap().gap(px(6.0));
+                    let mut any = false;
+                    for (pi, other) in nodes
+                        .iter()
+                        .chain(sub_nodes.iter())
+                        .filter(|o| o.kb_id != me && !o.is_temp && !o.kb_id.is_empty())
+                        .enumerate()
+                    {
+                        if sn.subs.iter().any(|x| x.kb_id == other.kb_id) {
+                            continue;
+                        }
+                        any = true;
+                        let on = active_links.iter().any(|lk| {
+                            lk.authority == LinkAuthority::HumanConfirmed
+                                && lk.from_kb_id == me
+                                && lk.to_kb_id == other.kb_id
+                        });
+                        let (from, to) = (me.clone(), other.kb_id.clone());
+                        picks = picks.child(
+                            div()
+                                .id(format!("graph-link-pick-{pi}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(px(9.0))
+                                .py(px(3.0))
+                                .rounded(layout::radius_pill())
+                                .border_1()
+                                .cursor_pointer()
+                                .border_color(if on { colors::ink() } else { colors::border() })
+                                .bg(if on { colors::ink() } else { colors::surface() })
+                                .text_size(typography::meta_size())
+                                .text_color(if on { colors::surface() } else { colors::ink() })
+                                .hover(|st| st.opacity(0.85))
+                                .children(on.then(|| fuli_icon("check", 11.0, colors::surface())))
+                                .child(other.name.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.run_action(
+                                        "toggle_kb_link",
+                                        json!({ "from_kb_id": from, "to_kb_id": to, "enable": !on }),
+                                        if on {
+                                            this.locale().s("graph.link_removed")
+                                        } else {
+                                            this.locale().s("graph.link_confirmed")
+                                        },
+                                        cx,
+                                    );
+                                })),
+                        );
+                    }
+                    if any {
+                        right_col = right_col.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(typography::meta_size())
+                                        .text_color(colors::muted())
+                                        .child(l.s("graph.link_to")),
+                                )
+                                .child(picks)
+                                .child(
+                                    div()
+                                        .text_size(typography::meta_size())
+                                        .text_color(colors::muted())
+                                        .child(l.s("graph.link_to_hint")),
+                                ),
+                        );
+                    }
                 }
                 right_col = right_col.child(divider());
             }
@@ -1834,7 +2018,8 @@ impl FuliAppView {
 
             let inspector_panel = div()
                 .w(px(352.0))
-                .h_full()
+                .flex_1()
+                .min_h(px(0.0))
                 .bg(rgba(0xfafaf6f4))
                 .border_1()
                 .border_color(colors::border())
@@ -1885,7 +2070,9 @@ impl FuliAppView {
                     .top(px(58.0))
                     .right(px(24.0))
                     .bottom(px(62.0))
-                    .child(spring_entrance(
+                    .flex()
+                    .flex_col()
+                    .child(spring_entrance_fill(
                         "graph-inspector-spring",
                         26.0,
                         0.0,

@@ -226,6 +226,8 @@ enum ActiveModal {
     NewKnowledge,
     NewRule,
     AskRoundtable,
+    /// Put a temporary FULI Bot away, picking what moves up to its parent.
+    RetireBot,
 }
 
 /// How long the pointer stays off the dock before it folds again.
@@ -256,6 +258,9 @@ struct FuliAppView {
     toast: Option<(String, BadgeTone)>,
     /// Undo for the toast showing this message: `(message, action, payload)`.
     toast_undo: Option<(String, String, serde_json::Value)>,
+    /// The temporary Bot being put away, and the items ticked to move up.
+    retire_agent_id: Option<String>,
+    retire_keep: std::collections::HashSet<String>,
     /// Bot row under a dragged Bot and where on it (insert above/below, or merge).
     bot_drop: Option<(String, arrange::BotDrop)>,
     /// Knowledge base row under a dragged knowledge item.
@@ -386,6 +391,8 @@ impl FuliAppView {
             toast_seq: 0,
             toast: None,
             toast_undo: None,
+            retire_agent_id: None,
+            retire_keep: std::collections::HashSet::new(),
             bot_drop: None,
             kb_drop: None,
             tour_step: None,
@@ -941,6 +948,32 @@ impl FuliAppView {
 
         match self.active_modal {
             ActiveModal::None => {}
+            ActiveModal::RetireBot => {
+                let Some(id) = self.retire_agent_id.clone() else {
+                    return;
+                };
+                let keep: Vec<String> = self.retire_keep.iter().cloned().collect();
+                match dispatch_ui_action(
+                    &self.endpoint,
+                    "retire_bot",
+                    json!({ "agentId": id, "keepItemIds": keep }),
+                ) {
+                    Ok(val) => {
+                        self.active_modal = ActiveModal::None;
+                        self.retire_agent_id = None;
+                        self.selected_agent_id = None;
+                        let msg = self.locale().f("bots.retired", &[("n", &keep.len())]);
+                        self.push_undo_toast(
+                            msg,
+                            "undo_retire_bot",
+                            json!({ "undo": val["undo"] }),
+                            cx,
+                        );
+                        self.refresh(cx);
+                    }
+                    Err(e) => self.push_toast(e, BadgeTone::Danger, cx),
+                }
+            }
             ActiveModal::ReportIssue => {
                 let draft = self.report_draft(cx);
                 if draft.title.is_empty() {
@@ -1861,7 +1894,31 @@ impl FuliAppView {
         if data.agents.is_empty() {
             list_items = list_items.child(empty_state(l.s("bots.empty"), l.s("bots.empty_hint")));
         } else {
-            for (idx, card) in data.agents.iter().enumerate() {
+            // Child Bots sit right under their parent, indented.
+            let known = |id: &str| data.agents.iter().any(|a| a.agent.id == id);
+            let mut ordered: Vec<(&state::AgentCardData, usize)> = Vec::new();
+            for top in data
+                .agents
+                .iter()
+                .filter(|a| a.agent.parent_id.as_deref().is_none_or(|p| !known(p)))
+            {
+                ordered.push((top, 0));
+                for c in data
+                    .agents
+                    .iter()
+                    .filter(|a| a.agent.parent_id.as_deref() == Some(top.agent.id.as_str()))
+                {
+                    ordered.push((c, 1));
+                    for g in data
+                        .agents
+                        .iter()
+                        .filter(|a| a.agent.parent_id.as_deref() == Some(c.agent.id.as_str()))
+                    {
+                        ordered.push((g, 2));
+                    }
+                }
+            }
+            for (idx, (card, depth)) in ordered.into_iter().enumerate() {
                 let aid = card.agent.id.clone();
                 let is_sel = selected_id.as_deref() == Some(aid.as_str());
                 let has_live_session = data
@@ -1895,14 +1952,21 @@ impl FuliAppView {
                 let target_id = aid.clone();
                 // Only the merge hint shows here: the reply language is a setting, not a
                 // label worth repeating on every row (Jevons 11-29).
-                let trailing = merge_here.then(|| {
-                    status_badge(
-                        l.f("arrange.merge_into", &[("name", &card.agent.name)]),
-                        BadgeTone::Gold,
-                    )
-                });
+                let trailing = merge_here
+                    .then(|| {
+                        status_badge(
+                            l.f("arrange.merge_into", &[("name", &card.agent.name)]),
+                            BadgeTone::Gold,
+                        )
+                    })
+                    .or_else(|| {
+                        card.agent
+                            .is_temp()
+                            .then(|| status_badge(l.s("graph.temp"), BadgeTone::Neutral))
+                    });
                 let row = div()
                     .id(format!("agent-row-{idx}"))
+                    .ml(px(18.0 * depth as f32))
                     .min_w(px(0.0))
                     .px(px(12.0))
                     .py(px(10.0))
@@ -2045,6 +2109,9 @@ impl FuliAppView {
                 .iter()
                 .filter(|s| s.agent_id.as_deref() == Some(sid.as_str()))
                 .collect();
+            if let Some(fam) = self.render_bot_family(selected, cx) {
+                detail_col = detail_col.child(fam);
+            }
             let mut sessions_card = section_card().child(section_header(
                 format!("{} · {}", selected.agent.name, l.s("bots.sessions_title")),
                 Some(
@@ -4032,6 +4099,170 @@ impl FuliAppView {
         row.into_any_element()
     }
 
+    /// Where this FULI Bot sits: its parent, its children, and for a temporary one the way to
+    /// keep it or put it away.
+    fn render_bot_family(
+        &self,
+        card: &state::AgentCardData,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let l = self.locale();
+        let data = &self.status.data;
+        let a = &card.agent;
+        let parent = a
+            .parent_id
+            .as_deref()
+            .and_then(|p| data.agents.iter().find(|x| x.agent.id == p));
+        let children: Vec<&str> = data
+            .agents
+            .iter()
+            .filter(|x| x.agent.parent_id.as_deref() == Some(a.id.as_str()))
+            .map(|x| x.agent.name.as_str())
+            .collect();
+        if parent.is_none() && children.is_empty() && !a.is_temp() {
+            return None;
+        }
+        let line = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .gap(px(8.0))
+                .text_size(typography::body_size())
+                .child(div().text_color(colors::muted()).child(label))
+                .child(div().text_color(colors::ink()).child(value))
+        };
+        let mut card_el = section_card().child(section_header(
+            l.s("bots.family"),
+            a.is_temp()
+                .then(|| status_badge(l.s("graph.temp"), BadgeTone::Neutral).into_any_element()),
+        ));
+        if let Some(p) = parent {
+            card_el = card_el.child(line(l.s("bots.parent"), p.agent.name.clone()));
+        }
+        if !children.is_empty() {
+            card_el = card_el.child(line(l.s("bots.children"), children.join("、")));
+        }
+        if a.is_temp() {
+            let id = a.id.clone();
+            let id2 = a.id.clone();
+            let kb = card
+                .mounts
+                .iter()
+                .find(|m| m.mount_role == fuli_domain::MountRole::Primary)
+                .map(|m| m.kb_id.clone())
+                .unwrap_or_default();
+            let mut actions = div().flex().gap(px(8.0)).pt(px(4.0)).child(
+                secondary_button("bot-make-long", l.s("bots.make_long"), ControlSize::Sm).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        match dispatch_ui_action(
+                            &this.endpoint,
+                            "set_bot_parent",
+                            json!({ "agentId": id, "lifespan": "long" }),
+                        ) {
+                            Ok(_) => this.refresh(cx),
+                            Err(e) => this.push_toast(e, BadgeTone::Danger, cx),
+                        }
+                    }),
+                ),
+            );
+            if parent.is_some() {
+                actions = actions.child(
+                    secondary_button("bot-retire", l.s("bots.retire"), ControlSize::Sm).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            // Everything is ticked to start with; untick what is not worth keeping.
+                            this.retire_keep = this
+                                .status
+                                .data
+                                .kb_items
+                                .iter()
+                                .filter(|i| i.kb_id == kb)
+                                .map(|i| i.id.clone())
+                                .collect();
+                            this.retire_agent_id = Some(id2.clone());
+                            this.active_modal = ActiveModal::RetireBot;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            card_el = card_el.child(actions);
+        }
+        Some(card_el.into_any_element())
+    }
+
+    fn render_retire_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.locale();
+        let data = &self.status.data;
+        let Some(card) = self
+            .retire_agent_id
+            .as_deref()
+            .and_then(|id| data.agents.iter().find(|a| a.agent.id == id))
+        else {
+            return div().into_any_element();
+        };
+        let parent = card
+            .agent
+            .parent_id
+            .as_deref()
+            .and_then(|p| data.agents.iter().find(|x| x.agent.id == p))
+            .map(|p| p.agent.name.clone())
+            .unwrap_or_default();
+        let kb = card
+            .mounts
+            .iter()
+            .find(|m| m.mount_role == fuli_domain::MountRole::Primary)
+            .map(|m| m.kb_id.clone())
+            .unwrap_or_default();
+        let items: Vec<_> = data.kb_items.iter().filter(|i| i.kb_id == kb).collect();
+        let mut body = div().flex().flex_col().gap(px(10.0)).child(
+            div()
+                .text_size(typography::body_size())
+                .text_color(colors::muted())
+                .child(l.f("modal.retire_hint", &[("parent", &parent)])),
+        );
+        if items.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(typography::body_size())
+                    .text_color(colors::ink())
+                    .child(l.s("modal.retire_empty")),
+            );
+        } else {
+            let rows: Vec<AnyElement> = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let id = item.id.clone();
+                    let view = cx.entity().downgrade();
+                    fuli_ui_kit::checkbox_item(
+                        format!("retire-item-{i}"),
+                        item.title.clone(),
+                        None,
+                        self.retire_keep.contains(&item.id),
+                        false,
+                        move |checked, _, app| {
+                            let id = id.clone();
+                            let on = *checked;
+                            let _ = view.update(app, |this, cx| {
+                                if on {
+                                    this.retire_keep.insert(id);
+                                } else {
+                                    this.retire_keep.remove(&id);
+                                }
+                                cx.notify();
+                            });
+                        },
+                    )
+                })
+                .collect();
+            body = body.child(fuli_ui_kit::dialog_scroll_body(
+                "retire-items",
+                320.0,
+                div().child(fuli_ui_kit::checkbox_group(false, rows)),
+            ));
+        }
+        body.into_any_element()
+    }
+
     fn render_active_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let l = self.locale();
         if self.active_modal == ActiveModal::None {
@@ -4040,6 +4271,11 @@ impl FuliAppView {
 
         let (title, subtitle, body) = match self.active_modal {
             ActiveModal::None => unreachable!(),
+            ActiveModal::RetireBot => (
+                l.s("modal.retire_title"),
+                l.s("modal.retire_subtitle"),
+                self.render_retire_body(cx),
+            ),
             ActiveModal::NewAgent => (
                 l.s("modal.bot_title"),
                 l.s("modal.bot_subtitle"),
@@ -4311,6 +4547,8 @@ impl FuliAppView {
                     "modal-submit",
                     if self.active_modal == ActiveModal::ReportIssue {
                         l.s("report.submit")
+                    } else if self.active_modal == ActiveModal::RetireBot {
+                        l.s("bots.retire_confirm")
                     } else {
                         l.s("common.save")
                     },

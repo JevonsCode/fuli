@@ -63,6 +63,9 @@ pub struct RunSessionSummary {
     pub tokens_est: i64,
     pub first_at: String,
     pub last_at: String,
+    /// normal / capture_paused / disabled: whether FULI is recording this session.
+    #[serde(default)]
+    pub recording: String,
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -145,11 +148,16 @@ impl FuliStore {
                 tokens_est: row.get(5)?,
                 first_at: row.get(6)?,
                 last_at: row.get(7)?,
+                recording: String::new(),
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
         for s in &mut out {
             s.model = self.session_model(&s.client_id, &s.session_id)?;
+            s.recording = self
+                .get_session(&s.client_id, &s.session_id)?
+                .map(|x| x.control_mode.as_str().to_string())
+                .unwrap_or_else(|| "normal".into());
             if let Some(aid) = &s.agent_id {
                 s.agent_name = self.get_agent(aid)?.map(|a| a.name);
             }

@@ -78,6 +78,30 @@ pub fn spring_entrance(
         .into_any_element()
 }
 
+/// [`spring_entrance`] for a panel that fills its parent's height (so a scroll area
+/// inside it gets a bounded height and actually scrolls).
+pub fn spring_entrance_fill(
+    id: impl Into<ElementId>,
+    from_x: f32,
+    from_y: f32,
+    child: AnyElement,
+) -> AnyElement {
+    let spring = SpringAnimation::new(FuliSpring::surface_enter())
+        .to(1.0_f32)
+        .from(0.0_f32);
+    div()
+        .h_full()
+        .flex()
+        .flex_col()
+        .with_spring(id.into(), spring, move |el, p| {
+            let clamped = p.clamp(0.0, 1.0);
+            let dx = from_x * (1.0 - p);
+            let dy = from_y * (1.0 - p);
+            el.opacity(clamped).ml(px(dx)).mt(px(dy)).child(child)
+        })
+        .into_any_element()
+}
+
 /// Floating toast / popover entrance with slightly livelier Apple sheet physics.
 pub fn sheet_spring_entrance(
     id: impl Into<ElementId>,

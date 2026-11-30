@@ -96,6 +96,10 @@ fn card_lines(packet: &Value, key: &str) -> Vec<String> {
 /// Render the plain-language context a host model should actually read this turn.
 /// Empty when nothing new needs injecting (dedup already delivered it).
 pub fn render_hook_context(packet: &Value) -> String {
+    // A built-in command ("fuli off" ...) gets only its confirmation.
+    if let Some(notice) = non_empty_str(packet, "session_notice") {
+        return format!("{notice}\n用一句话把这件事告诉用户就好，不需要做别的。");
+    }
     let mut sections = Vec::new();
     let rules = card_lines(packet, "hard_rules");
     if !rules.is_empty() {

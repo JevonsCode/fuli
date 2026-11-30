@@ -30,6 +30,8 @@ pub struct RunSessionRow {
     pub steps: i64,
     pub tokens_est: i64,
     pub last_at: String,
+    #[serde(default)]
+    pub recording: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -484,9 +486,26 @@ impl FuliAppView {
                         )
                         .child(
                             div()
-                                .text_size(typography::meta_size())
-                                .text_color(colors::muted())
-                                .child(short_time(&s.last_at)),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .children(match s.recording.as_str() {
+                                    "capture_paused" => Some(fuli_ui_kit::status_badge(
+                                        l.s("runlog.badge_paused"),
+                                        BadgeTone::Warning,
+                                    )),
+                                    "disabled" => Some(fuli_ui_kit::status_badge(
+                                        l.s("runlog.badge_off"),
+                                        BadgeTone::Neutral,
+                                    )),
+                                    _ => None,
+                                })
+                                .child(
+                                    div()
+                                        .text_size(typography::meta_size())
+                                        .text_color(colors::muted())
+                                        .child(short_time(&s.last_at)),
+                                ),
                         ),
                 )
                 .child(
@@ -610,7 +629,7 @@ impl FuliAppView {
             ))
         };
 
-        let header = div()
+        let mut header = div()
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -622,6 +641,76 @@ impl FuliAppView {
                     .text_color(colors::muted())
                     .child(l.s("runlog.subtitle")),
             );
+        // Whether FULI records the selected session, with one-click switches.
+        if let Some(sel) = log.selected.clone()
+            && let Some(row) = log
+                .sessions
+                .iter()
+                .find(|s| s.client_id == sel.0 && s.session_id == sel.1)
+        {
+            let mode = if row.recording.is_empty() {
+                "normal"
+            } else {
+                row.recording.as_str()
+            };
+            let (status, tone) = match mode {
+                "capture_paused" => (l.s("runlog.recording_paused"), BadgeTone::Warning),
+                "disabled" => (l.s("runlog.recording_off"), BadgeTone::Neutral),
+                _ => (l.s("runlog.recording_on"), BadgeTone::Success),
+            };
+            let mut buttons = div().flex().items_center().gap(px(6.0));
+            for (target, label) in [
+                ("normal", l.s("runlog.resume")),
+                ("capture_paused", l.s("runlog.pause")),
+                ("disabled", l.s("runlog.close")),
+            ] {
+                if target == mode {
+                    continue;
+                }
+                let key = sel.clone();
+                buttons = buttons.child(
+                    fuli_ui_kit::secondary_button(
+                        format!("runlog-rec-{target}"),
+                        label,
+                        ControlSize::Sm,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match crate::state::dispatch_ui_action(
+                            &this.endpoint,
+                            "set_session_recording",
+                            json!({ "client": key.0, "session": key.1, "mode": target }),
+                        ) {
+                            Ok(_) => {
+                                for s in &mut this.run_log.sessions {
+                                    if s.client_id == key.0 && s.session_id == key.1 {
+                                        s.recording = target.to_string();
+                                    }
+                                }
+                            }
+                            Err(e) => this.run_log.error = Some(e),
+                        }
+                        cx.notify();
+                    })),
+                );
+            }
+            header = header.child(
+                div()
+                    .mt(px(8.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(fuli_ui_kit::status_badge(status, tone))
+                    .child(buttons),
+            );
+            header = header.child(
+                div()
+                    .text_size(typography::meta_size())
+                    .text_color(colors::muted())
+                    .child(l.s("runlog.recording_hint")),
+            );
+        }
 
         div()
             .flex_1()
