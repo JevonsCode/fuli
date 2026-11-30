@@ -76,7 +76,10 @@ impl FuliStore {
         let id = new_id();
         let model = model.map(str::trim).filter(|m| !m.is_empty());
         let model = match model {
-            Some(m) => m.to_string(),
+            Some(m) => {
+                self.set_session_model(client_id, session_id, m)?;
+                m.to_string()
+            }
             None => self
                 .session_model(client_id, session_id)?
                 .unwrap_or_default(),
@@ -289,6 +292,17 @@ mod tests {
             .list_recent_turns_for_agent(&bot.id, "opencode", "o1", "2000-01-01T00:00:00Z", 5)
             .unwrap();
         assert_eq!(seen.len(), 1);
+        // A model given when the turn starts is kept for the session too.
+        store
+            .upsert_session("codex", "x1", None, None, "/w", None)
+            .unwrap();
+        store
+            .start_session_turn("codex", "x1", None, "/w", "hi", Some("gpt-x"))
+            .unwrap();
+        assert_eq!(
+            store.session_model("codex", "x1").unwrap().as_deref(),
+            Some("gpt-x")
+        );
         let t = &seen[0];
         assert_eq!(
             (t.prompt.as_str(), t.reply.as_str(), t.model.as_str()),

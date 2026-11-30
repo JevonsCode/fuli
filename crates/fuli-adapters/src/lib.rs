@@ -59,10 +59,10 @@ impl ClientKind {
         }
     }
 
-    /// Clients where FULI sees each turn (the person's message, the reply) through hooks.
-    /// OpenCode has no command hooks; it needs a plugin (not written yet).
+    /// Clients where FULI sees each turn (the person's message, the reply): through hooks,
+    /// or for OpenCode through a small plugin that calls the same `fuli hook`.
     pub fn supports_hooks(self) -> bool {
-        matches!(self, Self::ClaudeCode | Self::Codex | Self::Cursor)
+        true
     }
 
     /// The separate hooks file for clients that keep hooks apart from their MCP config.
@@ -73,7 +73,8 @@ impl ClientKind {
         };
         match self {
             Self::Codex | Self::Cursor => Some(dir.join("hooks.json")),
-            _ => None,
+            Self::OpenCode => Some(dir.join("plugins").join(OPENCODE_PLUGIN_FILE)),
+            Self::ClaudeCode => None,
         }
     }
 
@@ -139,6 +140,16 @@ pub fn cursor_has_fuli_hooks() -> bool {
         .hooks_file_path(None)
         .and_then(|p| fs::read_to_string(p).ok())
         .is_some_and(|raw| raw.contains(" hook --client cursor"))
+}
+
+const OPENCODE_PLUGIN_FILE: &str = "fuli.ts";
+const OPENCODE_PLUGIN_TEMPLATE: &str = include_str!("opencode_plugin.ts");
+const OPENCODE_PLUGIN_MARK: &str = "// FULI for OpenCode.";
+
+/// OpenCode loads every `.ts` file in its `plugins/` folder; FULI's is generated whole.
+fn opencode_plugin_source(fuli_bin: &str) -> String {
+    let bin = serde_json::to_string(fuli_bin).unwrap_or_else(|_| "\"fuli\"".into());
+    OPENCODE_PLUGIN_TEMPLATE.replace("\"__FULI_BIN__\"", &bin)
 }
 
 fn is_v2_hook_for(command: &str, client: &str) -> bool {
@@ -245,6 +256,9 @@ fn plan_hooks_file(
         return Ok(None);
     }
     let existing = fs::read_to_string(&path).unwrap_or_default();
+    if client == ClientKind::OpenCode {
+        return plan_opencode_plugin(path, &existing, fuli_bin, remove, apply);
+    }
     let (content, unchanged) = match client {
         ClientKind::Codex => merge_codex_hooks(&existing, fuli_bin, remove)?,
         ClientKind::Cursor => merge_cursor_hooks(&existing, fuli_bin, remove)?,
@@ -268,6 +282,56 @@ fn plan_hooks_file(
         backup_path,
         updated_content: content,
         note,
+    }))
+}
+
+fn plan_opencode_plugin(
+    path: PathBuf,
+    existing: &str,
+    fuli_bin: &str,
+    remove: bool,
+    apply: bool,
+) -> Result<Option<HooksFilePlan>, String> {
+    if remove {
+        // Only delete the file FULI wrote.
+        if !existing.starts_with(OPENCODE_PLUGIN_MARK) {
+            return Ok(None);
+        }
+        if apply {
+            fs::remove_file(&path)
+                .map_err(|e| format!("failed to remove {}: {e}", path.display()))?;
+        }
+        return Ok(Some(HooksFilePlan {
+            path,
+            backup_path: None,
+            updated_content: String::new(),
+            note: String::new(),
+        }));
+    }
+    let content = opencode_plugin_source(fuli_bin);
+    if existing == content {
+        return Ok(None);
+    }
+    if !existing.is_empty() && !existing.starts_with(OPENCODE_PLUGIN_MARK) {
+        return Err(format!(
+            "{} 已经有一个不是 FULI 写的文件，没有覆盖它",
+            path.display()
+        ));
+    }
+    // FULI's own generated file: no backup needed (a `.bak` next to it would not load anyway).
+    if apply {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)
+                .map_err(|e| format!("failed to create dir {}: {e}", dir.display()))?;
+        }
+        fs::write(&path, &content)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    }
+    Ok(Some(HooksFilePlan {
+        path,
+        backup_path: None,
+        updated_content: content,
+        note: "OpenCode 会自动加载这个插件；已经开着的 OpenCode 重开一下，或运行 opencode service restart".into(),
     }))
 }
 
@@ -1131,6 +1195,33 @@ mod tests {
             ensure_codex_hooks_feature("[features]\nimage = 1\n[x]\n"),
             "[features]\nhooks = true\nimage = 1\n[x]\n"
         );
+
+        // OpenCode: a generated plugin file next to its config, removed again on remove.
+        let odir = dir.join("opencode");
+        fs::create_dir_all(&odir).unwrap();
+        let ocfg = odir.join("opencode.json");
+        run_setup(ClientKind::OpenCode, Some(&ocfg), "/opt/my fuli/fuli", true).unwrap();
+        let plugin = odir.join("plugins").join("fuli.ts");
+        let src = fs::read_to_string(&plugin).unwrap();
+        assert!(src.contains(r#"const FULI = "/opt/my fuli/fuli""#));
+        assert!(!src.contains("__FULI_BIN__"));
+        assert!(
+            run_setup(
+                ClientKind::OpenCode,
+                Some(&ocfg),
+                "/opt/my fuli/fuli",
+                false
+            )
+            .unwrap()
+            .already_in_desired_state
+        );
+        remove_setup(ClientKind::OpenCode, Some(&ocfg), true).unwrap();
+        assert!(!plugin.exists());
+        // Someone else's file with that name is never overwritten or deleted.
+        fs::write(&plugin, "export default {}\n").unwrap();
+        assert!(run_setup(ClientKind::OpenCode, Some(&ocfg), "/opt/fuli", true).is_err());
+        remove_setup(ClientKind::OpenCode, Some(&ocfg), true).unwrap();
+        assert!(plugin.exists());
 
         // Cursor: its own hooks.json layout, reply from afterAgentResponse.
         let cdir = dir.join("cursor");

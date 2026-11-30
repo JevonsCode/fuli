@@ -848,6 +848,23 @@ fn cmd_setup(args: &[String]) -> i32 {
                 if let Some(bak) = plan.backup_path {
                     println!("Backup saved to {}", bak.display());
                 }
+                if let Some(h) = &plan.hooks_file {
+                    println!(
+                        "{} {}",
+                        if remove {
+                            "Removed hooks from"
+                        } else {
+                            "Hooks ->"
+                        },
+                        h.path.display()
+                    );
+                    if let Some(bak) = &h.backup_path {
+                        println!("Backup saved to {}", bak.display());
+                    }
+                    if !h.note.is_empty() {
+                        println!("{}", h.note);
+                    }
+                }
             } else {
                 println!(
                     "[DRY-RUN] {} preview for {} -> {} (re-run with --apply to write, backup created automatically):\n\n{}",
@@ -858,6 +875,13 @@ fn cmd_setup(args: &[String]) -> i32 {
                 );
                 for cmd in &plan.commands {
                     println!("[DRY-RUN] will also run: {}", cmd.join(" "));
+                }
+                if let Some(h) = &plan.hooks_file {
+                    println!(
+                        "[DRY-RUN] will also {} {}",
+                        if remove { "update" } else { "write" },
+                        h.path.display()
+                    );
                 }
             }
             0
