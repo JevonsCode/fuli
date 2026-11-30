@@ -2243,6 +2243,7 @@ dependencies = [
 name = "fuli-adapters"
 version = "1.0.0-next.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
 ]

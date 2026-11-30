@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreResult;
 
-pub const SCHEMA_VERSION: i32 = 8;
+pub const SCHEMA_VERSION: i32 = 9;
 
 const DDL_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (
@@ -398,6 +398,26 @@ CREATE TABLE IF NOT EXISTS run_step_bodies (
 );
 "#;
 
+/// v9: what each session did per turn (shared with the Bot's other sessions), and the
+/// model a session runs with.
+const DDL_V9_SESSION_TURNS: &str = r#"
+CREATE TABLE IF NOT EXISTS session_turns (
+    id          TEXT PRIMARY KEY,
+    agent_id    TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    client_id   TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    model       TEXT NOT NULL DEFAULT '',
+    cwd         TEXT NOT NULL DEFAULT '',
+    prompt      TEXT NOT NULL DEFAULT '',
+    reply       TEXT NOT NULL DEFAULT '',
+    files_json  TEXT NOT NULL DEFAULT '[]',
+    started_at  TEXT NOT NULL,
+    ended_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_session_turns_agent ON session_turns(agent_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_session_turns_session ON session_turns(client_id, session_id, started_at);
+"#;
+
 fn add_column_if_missing(
     conn: &Connection,
     table: &str,
@@ -458,6 +478,10 @@ pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     }
     if current_version < 8 {
         conn.execute_batch(DDL_V8_RUN_STEP_BODIES)?;
+    }
+    if current_version < 9 {
+        conn.execute_batch(DDL_V9_SESSION_TURNS)?;
+        add_column_if_missing(conn, "sessions", "model", "TEXT NOT NULL DEFAULT ''")?;
     }
     if current_version < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -551,6 +575,8 @@ mod tests {
                 ("kb_sources", "kb_id"),
                 ("run_step_bodies", "body"),
                 ("agents", "sort_order"),
+                ("session_turns", "model"),
+                ("sessions", "model"),
             ] {
                 let ok: bool = conn
                     .prepare(&format!(

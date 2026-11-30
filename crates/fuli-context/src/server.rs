@@ -210,6 +210,7 @@ impl DaemonState {
                         fuli_store::run_log::RUN_STEPS_KEEP_DAYS,
                         fuli_store::run_log::RUN_STEPS_KEEP_ROWS,
                     );
+                    let _ = guard.prune_session_turns(fuli_store::turns::TURNS_KEEP_DAYS);
                     let _ =
                         guard.prune_recall_stats(fuli_store::recall_stats::RECALL_STATS_KEEP_DAYS);
                 }
@@ -319,6 +320,7 @@ pub fn run_ipc_loop(state: Arc<DaemonState>) -> io::Result<()> {
             event,
             last_reply,
             transcript_path,
+            model,
             ..
         } = &request
         {
@@ -330,6 +332,7 @@ pub fn run_ipc_loop(state: Arc<DaemonState>) -> io::Result<()> {
                 cwd,
                 last_reply.clone(),
                 transcript_path.clone(),
+                model.clone(),
             );
         }
 
@@ -501,6 +504,7 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
             session_id,
             event,
             user_prompt,
+            model,
             ..
         } => {
             state.mark_activity();
@@ -524,6 +528,17 @@ pub fn handle_request(state: &DaemonState, request: IpcRequest) -> IpcResponse {
                 user_prompt.as_deref(),
             ) {
                 Ok((summary, packet)) => {
+                    if ev == "prompt" {
+                        record_turn_start(
+                            &guard,
+                            &client,
+                            session_id.as_deref().unwrap_or("default"),
+                            &cwd,
+                            user_prompt.as_deref(),
+                            model.as_deref(),
+                            &packet,
+                        );
+                    }
                     let elapsed_us = t0.elapsed().as_micros() as u64;
                     crate::run_trace::record_hook(
                         &guard,
@@ -699,8 +714,71 @@ fn thread_from_hint(thread_id: &str, hint: &serde_json::Value) -> fuli_roundtabl
     ctx
 }
 
+/// Share the person's message with the Bot's other sessions (unless this session turned
+/// recording off). Never fails the hook.
+fn record_turn_start(
+    store: &FuliStore,
+    client: &str,
+    session: &str,
+    cwd: &str,
+    prompt: Option<&str>,
+    model: Option<&str>,
+    packet: &serde_json::Value,
+) {
+    if packet["control_mode"] != "normal" {
+        return;
+    }
+    let Some(prompt) = prompt.map(str::trim).filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let agent = packet
+        .pointer("/agent_resolution/agent/id")
+        .and_then(serde_json::Value::as_str);
+    if let Err(err) = store.start_session_turn(client, session, agent, cwd, prompt, model) {
+        eprintln!("fuli-context turn start not saved: {err}");
+    }
+}
+
+/// End of a turn: the reply, changed files and model, shared with the Bot's other sessions.
+#[allow(clippy::too_many_arguments)]
+fn record_turn_finish(
+    store: &FuliStore,
+    client: &str,
+    session: &str,
+    cwd: &str,
+    reply: Option<&str>,
+    diff: Option<&crate::git_turn::TurnDiff>,
+    model: Option<&str>,
+) {
+    let paused = store
+        .get_session(client, session)
+        .ok()
+        .flatten()
+        .is_some_and(|s| s.control_mode != fuli_domain::SessionControlMode::Normal);
+    if paused {
+        return;
+    }
+    let agent = match store.resolve_agent_by_cwd(cwd).map(|r| r.0) {
+        Ok(fuli_domain::AgentResolution::Matched { agent, .. }) => Some(agent.id),
+        _ => None,
+    };
+    let files = diff.map(|d| d.files.clone()).unwrap_or_default();
+    if let Err(err) = store.finish_session_turn(
+        client,
+        session,
+        agent.as_deref(),
+        cwd,
+        reply.unwrap_or_default(),
+        &files,
+        model,
+    ) {
+        eprintln!("fuli-context turn end not saved: {err}");
+    }
+}
+
 /// Note the repository at the start of a turn; at its end, record what changed and the
 /// last reply. Git runs on a background thread so the hook answers at once.
+#[allow(clippy::too_many_arguments)]
 fn track_turn(
     state: &Arc<DaemonState>,
     client: &str,
@@ -709,6 +787,7 @@ fn track_turn(
     cwd: &str,
     last_reply: Option<String>,
     transcript_path: Option<String>,
+    model: Option<String>,
 ) {
     let (state, client, session, cwd) = (
         Arc::clone(state),
@@ -726,7 +805,22 @@ fn track_turn(
                 if diff.is_none() && last_reply.is_none() {
                     return;
                 }
+                // Read outside the lock: the transcript can be large.
+                let model = model.or_else(|| {
+                    transcript_path
+                        .as_deref()
+                        .and_then(crate::transcript::latest_model)
+                });
                 if let Ok(guard) = state.store.lock() {
+                    record_turn_finish(
+                        &guard,
+                        &client,
+                        &session,
+                        &cwd,
+                        last_reply.as_deref(),
+                        diff.as_ref(),
+                        model.as_deref(),
+                    );
                     crate::run_trace::record_turn_end(
                         &guard,
                         &client,

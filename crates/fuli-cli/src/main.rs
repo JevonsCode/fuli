@@ -431,6 +431,7 @@ struct HostHookInput {
     event: Option<String>,
     last_reply: Option<String>,
     transcript_path: Option<String>,
+    model: Option<String>,
 }
 
 fn non_empty_str(v: &Value, key: &str) -> Option<String> {
@@ -460,6 +461,11 @@ fn parse_host_hook_input(raw: &str) -> Option<HostHookInput> {
         event,
         last_reply: non_empty_str(&v, "last_assistant_message"),
         transcript_path: non_empty_str(&v, "transcript_path"),
+        // A plain string, or `{ "id": ..., "display_name": ... }`.
+        model: non_empty_str(&v, "model").or_else(|| {
+            v.get("model")
+                .and_then(|m| non_empty_str(m, "id").or_else(|| non_empty_str(m, "display_name")))
+        }),
     })
 }
 
@@ -522,6 +528,7 @@ fn cmd_hook(endpoint: &str, args: &[String]) -> i32 {
             user_prompt,
             last_reply: host.last_reply,
             transcript_path: host.transcript_path,
+            model: host.model,
         },
     ) {
         Ok(IpcResponse::HookReply {

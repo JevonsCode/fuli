@@ -363,6 +363,7 @@ mod e2e_tests {
                 user_prompt: Some("帮我接着做发版检查".into()),
                 last_reply: None,
                 transcript_path: None,
+                model: None,
             },
         )
         .unwrap();
@@ -387,6 +388,7 @@ mod e2e_tests {
                 user_prompt: None,
                 last_reply: None,
                 transcript_path: None,
+                model: None,
             },
         )
         .unwrap();
@@ -630,6 +632,7 @@ mod e2e_tests {
                 user_prompt: Some("帮我检查样式".into()),
                 last_reply: None,
                 transcript_path: None,
+                model: None,
             },
         )
         .unwrap();
@@ -659,6 +662,7 @@ mod e2e_tests {
                 user_prompt: None,
                 last_reply: None,
                 transcript_path: None,
+                model: None,
             },
         )
         .unwrap();

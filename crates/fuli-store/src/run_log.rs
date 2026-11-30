@@ -55,6 +55,9 @@ pub struct RunSessionSummary {
     pub session_id: String,
     pub agent_id: Option<String>,
     pub agent_name: Option<String>,
+    /// The model this session runs with, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub traces: i64,
     pub steps: i64,
     pub tokens_est: i64,
@@ -136,6 +139,7 @@ impl FuliStore {
                 session_id: row.get(1)?,
                 agent_id: row.get(2)?,
                 agent_name: None,
+                model: None,
                 traces: row.get(3)?,
                 steps: row.get(4)?,
                 tokens_est: row.get(5)?,
@@ -145,6 +149,7 @@ impl FuliStore {
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
         for s in &mut out {
+            s.model = self.session_model(&s.client_id, &s.session_id)?;
             if let Some(aid) = &s.agent_id {
                 s.agent_name = self.get_agent(aid)?.map(|a| a.name);
             }

@@ -87,6 +87,32 @@ fn lines(path: &Path) -> std::io::Result<impl Iterator<Item = Value>> {
         .filter_map(|l| serde_json::from_str::<Value>(&l).ok()))
 }
 
+/// The model of the newest request in a session file, read from its last 512 KiB only
+/// (cheap enough for every turn end, however long the session).
+pub fn latest_model(path: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(512 * 1024);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.take(512 * 1024).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.lines().rev().find_map(|line| {
+        let v: Value = serde_json::from_str(line).ok()?;
+        [
+            "/params/model",  // Claude Code api-request
+            "/message/model", // Claude Code assistant row
+            "/payload/model", // Codex turn_context
+            "/payload/thread_settings/model",
+        ]
+        .iter()
+        .find_map(|p| v.pointer(p).and_then(Value::as_str))
+        .filter(|m| !m.is_empty() && !m.starts_with('<'))
+        .map(String::from)
+    })
+}
+
 pub fn read_turn_context(path: &str) -> std::io::Result<TurnContext> {
     let p = Path::new(path);
     let mut kind = "unknown";
@@ -453,6 +479,25 @@ mod tests {
         assert!(ctx.groups[2].sections[0].text.contains("说人话"));
         assert!(ctx.groups[2].sections[1].text.contains("Fuli task context"));
         assert_eq!(ctx.groups[3].title, "对话和工具往来（1 条）");
+    }
+
+    #[test]
+    fn latest_model_comes_from_the_newest_row() {
+        let f = write(&[
+            json!({"type":"assistant","message":{"model":"claude-old"}}),
+            json!({"type":"api-request","params":{"model":"claude-opus-5-5"}}),
+            json!({"type":"user","message":{"content":"hi"}}),
+        ]);
+        assert_eq!(
+            latest_model(f.path().to_str().unwrap()).as_deref(),
+            Some("claude-opus-5-5")
+        );
+        let c = write(&[json!({"type":"turn_context","payload":{"model":"gpt-x"}})]);
+        assert_eq!(
+            latest_model(c.path().to_str().unwrap()).as_deref(),
+            Some("gpt-x")
+        );
+        assert_eq!(latest_model("/no/such/file"), None);
     }
 
     #[test]

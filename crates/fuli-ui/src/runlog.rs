@@ -24,6 +24,8 @@ pub struct RunSessionRow {
     pub session_id: String,
     #[serde(default)]
     pub agent_name: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
     pub traces: i64,
     pub steps: i64,
     pub tokens_est: i64,
@@ -494,7 +496,13 @@ impl FuliAppView {
                         .child(l.f(
                             "runlog.session_meta",
                             &[
-                                ("client", &s.client_id),
+                                (
+                                    "client",
+                                    &match &s.model {
+                                        Some(m) => format!("{} · {m}", s.client_id),
+                                        None => s.client_id.clone(),
+                                    },
+                                ),
                                 ("session", &s.session_id.chars().take(8).collect::<String>()),
                                 ("traces", &s.traces),
                                 ("steps", &s.steps),

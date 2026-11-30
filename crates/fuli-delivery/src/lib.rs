@@ -38,6 +38,41 @@ pub struct InboxPiggybackCard {
     pub reply_hint: String,
 }
 
+/// What another session of the same FULI Bot did recently (one turn).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentTurnCard {
+    pub turn_id: String,
+    pub client_id: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reply: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    pub started_at: String,
+    /// False while that turn is still running.
+    pub finished: bool,
+}
+
+/// How far back other sessions' turns are shared, and how many at most.
+pub const RECENT_TURNS_HOURS: i64 = 2;
+pub const RECENT_TURNS_MAX: usize = 5;
+const RECENT_PROMPT_CHARS: usize = 300;
+const RECENT_REPLY_CHARS: usize = 500;
+const RECENT_FILES_MAX: usize = 8;
+
+fn clip(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryContextPacket {
     pub client_id: String,
@@ -69,6 +104,10 @@ pub struct EntryContextPacket {
     /// Unread Roundtable inbox questions piggybacked on this turn (epoch-deduplicated!).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_inbox: Vec<InboxPiggybackCard>,
+    /// What the Bot's other sessions did recently, each turn once per epoch (and again when
+    /// a turn that was running has finished).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_turns: Vec<RecentTurnCard>,
     /// Count of rules/inbox items skipped because they are already live in this session epoch.
     pub dedup_skipped_count: usize,
     pub tokens_sent_est: i64,
@@ -174,6 +213,7 @@ pub fn compute_entry_delivery_opts(
             open_workstreams: Vec::new(),
             workflow_titles: Vec::new(),
             pending_inbox: Vec::new(),
+            recent_turns: Vec::new(),
             dedup_skipped_count: 0,
             tokens_sent_est: 0,
             tokens_saved_est: 0,
@@ -379,6 +419,59 @@ pub fn compute_entry_delivery_opts(
         })?;
     }
 
+    // Other sessions of this Bot: what they were asked and answered in the last hours.
+    let mut recent_turns = Vec::new();
+    if let Some(ref aid) = matched_agent_id {
+        let delivered =
+            load_delivered_turn_revs(store, client_id, session_id, session.context_epoch)?;
+        let since = fuli_domain::rfc3339_hours_ago(RECENT_TURNS_HOURS);
+        for t in store.list_recent_turns_for_agent(
+            aid,
+            client_id,
+            session_id,
+            &since,
+            RECENT_TURNS_MAX,
+        )? {
+            let finished = !t.ended_at.is_empty();
+            let rev = if finished { 2 } else { 1 };
+            if delivered.get(&t.id).is_some_and(|r| *r >= rev) {
+                dedup_skipped_count += 1;
+                continue;
+            }
+            let card = RecentTurnCard {
+                turn_id: t.id.clone(),
+                client_id: t.client_id,
+                session_id: t.session_id,
+                model: t.model,
+                prompt: clip(&t.prompt, RECENT_PROMPT_CHARS),
+                reply: clip(&t.reply, RECENT_REPLY_CHARS),
+                files: t.files.into_iter().take(RECENT_FILES_MAX).collect(),
+                started_at: t.started_at,
+                finished,
+            };
+            let tok = estimate_tokens(&card.prompt) + estimate_tokens(&card.reply) + 12;
+            tokens_sent_est += tok;
+            store.insert_delivery_record(&DeliveryRecord {
+                id: new_id(),
+                client_id: client_id.to_string(),
+                session_id: session_id.to_string(),
+                context_epoch: session.context_epoch,
+                turn_seq,
+                trigger_kind: trigger_kind.to_string(),
+                target_kind: "session_turn".into(),
+                target_id: t.id,
+                target_revision: rev,
+                delivery_mode: DeliveryMode::Full,
+                tokens_est: tok,
+                reason: "同一个 FULI Bot 的其他会话刚做的事，带给这个会话".into(),
+                created_at: now.clone(),
+            })?;
+            recent_turns.push(card);
+        }
+        // Oldest first reads like a story.
+        recent_turns.reverse();
+    }
+
     let remember_hint = user_prompt.and_then(|text| match detect_remember_signal(text) {
         fuli_domain::RememberSignal::ExplicitRemember => {
             Some("用户明确要求记住一条规矩或事实，完成后请调用 save_rule_or_preference 或 propose_knowledge 落盘。".into())
@@ -404,6 +497,7 @@ pub fn compute_entry_delivery_opts(
         open_workstreams,
         workflow_titles,
         pending_inbox,
+        recent_turns,
         dedup_skipped_count,
         tokens_sent_est,
         tokens_saved_est,
@@ -517,6 +611,25 @@ fn load_delivered_rule_revs(
 }
 
 /// Reconstruct the set of unread Roundtable inbox exchange IDs already piggybacked in this epoch.
+/// Highest revision of each shared turn already given to this session in this epoch.
+fn load_delivered_turn_revs(
+    store: &FuliStore,
+    client_id: &str,
+    session_id: &str,
+    context_epoch: i64,
+) -> StoreResult<HashMap<String, i64>> {
+    let mut stmt = store.connection().prepare(
+        "SELECT target_id, MAX(target_revision) FROM delivery_ledger
+         WHERE client_id = ?1 AND session_id = ?2 AND context_epoch = ?3
+           AND target_kind = 'session_turn' AND delivery_mode = 'full'
+         GROUP BY target_id",
+    )?;
+    let rows = stmt.query_map(params![client_id, session_id, context_epoch], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
+}
+
 fn load_delivered_inbox_ids(
     store: &FuliStore,
     client_id: &str,

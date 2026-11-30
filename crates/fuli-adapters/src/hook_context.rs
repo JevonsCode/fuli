@@ -13,6 +13,71 @@ fn non_empty_str(v: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn client_label(id: &str) -> &str {
+    match id {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "cursor" => "Cursor",
+        "kiro" => "Kiro",
+        other => other,
+    }
+}
+
+/// "刚刚" / "5 分钟前" / "1 小时前", from an RFC 3339 time.
+fn ago(started_at: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    let Ok(t) = chrono::DateTime::parse_from_rfc3339(started_at) else {
+        return String::new();
+    };
+    let mins = (now - t.with_timezone(&chrono::Utc)).num_minutes().max(0);
+    match mins {
+        0 => "刚刚".into(),
+        1..=59 => format!("{mins} 分钟前"),
+        _ => format!("{} 小时前", mins / 60),
+    }
+}
+
+/// What the Bot's other sessions did recently, so this session can carry on from it.
+fn recent_turn_lines(packet: &Value, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
+    let Some(items) = packet.get("recent_turns").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|t| {
+            let mut who = vec![
+                ago(t["started_at"].as_str().unwrap_or(""), now),
+                client_label(t["client_id"].as_str().unwrap_or("")).to_string(),
+            ];
+            if let Some(m) = non_empty_str(t, "model") {
+                who.push(m);
+            }
+            who.retain(|s| !s.is_empty());
+            let mut line = format!("- {}：", who.join(" · "));
+            match non_empty_str(t, "prompt") {
+                Some(p) => line.push_str(&format!("用户说「{p}」")),
+                None => line.push_str("（没收到用户原话）"),
+            }
+            if let Some(r) = non_empty_str(t, "reply") {
+                line.push_str(&format!("\n  它回复：{r}"));
+            }
+            let files: Vec<&str> = t["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if !files.is_empty() {
+                line.push_str(&format!("\n  改了：{}", files.join("、")));
+            }
+            if t["finished"] == false {
+                line.push_str("\n  （这一轮还在进行中）");
+            }
+            line
+        })
+        .collect()
+}
+
 fn card_lines(packet: &Value, key: &str) -> Vec<String> {
     packet
         .get(key)
@@ -65,8 +130,41 @@ pub fn render_hook_context(packet: &Value) -> String {
             sections.push(format!("进行中的工作线：\n{}", lines.join("\n")));
         }
     }
+    let turns = recent_turn_lines(packet, chrono::Utc::now());
+    if !turns.is_empty() {
+        sections.push(format!(
+            "同一个项目的其他会话刚做了这些（接着做时以此为准，有冲突先问用户）：\n{}",
+            turns.join("\n")
+        ));
+    }
     if sections.is_empty() {
         return String::new();
     }
     format!("[FULI]\n{}", sections.join("\n\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn other_sessions_turns_read_as_plain_lines() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-30T10:05:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let packet = json!({ "recent_turns": [
+            { "client_id": "claude-code", "model": "claude-opus-5-5", "prompt": "把按钮改成蓝色",
+              "reply": "改好了", "files": ["src/login.tsx"], "started_at": "2026-11-30T10:02:00Z", "finished": true },
+            { "client_id": "codex", "prompt": "补测试", "started_at": "2026-11-30T10:05:00Z", "finished": false }
+        ]});
+        let lines = recent_turn_lines(&packet, now);
+        assert_eq!(
+            lines[0],
+            "- 3 分钟前 · Claude Code · claude-opus-5-5：用户说「把按钮改成蓝色」\n  它回复：改好了\n  改了：src/login.tsx"
+        );
+        assert!(lines[1].starts_with("- 刚刚 · Codex：用户说「补测试」"));
+        assert!(lines[1].ends_with("（这一轮还在进行中）"));
+        assert!(render_hook_context(&packet).contains("其他会话刚做了这些"));
+    }
 }

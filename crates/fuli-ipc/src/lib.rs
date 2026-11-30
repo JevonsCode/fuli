@@ -68,6 +68,9 @@ pub enum IpcRequest {
         /// Where the host keeps this session's transcript (Claude Code `transcript_path`).
         #[serde(default)]
         transcript_path: Option<String>,
+        /// The model the host says it runs with, when its payload names one.
+        #[serde(default)]
+        model: Option<String>,
     },
     ToolCall {
         tool: String,
@@ -347,6 +350,7 @@ mod tests {
                 user_prompt: None,
                 last_reply: None,
                 transcript_path: None,
+                model: None,
             },
         )
         .expect("send hook");
