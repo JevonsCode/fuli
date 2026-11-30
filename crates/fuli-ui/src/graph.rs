@@ -11,7 +11,7 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
-use fuli_domain::{KbLinkType, LinkAuthority, RuleScope, RuleStatus};
+use fuli_domain::{KbLinkType, LinkAuthority, MountRole, RuleScope, RuleStatus};
 use fuli_ui_kit::{
     BadgeTone, ControlSize, StatusKind, colors, divider, empty_state, fuli_icon, hover_fill,
     hover_text, layout, primary_button, scroll_area, secondary_button, section_header,
@@ -152,10 +152,18 @@ impl FuliAppView {
             .filter(|lk| lk.authority != LinkAuthority::Revoked)
             .collect();
 
+        /// A FULI Bot's other knowledge bases (old FULI sub-projects), shown as folders.
+        #[derive(Clone)]
+        struct SubKb {
+            name: String,
+            item_count: usize,
+        }
+
         #[derive(Clone)]
         struct RawItem {
             agent_id: String,
             kb_id: String,
+            subs: Vec<SubKb>,
             name: String,
             description: String,
             item_count: usize,
@@ -169,7 +177,9 @@ impl FuliAppView {
             .map(|ac| {
                 let kb_id = ac
                     .mounts
-                    .first()
+                    .iter()
+                    .find(|m| m.mount_role == MountRole::Primary)
+                    .or_else(|| ac.mounts.first())
                     .map(|m| m.kb_id.clone())
                     .or_else(|| {
                         data.knowledge_bases
@@ -185,9 +195,19 @@ impl FuliAppView {
                     .filter(|r| r.scope_kind == RuleScope::Agent && r.scope_id == ac.agent.id)
                     .count();
                 let is_temp = is_temporary_project(&ac.agent.name, &ac.agent.description);
+                let subs = ac
+                    .mounts
+                    .iter()
+                    .filter(|m| m.kb_id != kb_id)
+                    .map(|m| SubKb {
+                        name: m.kb_name.replace(" 知识库", ""),
+                        item_count: data.kb_items.iter().filter(|i| i.kb_id == m.kb_id).count(),
+                    })
+                    .collect();
                 RawItem {
                     agent_id: ac.agent.id.clone(),
                     kb_id,
+                    subs,
                     name: ac.agent.name.clone(),
                     description: ac.agent.description.clone(),
                     item_count,
@@ -208,6 +228,7 @@ impl FuliAppView {
             raw_items.push(RawItem {
                 agent_id: "__temp_unassigned__".into(),
                 kb_id: "__temp_unassigned__".into(),
+                subs: Vec::new(),
                 name: l.s("graph.temporary").into(),
                 description: format!("{} {}", unassigned_sessions, l.s("graph.temp_hint")),
                 item_count: unassigned_sessions,
@@ -276,6 +297,7 @@ impl FuliAppView {
         struct ConstellationNode {
             agent_id: String,
             kb_id: String,
+            subs: Vec<SubKb>,
             name: String,
             description: String,
             item_count: usize,
@@ -313,6 +335,7 @@ impl FuliAppView {
             nodes.push(ConstellationNode {
                 agent_id: item.agent_id.clone(),
                 kb_id: item.kb_id.clone(),
+                subs: item.subs.clone(),
                 name: item.name.clone(),
                 description: item.description.clone(),
                 item_count: item.item_count,
@@ -478,6 +501,34 @@ impl FuliAppView {
             .filter(|r| r.scope_kind == RuleScope::PersonalGlobal && r.status == RuleStatus::Active)
             .count();
 
+        // Sub-projects fan out just beyond their project, away from the center.
+        let sub_positions: Vec<Vec<(f32, f32)>> = nodes
+            .iter()
+            .map(|n| {
+                let count = n.subs.len();
+                if count == 0 {
+                    return Vec::new();
+                }
+                let base = n.wy.atan2(n.wx);
+                let step = 0.5_f32.min(2.6 / count as f32);
+                let start = base - step * (count as f32 - 1.0) * 0.5;
+                (0..count)
+                    .map(|si| {
+                        let a = start + step * si as f32;
+                        let ring = 112.0
+                            + if count > 4 { 22.0 } else { 0.0 }
+                            + if si % 2 == 1 && count > 4 { 34.0 } else { 0.0 };
+                        (n.wx + a.cos() * ring, n.wy + a.sin() * ring)
+                    })
+                    .collect()
+            })
+            .collect();
+        let sub_lines: Vec<(f32, f32, f32, f32)> = nodes
+            .iter()
+            .zip(&sub_positions)
+            .flat_map(|(n, ps)| ps.iter().map(move |&(x, y)| (n.wx, n.wy, x, y)))
+            .collect();
+
         let tile_world = 74.0_f32;
         let hub_world = 74.0_f32;
         let edges_for_pills = cross_edges.clone();
@@ -490,10 +541,14 @@ impl FuliAppView {
                 let spokes_snap = spokes.clone();
                 let edges_snap = cross_edges.clone();
                 let temps_snap = temp_node_coords.clone();
+                let subs_snap = sub_lines.clone();
                 el.child(
                     canvas(
-                        move |_, _, _| (spokes_snap, edges_snap, temps_snap, flow_t),
-                        move |bounds, (spokes_list, edges_list, temps_list, t), window, _| {
+                        move |_, _, _| (spokes_snap, edges_snap, temps_snap, subs_snap, flow_t),
+                        move |bounds,
+                              (spokes_list, edges_list, temps_list, subs_list, t),
+                              window,
+                              _| {
                             let w = f32::from(bounds.size.width).max(1.0);
                             let h = f32::from(bounds.size.height).max(1.0);
                             let ox = bounds.origin.x;
@@ -595,6 +650,22 @@ impl FuliAppView {
                                         rgba(0x17171a22)
                                     };
                                     window.paint_path(path, col);
+                                }
+                            }
+
+                            // 3b. Thin lines from a project to its sub-projects
+                            for &(x1, y1, x2, y2) in &subs_list {
+                                let d = (x2 - x1).hypot(y2 - y1).max(1.0);
+                                let (ux, uy) = ((x2 - x1) / d, (y2 - y1) / d);
+                                let from = tile_world * 0.5 + 4.0;
+                                let to = (d - 14.0).max(from + 2.0);
+                                let (sx1, sy1) = to_screen(x1 + ux * from, y1 + uy * from);
+                                let (sx2, sy2) = to_screen(x1 + ux * to, y1 + uy * to);
+                                let mut pb = PathBuilder::stroke(px(1.0));
+                                pb.move_to(point(ox + px(sx1), oy + px(sy1)));
+                                pb.line_to(point(ox + px(sx2), oy + px(sy2)));
+                                if let Ok(path) = pb.build() {
+                                    window.paint_path(path, rgba(0x17171a2a));
                                 }
                             }
 
@@ -1141,6 +1212,63 @@ impl FuliAppView {
                 );
 
             canvas_stage = canvas_stage.child(node_wrap);
+
+            let chip_w = 150.0_f32;
+            for (si, (sub, &(sx, sy))) in n.subs.iter().zip(&sub_positions[idx]).enumerate() {
+                let parent_kb = n.kb_id.clone();
+                let chip = div()
+                    .id(format!("gnode-sub-{idx}-{si}"))
+                    .absolute()
+                    .left(relative(0.5))
+                    .top(relative(0.5))
+                    .w(px(chip_w))
+                    .ml(px((sx + pan.0) * zoom - chip_w * 0.5))
+                    .mt(px((sy + pan.1) * zoom - 12.0))
+                    .opacity(if related { 1.0 } else { 0.50 })
+                    .flex()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.graph_selected_kb_id = Some(parent_kb.clone());
+                        this.graph_inspector_open = true;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(layout::radius_pill())
+                            .bg(colors::surface())
+                            .border_1()
+                            .border_color(if is_sel {
+                                colors::ink()
+                            } else {
+                                colors::border()
+                            })
+                            .child(fuli_icon("folder", 12.0, colors::muted()))
+                            .child(
+                                div()
+                                    .text_size(px((11.0 * zoom.sqrt()).clamp(9.5, 13.0)))
+                                    .text_color(colors::ink())
+                                    .whitespace_nowrap()
+                                    .child(sub.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px((10.0 * zoom.sqrt()).clamp(9.0, 12.0)))
+                                    .text_color(colors::muted())
+                                    .child(sub.item_count.to_string()),
+                            ),
+                    );
+                canvas_stage = canvas_stage.child(chip);
+            }
         }
 
         // Layer 5: Floating Corner Frosted Glass HUD (Top-Left Legend + Top-Right Inspector Toggle + Bottom-Right Zoom)
@@ -1469,8 +1597,43 @@ impl FuliAppView {
                                 l.s("graph.project_rules"),
                                 format!("+{} {}", global_rule_count, l.s("graph.global_short")),
                             )),
-                    )
-                    .child(divider());
+                    );
+                if !sn.subs.is_empty() {
+                    let mut list = div().flex().flex_col().gap(px(6.0)).child(
+                        div()
+                            .text_size(typography::meta_size())
+                            .text_color(colors::muted())
+                            .child(l.s("graph.sub_projects")),
+                    );
+                    for sub in &sn.subs {
+                        list = list.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(fuli_icon("folder", 13.0, colors::muted()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(typography::body_size())
+                                        .text_color(colors::ink())
+                                        .child(sub.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(typography::meta_size())
+                                        .text_color(colors::muted())
+                                        .child(format!(
+                                            "{} {}",
+                                            sub.item_count,
+                                            l.s("graph.items")
+                                        )),
+                                ),
+                        );
+                    }
+                    right_col = right_col.child(list);
+                }
+                right_col = right_col.child(divider());
             }
 
             let mut links_card = div().flex().flex_col().gap(px(10.0)).child(section_header(

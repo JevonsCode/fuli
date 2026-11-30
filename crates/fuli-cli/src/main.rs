@@ -59,7 +59,7 @@ fn print_help() {
            fuli report [--days 7] [--json]\n  \
            fuli dreaming\n  \
            fuli export [--out <file.json>]\n  \
-           fuli import --file <file.json> [--from-v1] [--dry-run]\n  \
+           fuli import --file <file.json> [--from-v1 [--into-bot <name>]] [--dry-run]\n  \
            fuli log [--list] [--session ID] [--json] [--facets]
            [-q TEXT] [--client C] [--tool T] [--tag hit|miss|error|...] [--source hook|mcp]
            [--project-id ID] [--since 30m|2h|7d] [--errors] [--limit N]
@@ -742,7 +742,11 @@ fn cmd_import(endpoint: &str, args: &[String]) -> i32 {
             tool: "import_v1_json".into(),
             client: Some("cli".into()),
             session_id: None,
-            arguments: json!({ "rawJson": raw, "dryRun": dry_run }),
+            arguments: json!({
+                "rawJson": raw,
+                "dryRun": dry_run,
+                "intoBot": extract_flag(args, "--into-bot"),
+            }),
         }
     } else {
         let bundle: Value = match serde_json::from_str(&raw) {

@@ -314,6 +314,7 @@ graph.global = Global
 graph.temp = Temp
 graph.sessions = sessions
 graph.items = items
+graph.sub_projects = Sub-projects
 graph.rules = rules
 graph.relationship_map = Relationship Map
 graph.shared = Shared

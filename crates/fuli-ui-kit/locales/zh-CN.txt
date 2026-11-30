@@ -314,6 +314,7 @@ graph.global = 全局规矩
 graph.temp = 临时
 graph.sessions = 条临时会话
 graph.items = 知识
+graph.sub_projects = 子项目
 graph.rules = 规矩
 graph.relationship_map = 关系图谱
 graph.shared = 已授权

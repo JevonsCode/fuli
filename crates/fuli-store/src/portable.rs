@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use fuli_domain::{
     AgentBinding, AgentKbMount, BindingKind, ConstraintClass, FuliAgent, KbItem, KbItemStatus,
-    KbItemType, KbLink, KnowledgeBase, PreferenceAspect, RuleApplicability, RuleAuthority,
-    RuleOrPref, RuleScope, RuleStatus, Workflow, Workstream, WorkstreamCheckpoint,
+    KbItemType, KbLink, KnowledgeBase, MountRole, PreferenceAspect, RuleApplicability,
+    RuleAuthority, RuleOrPref, RuleScope, RuleStatus, Workflow, Workstream, WorkstreamCheckpoint,
     normalize_name_key, now_rfc3339,
 };
 use serde::{Deserialize, Serialize};
@@ -259,6 +259,18 @@ impl FuliStore {
         raw_json: &str,
         dry_run: bool,
     ) -> StoreResult<ImportSummary> {
+        self.import_v1_export_json_into(raw_json, dry_run, None)
+    }
+
+    /// Like [`Self::import_v1_export_json`]; with `into_agent` (a FULI Bot name) the old
+    /// project becomes one more knowledge base of that bot instead of a new bot. Old FULI
+    /// sub-projects (`PART_OF` another project) land this way under their parent.
+    pub fn import_v1_export_json_into(
+        &self,
+        raw_json: &str,
+        dry_run: bool,
+        into_agent: Option<&str>,
+    ) -> StoreResult<ImportSummary> {
         let root: serde_json::Value = serde_json::from_str(raw_json)?;
         let mut summary = ImportSummary {
             dry_run,
@@ -276,7 +288,23 @@ impl FuliStore {
             .and_then(|v| v.as_str())
             .unwrap_or("从旧版 FULI 导入");
 
-        let (agent_id, kb_id) = if dry_run {
+        let parent = match into_agent.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) => Some(
+                self.find_agent_by_name_key(&normalize_name_key(name))?
+                    .ok_or_else(|| StoreError::NotFound(format!("没有叫「{name}」的 FULI Bot")))?,
+            ),
+            None => None,
+        };
+        let (agent_id, kb_id) = if let Some(parent) = parent {
+            summary.kbs_imported += 1;
+            if dry_run {
+                (parent.id, "dry-kb".to_string())
+            } else {
+                let kb = self.create_kb(project_name, project_desc, "zh-CN", false)?;
+                self.mount_kb_to_agent(&parent.id, &kb.id, MountRole::AttachedReadonly)?;
+                (parent.id, kb.id)
+            }
+        } else if dry_run {
             summary.agents_imported += 1;
             summary.kbs_imported += 1;
             ("dry-agent".to_string(), "dry-kb".to_string())

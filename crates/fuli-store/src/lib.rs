@@ -258,6 +258,28 @@ mod tests {
             ]
         }"#;
 
+        // An old sub-project lands as one more knowledge base of its parent bot.
+        let parent = FuliStore::open_in_memory().unwrap();
+        let bot = parent.create_agent("活动承接", "", "zh-CN", "").unwrap();
+        assert!(
+            parent
+                .import_v1_export_json_into(v1_json, false, Some("不存在"))
+                .is_err()
+        );
+        let sub = parent
+            .import_v1_export_json_into(v1_json, false, Some("活动承接"))
+            .unwrap();
+        assert_eq!(sub.kb_items_imported, 2);
+        assert_eq!(parent.list_agents(false).unwrap().len(), 1);
+        let mounts = parent.list_agent_mounts(&bot.id).unwrap();
+        assert_eq!(mounts.len(), 2);
+        assert!(
+            mounts
+                .iter()
+                .any(|m| m.mount_role == fuli_domain::MountRole::AttachedReadonly)
+        );
+        assert_eq!(parent.authorized_kbs_for_agent(&bot.id).unwrap().len(), 2);
+
         let store = FuliStore::open_in_memory().unwrap();
         let preview = store.import_v1_export_json(v1_json, true).unwrap();
         assert!(preview.dry_run);

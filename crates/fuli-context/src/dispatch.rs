@@ -744,7 +744,8 @@ pub fn dispatch_tool(
                 .unwrap_or(true);
             let raw_json = str_arg(args, &["rawJson", "raw_json"])
                 .ok_or_else(|| StoreError::InvalidInput("rawJson is required".into()))?;
-            let summary = store.import_v1_export_json(raw_json, dry_run)?;
+            let into = str_arg(args, &["intoBot", "into_bot"]);
+            let summary = store.import_v1_export_json_into(raw_json, dry_run, into)?;
             Ok(serde_json::to_value(summary)?)
         }
 
