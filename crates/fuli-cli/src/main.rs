@@ -475,7 +475,15 @@ fn parse_host_hook_input(raw: &str) -> Option<HostHookInput> {
         from_cursor,
         last_reply: non_empty_str(&v, "last_assistant_message")
             .or_else(|| from_cursor.then(|| non_empty_str(&v, "text")).flatten()),
-        transcript_path: non_empty_str(&v, "transcript_path"),
+        // Cursor's own transcript file is a plain summary; what the model saw is in its
+        // local database, keyed by the conversation.
+        transcript_path: if from_cursor {
+            non_empty_str(&v, "conversation_id")
+                .or_else(|| non_empty_str(&v, "session_id"))
+                .map(|id| format!("cursor:{id}"))
+        } else {
+            non_empty_str(&v, "transcript_path")
+        },
         // A plain string, or `{ "id": ..., "display_name": ... }`.
         model: non_empty_str(&v, "model").or_else(|| {
             v.get("model")

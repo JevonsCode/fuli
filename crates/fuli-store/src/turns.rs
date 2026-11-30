@@ -3,7 +3,7 @@
 //! rows at the start of their next turn, so work done in Claude Code a minute ago is known
 //! in OpenCode.
 //!
-//! Rows are short (prompt and reply are clipped) and pruned after `TURNS_KEEP_DAYS`.
+//! Rows are short (prompt and reply are clipped) and only the newest `TURNS_KEEP_PER_BOT` of each bot are kept.
 
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use fuli_domain::{new_id, now_rfc3339};
 pub const TURN_PROMPT_MAX_CHARS: usize = 1200;
 pub const TURN_REPLY_MAX_CHARS: usize = 1500;
 pub const TURN_FILES_MAX: usize = 30;
-pub const TURNS_KEEP_DAYS: i64 = 90;
+pub const TURNS_KEEP_PER_BOT: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTurn {
@@ -242,11 +242,18 @@ impl FuliStore {
         Ok(())
     }
 
-    pub fn prune_session_turns(&self, keep_days: i64) -> StoreResult<usize> {
+    /// Keep the newest `keep_per_bot` turns of each FULI Bot (and of unassigned sessions);
+    /// age alone never removes a turn.
+    pub fn prune_session_turns(&self, keep_per_bot: usize) -> StoreResult<usize> {
         Ok(self.conn.execute(
-            "DELETE FROM session_turns
-             WHERE started_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1)",
-            [format!("-{keep_days} days")],
+            "DELETE FROM session_turns WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY COALESCE(agent_id, '')
+                        ORDER BY started_at DESC, rowid DESC) AS n
+                    FROM session_turns)
+                WHERE n > ?1)",
+            [keep_per_bot as i64],
         )?)
     }
 }
@@ -331,6 +338,31 @@ mod tests {
         assert_eq!(mine.len(), 2);
         assert_eq!(mine[1].model, "claude-opus-5-5");
         assert!(mine[1].ended_at.is_empty());
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_turns_of_each_bot() {
+        let store = FuliStore::open_in_memory().unwrap();
+        let a = store.create_agent("甲", "", "zh-CN", "").unwrap().id;
+        let b = store.create_agent("乙", "", "zh-CN", "").unwrap().id;
+        for i in 0..5 {
+            store
+                .start_session_turn("codex", "c1", Some(&a), "/w", &format!("a{i}"), None)
+                .unwrap();
+        }
+        store
+            .start_session_turn("codex", "c2", Some(&b), "/w", "b0", None)
+            .unwrap();
+        assert_eq!(store.prune_session_turns(2).unwrap(), 3);
+        let a = store.list_session_turns("codex", "c1", 10).unwrap();
+        assert_eq!(
+            a.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(),
+            ["a3", "a4"]
+        );
+        assert_eq!(
+            store.list_session_turns("codex", "c2", 10).unwrap().len(),
+            1
+        );
     }
 
     #[test]

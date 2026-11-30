@@ -17,6 +17,7 @@
 //! clipped first prompt (≤ 120 chars) and lowercase search terms per session — never
 //! transcripts.
 
+pub mod cursor_context;
 mod index;
 mod intent;
 mod open;

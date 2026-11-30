@@ -210,7 +210,7 @@ impl DaemonState {
                         fuli_store::run_log::RUN_STEPS_KEEP_DAYS,
                         fuli_store::run_log::RUN_STEPS_KEEP_ROWS,
                     );
-                    let _ = guard.prune_session_turns(fuli_store::turns::TURNS_KEEP_DAYS);
+                    let _ = guard.prune_session_turns(fuli_store::turns::TURNS_KEEP_PER_BOT);
                     let _ =
                         guard.prune_recall_stats(fuli_store::recall_stats::RECALL_STATS_KEEP_DAYS);
                 }

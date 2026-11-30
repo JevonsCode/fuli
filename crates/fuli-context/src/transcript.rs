@@ -10,6 +10,9 @@
 //! - Codex (`~/.codex/sessions/**/rollout-*.jsonl`): `session_meta.base_instructions`,
 //!   `developer` messages, `additional_tools`, and injected `user` messages
 //!   (AGENTS.md, environment context).
+//! - OpenCode (FULI's plugin keeps `~/.local/share/opencode/fuli-context/<session>/<turn>.json`):
+//!   the system parts (split by instruction source), every tool definition and FULI's context,
+//!   as handed to the model on the turn's last call.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -114,9 +117,20 @@ pub fn latest_model(path: &str) -> Option<String> {
 }
 
 pub fn read_turn_context(path: &str) -> std::io::Result<TurnContext> {
+    if let Some(id) = path.strip_prefix("cursor:") {
+        let db = fuli_session_finder::cursor_context::cursor_state_db();
+        let mut ctx = read_cursor(&db, id);
+        ctx.source = "cursor".into();
+        ctx.path = path.to_string();
+        return Ok(ctx);
+    }
     let p = Path::new(path);
     let mut kind = "unknown";
     for v in lines(p)?.take(400) {
+        if v.get("source").and_then(Value::as_str) == Some("opencode") {
+            kind = "opencode";
+            break;
+        }
         match v.get("type").and_then(Value::as_str) {
             Some("session_meta") | Some("response_item") | Some("turn_context") => {
                 kind = "codex";
@@ -132,6 +146,7 @@ pub fn read_turn_context(path: &str) -> std::io::Result<TurnContext> {
     let mut ctx = match kind {
         "claude-code" => read_claude(p)?,
         "codex" => read_codex(p)?,
+        "opencode" => read_opencode(p)?,
         _ => TurnContext {
             note: "看不懂这个会话文件的格式，没法列出模型收到的内容".into(),
             ..Default::default()
@@ -287,6 +302,185 @@ fn read_claude(p: &Path) -> std::io::Result<TurnContext> {
         note,
         ..Default::default()
     })
+}
+
+fn read_opencode(p: &Path) -> std::io::Result<TurnContext> {
+    let Some(v) = lines(p)?.next() else {
+        return Ok(TurnContext::default());
+    };
+    let model = v["model"]["id"].as_str().map(String::from);
+    // A system part that bundles several instruction sources (`core/date`, `AGENTS.md`, ...)
+    // is shown source by source; the other parts as they are. FULI's own part is listed
+    // separately below.
+    let fuli = v["fuli_context"].as_str().unwrap_or("").to_string();
+    let sources: Vec<(String, String)> = v["instructions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            Some((
+                i["key"].as_str().unwrap_or("").to_string(),
+                i["text"].as_str()?.to_string(),
+            ))
+        })
+        .filter(|(_, t)| !t.trim().is_empty())
+        .collect();
+    let mut system = Vec::new();
+    for part in v["system"].as_array().into_iter().flatten() {
+        let text = part["text"].as_str().unwrap_or("");
+        if text.trim().is_empty() || (!fuli.is_empty() && text == fuli) {
+            continue;
+        }
+        let inside: Vec<&(String, String)> = sources
+            .iter()
+            .filter(|(_, t)| text.contains(t.as_str()))
+            .collect();
+        if inside.is_empty() {
+            system.push(section(headline(text), text));
+        } else {
+            for (key, t) in inside {
+                let title = if key.is_empty() {
+                    headline(t)
+                } else {
+                    key.clone()
+                };
+                system.push(section(title, t.clone()));
+            }
+        }
+    }
+    let tools: Vec<Section> = v["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(tool_section)
+        .collect();
+    let injected = if fuli.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![section("FULI 带上的上下文", fuli)]
+    };
+    let conversation = v["message_count"].as_u64().unwrap_or(0);
+    Ok(TurnContext {
+        model,
+        groups: vec![
+            Group {
+                title: "系统提示词".into(),
+                sections: system,
+            },
+            Group {
+                title: format!("工具（{} 个）", tools.len()),
+                sections: tools,
+            },
+            Group {
+                title: format!("自动加进对话的内容（{} 段）", injected.len()),
+                sections: injected,
+            },
+            Group {
+                title: format!("对话和工具往来（{conversation} 条）"),
+                sections: vec![section(
+                    "在对话记录里",
+                    "这些是你们的对话和工具调用结果，原样在客户端的对话记录里，这里不重复列出。",
+                )],
+            },
+        ],
+        ..Default::default()
+    })
+}
+
+/// Text of a Cursor user message with the person's own words (`<user_query>`) taken out:
+/// what is left is what Cursor added (user info, rules, open files, reminders).
+fn cursor_added_text(text: &str) -> String {
+    let mut rest = text.to_string();
+    while let (Some(a), Some(b)) = (rest.find("<user_query>"), rest.find("</user_query>")) {
+        if b < a {
+            break;
+        }
+        rest.replace_range(a..b + "</user_query>".len(), "");
+    }
+    rest.trim().to_string()
+}
+
+fn read_cursor(db: &Path, conversation_id: &str) -> TurnContext {
+    let Some(conv) =
+        fuli_session_finder::cursor_context::read_cursor_conversation(db, conversation_id)
+    else {
+        return TurnContext {
+            note: "Cursor 本机的数据里找不到这段对话（可能已经删了，或 Cursor 没装在这台电脑）"
+                .into(),
+            ..Default::default()
+        };
+    };
+    let mut system = Vec::new();
+    let mut injected = Vec::new();
+    let mut seen = HashSet::new();
+    let mut tool_names: Vec<String> = Vec::new();
+    let mut conversation = 0usize;
+    for m in &conv.messages {
+        let text = content_text(&m["content"]);
+        match m["role"].as_str() {
+            Some("system") => {
+                if !text.trim().is_empty() && seen.insert(text.clone()) {
+                    system.push(section(headline(&text), text));
+                }
+            }
+            Some("user") => {
+                if text.contains("<user_query>") {
+                    conversation += 1;
+                }
+                let added = cursor_added_text(&text);
+                if !added.is_empty() && seen.insert(added.clone()) {
+                    let title = headline(&added.replace(['<', '>'], " "));
+                    injected.push(section(title, added));
+                }
+            }
+            Some("tool") => {
+                conversation += 1;
+                for part in m["content"].as_array().into_iter().flatten() {
+                    if let Some(n) = part["toolName"].as_str()
+                        && !tool_names.iter().any(|t| t == n)
+                    {
+                        tool_names.push(n.to_string());
+                    }
+                }
+            }
+            _ => conversation += 1,
+        }
+    }
+    let tools: Vec<Section> = tool_names
+        .iter()
+        .map(|n| {
+            section(
+                n.clone(),
+                "Cursor 没把工具的说明和参数存在本机，这里只列出这段对话用过的工具。",
+            )
+        })
+        .collect();
+    TurnContext {
+        model: conv.model,
+        groups: vec![
+            Group {
+                title: "系统提示词".into(),
+                sections: system,
+            },
+            Group {
+                title: format!("用过的工具（{} 个）", tools.len()),
+                sections: tools,
+            },
+            Group {
+                title: format!("自动加进对话的内容（{} 段）", injected.len()),
+                sections: injected,
+            },
+            Group {
+                title: format!("对话和工具往来（{conversation} 条）"),
+                sections: vec![section(
+                    "在对话记录里",
+                    "这些是你们的对话和工具调用结果，原样在客户端的对话记录里，这里不重复列出。",
+                )],
+            },
+        ],
+        note: "Cursor 只在本机存了整段对话的最新状态，所以看到的是这段对话到现在为止的内容。工具的说明和参数 Cursor 没存在本机。".into(),
+        ..Default::default()
+    }
 }
 
 /// Codex user messages that the host adds on its own (not typed by the person).
@@ -498,6 +692,40 @@ mod tests {
             Some("gpt-x")
         );
         assert_eq!(latest_model("/no/such/file"), None);
+    }
+
+    #[test]
+    fn opencode_turn_shows_instruction_sources_tools_and_fuli_context() {
+        let f = write(&[json!({
+            "source": "opencode",
+            "model": {"id": "claude-opus-5.5", "providerID": "x"},
+            "system": [{"text": "Agent prompt"}, {"text": "You are OpenCode.\n\n说人话"}, {"text": "FULI 说：先读规矩"}],
+            "instructions": [{"key": "core/base", "text": "You are OpenCode."}, {"key": "AGENTS.md", "text": "说人话"}],
+            "fuli_context": "FULI 说：先读规矩",
+            "tools": [{"name": "read", "description": "Read a file", "input_schema": {"type": "object"}}],
+            "message_count": 3
+        })]);
+        let ctx = read_turn_context(f.path().to_str().unwrap()).unwrap();
+        assert_eq!(ctx.source, "opencode");
+        assert_eq!(ctx.model.as_deref(), Some("claude-opus-5.5"));
+        assert_eq!(ctx.groups[0].sections.len(), 3);
+        assert_eq!(ctx.groups[0].sections[0].text, "Agent prompt");
+        assert_eq!(ctx.groups[0].sections[2].title, "AGENTS.md");
+        assert_eq!(ctx.groups[1].sections[0].title, "read");
+        assert!(ctx.groups[1].sections[0].text.contains("\"object\""));
+        assert_eq!(ctx.groups[2].sections[0].text, "FULI 说：先读规矩");
+        assert_eq!(ctx.groups[3].title, "对话和工具往来（3 条）");
+    }
+
+    #[test]
+    fn cursor_added_text_drops_only_the_persons_words() {
+        assert_eq!(
+            cursor_added_text("<user_info>mac</user_info>\n<user_query>修一下</user_query>"),
+            "<user_info>mac</user_info>"
+        );
+        assert_eq!(cursor_added_text("<user_query>只有这句</user_query>"), "");
+        let ctx = read_cursor(Path::new("/no/such.vscdb"), "x");
+        assert!(ctx.groups.is_empty() && !ctx.note.is_empty());
     }
 
     #[test]

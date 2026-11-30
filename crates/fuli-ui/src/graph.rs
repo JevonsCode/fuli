@@ -542,7 +542,7 @@ impl FuliAppView {
                     .collect()
             })
             .collect();
-        // Elbow lines: out of the project's side, down the trunk, into each chip.
+        // Curves out of the project's side into each chip.
         let sub_lines: Vec<(f32, f32, f32, f32)> = nodes
             .iter()
             .zip(&sub_positions)
@@ -683,18 +683,20 @@ impl FuliAppView {
                                 }
                             }
 
-                            // 3b. Tree lines from a project to its sub-projects
+                            // 3b. Soft curves from a project to its sub-projects
                             for &(x1, y1, x2, y2) in &subs_list {
-                                let mid = x1 + (x2 - x1) * 0.4;
+                                let mid = x1 + (x2 - x1) * 0.5;
                                 let (a1, b1) = to_screen(x1, y1);
-                                let (a2, b2) = to_screen(mid, y1);
-                                let (a3, b3) = to_screen(mid, y2);
+                                let (c1x, c1y) = to_screen(mid, y1);
+                                let (c2x, c2y) = to_screen(mid, y2);
                                 let (a4, b4) = to_screen(x2, y2);
                                 let mut pb = PathBuilder::stroke(px(1.0));
                                 pb.move_to(point(ox + px(a1), oy + px(b1)));
-                                pb.line_to(point(ox + px(a2), oy + px(b2)));
-                                pb.line_to(point(ox + px(a3), oy + px(b3)));
-                                pb.line_to(point(ox + px(a4), oy + px(b4)));
+                                pb.cubic_bezier_to(
+                                    point(ox + px(a4), oy + px(b4)),
+                                    point(ox + px(c1x), oy + px(c1y)),
+                                    point(ox + px(c2x), oy + px(c2y)),
+                                );
                                 if let Ok(path) = pb.build() {
                                     window.paint_path(path, rgba(0x17171a30));
                                 }
