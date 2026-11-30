@@ -59,8 +59,22 @@ impl ClientKind {
         }
     }
 
+    /// Clients where FULI sees each turn (the person's message, the reply) through hooks.
+    /// OpenCode has no command hooks; it needs a plugin (not written yet).
     pub fn supports_hooks(self) -> bool {
-        matches!(self, Self::ClaudeCode)
+        matches!(self, Self::ClaudeCode | Self::Codex | Self::Cursor)
+    }
+
+    /// The separate hooks file for clients that keep hooks apart from their MCP config.
+    pub fn hooks_file_path(self, config_override: Option<&Path>) -> Option<PathBuf> {
+        let dir = match config_override {
+            Some(p) => p.parent()?.to_path_buf(),
+            None => self.default_config_path().parent()?.to_path_buf(),
+        };
+        match self {
+            Self::Codex | Self::Cursor => Some(dir.join("hooks.json")),
+            _ => None,
+        }
     }
 
     pub fn default_config_path(self) -> PathBuf {
@@ -104,6 +118,157 @@ pub struct SetupPlan {
     /// Client CLI commands this plan runs on apply (Claude Code MCP registration).
     #[serde(default)]
     pub commands: Vec<Vec<String>>,
+    /// The client's separate hooks file (Codex, Cursor), when it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks_file: Option<HooksFilePlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HooksFilePlan {
+    pub path: PathBuf,
+    pub backup_path: Option<PathBuf>,
+    pub updated_content: String,
+    /// Codex runs a new or changed hook only after the person trusts it (`/hooks`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// Whether Cursor has FULI's own hooks (then the Claude Code hooks it also runs stay quiet).
+pub fn cursor_has_fuli_hooks() -> bool {
+    ClientKind::Cursor
+        .hooks_file_path(None)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .is_some_and(|raw| raw.contains(" hook --client cursor"))
+}
+
+fn is_v2_hook_for(command: &str, client: &str) -> bool {
+    command.contains(&format!(" hook --client {client}"))
+}
+
+/// Codex `hooks.json` uses Claude Code's layout.
+fn merge_codex_hooks(
+    existing: &str,
+    fuli_bin: &str,
+    remove: bool,
+) -> Result<(String, bool), String> {
+    let mut root = parse_json_object(existing)?;
+    let before = serde_json::to_string(&root).unwrap_or_default();
+    let hooks = root
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "hooks must be a JSON object".to_string())?;
+    for (event, flag) in [
+        ("UserPromptSubmit", "prompt"),
+        ("Stop", "stop"),
+        ("PreCompact", "pre_compact"),
+    ] {
+        if let Some(entries) = hooks.get_mut(event).and_then(Value::as_array_mut) {
+            // Drop FULI's earlier entries (old path) before adding the current one.
+            entries.retain(|e| {
+                !e.pointer("/hooks/0/command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| is_v2_hook_for(c, "codex"))
+            });
+        }
+        if !remove {
+            ensure_claude_hook(
+                hooks,
+                event,
+                &format!("\"{fuli_bin}\" hook --client codex --event {flag}"),
+            );
+        }
+    }
+    hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
+    let after = serde_json::to_string(&root).unwrap_or_default();
+    let pretty = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("JSON serialize error: {e}"))?;
+    Ok((format!("{pretty}\n"), before == after))
+}
+
+/// Cursor `hooks.json`: `{ "version": 1, "hooks": { "<event>": [{ "command": ... }] } }`.
+/// Its `stop` carries no reply, so the reply comes from `afterAgentResponse`.
+fn merge_cursor_hooks(
+    existing: &str,
+    fuli_bin: &str,
+    remove: bool,
+) -> Result<(String, bool), String> {
+    let mut root = parse_json_object(existing)?;
+    let before = serde_json::to_string(&root).unwrap_or_default();
+    root.entry("version").or_insert(json!(1));
+    let hooks = root
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "hooks must be a JSON object".to_string())?;
+    for (event, flag) in [
+        ("beforeSubmitPrompt", "prompt"),
+        ("afterAgentResponse", "stop"),
+        ("preCompact", "pre_compact"),
+    ] {
+        let entries = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| format!("hooks.{event} must be a list"))?;
+        entries.retain(|e| {
+            !e["command"]
+                .as_str()
+                .is_some_and(|c| is_v2_hook_for(c, "cursor"))
+        });
+        if !remove {
+            entries.push(json!({
+                "command": format!("\"{fuli_bin}\" hook --client cursor --event {flag}"),
+                "timeout": 10
+            }));
+        }
+    }
+    hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
+    let after = serde_json::to_string(&root).unwrap_or_default();
+    let pretty = serde_json::to_string_pretty(&Value::Object(root))
+        .map_err(|e| format!("JSON serialize error: {e}"))?;
+    Ok((format!("{pretty}\n"), before == after))
+}
+
+/// Plan (and on `apply`, write) the client's hooks file.
+fn plan_hooks_file(
+    client: ClientKind,
+    config_override: Option<&Path>,
+    fuli_bin: &str,
+    remove: bool,
+    apply: bool,
+) -> Result<Option<HooksFilePlan>, String> {
+    let Some(path) = client.hooks_file_path(config_override) else {
+        return Ok(None);
+    };
+    if remove && !path.exists() {
+        return Ok(None);
+    }
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let (content, unchanged) = match client {
+        ClientKind::Codex => merge_codex_hooks(&existing, fuli_bin, remove)?,
+        ClientKind::Cursor => merge_cursor_hooks(&existing, fuli_bin, remove)?,
+        _ => return Ok(None),
+    };
+    if unchanged {
+        return Ok(None);
+    }
+    let backup_path = if apply {
+        write_with_backup(&path, &content)?
+    } else {
+        None
+    };
+    let note = if client == ClientKind::Codex && !remove {
+        "Codex 第一次会提示有新的 Hook 要确认：在 Codex 里输入 /hooks，点信任 FULI 那几条".into()
+    } else {
+        String::new()
+    };
+    Ok(Some(HooksFilePlan {
+        path,
+        backup_path,
+        updated_content: content,
+        note,
+    }))
 }
 
 pub fn home_dir() -> PathBuf {
@@ -383,6 +548,9 @@ pub fn run_setup(
         return Err(err);
     }
 
+    let hooks_file = plan_hooks_file(client, config_override, fuli_bin, false, apply)?;
+    let already_in_desired_state = already_in_desired_state && hooks_file.is_none();
+
     Ok(SetupPlan {
         client,
         target_path,
@@ -391,6 +559,7 @@ pub fn run_setup(
         already_in_desired_state,
         applied: apply && !already_in_desired_state,
         commands,
+        hooks_file,
     })
 }
 
@@ -455,6 +624,7 @@ pub fn remove_setup(
             already_in_desired_state: commands.is_empty(),
             applied: apply && !commands.is_empty(),
             commands,
+            hooks_file: plan_hooks_file(client, config_override, "", true, apply)?,
         });
     }
 
@@ -475,7 +645,8 @@ pub fn remove_setup(
     if apply && !commands.is_empty() {
         apply_claude_mcp(config_override, &commands, None)?;
     }
-    let nothing_to_do = unchanged && commands.is_empty();
+    let hooks_file = plan_hooks_file(client, config_override, "", true, apply)?;
+    let nothing_to_do = unchanged && commands.is_empty() && hooks_file.is_none();
 
     Ok(SetupPlan {
         client,
@@ -485,6 +656,7 @@ pub fn remove_setup(
         already_in_desired_state: nothing_to_do,
         applied: apply && !nothing_to_do,
         commands,
+        hooks_file,
     })
 }
 
@@ -494,7 +666,14 @@ fn write_with_backup(target_path: &Path, content: &str) -> Result<Option<PathBuf
             .map_err(|e| format!("failed to create dir {}: {e}", parent.display()))?;
     }
     let backup = if target_path.exists() {
-        let bak = PathBuf::from(format!("{}.fuli.bak", target_path.display()));
+        // `.fuli.bak` keeps the file as it was before FULI first touched it; later writes
+        // back up to `.fuli.bak.last` so the original is never overwritten.
+        let first = PathBuf::from(format!("{}.fuli.bak", target_path.display()));
+        let bak = if first.exists() {
+            PathBuf::from(format!("{}.fuli.bak.last", target_path.display()))
+        } else {
+            first
+        };
         fs::copy(target_path, &bak)
             .map_err(|e| format!("failed to backup {}: {e}", bak.display()))?;
         Some(bak)
@@ -648,11 +827,50 @@ fn remove_json_mcp_key(existing: &str, section: &str, key: &str) -> Result<(Stri
     Ok((format!("{pretty}\n"), before == after))
 }
 
+/// Codex runs hooks only with `[features] hooks = true`. Adds it when missing; an explicit
+/// `hooks = false` is the person's choice and stays.
+fn ensure_codex_hooks_feature(existing: &str) -> String {
+    let lines: Vec<&str> = existing.lines().collect();
+    let header_at = lines
+        .iter()
+        .position(|l| l.split('#').next().unwrap_or("").trim() == "[features]");
+    let Some(h) = header_at else {
+        let sep = if existing.trim().is_empty() {
+            ""
+        } else if existing.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        return format!("{existing}{sep}[features]\nhooks = true\n");
+    };
+    let section_end = lines[h + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map_or(lines.len(), |i| h + 1 + i);
+    let has_key = lines[h + 1..section_end]
+        .iter()
+        .any(|l| l.split('=').next().is_some_and(|k| k.trim() == "hooks"));
+    if has_key {
+        return existing.to_string();
+    }
+    let mut out: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+    out.insert(h + 1, "hooks = true".into());
+    let mut joined = out.join("\n");
+    if existing.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 fn merge_codex_toml(existing: &str, fuli_bin: &str) -> (String, bool) {
+    let with_feature = ensure_codex_hooks_feature(existing);
+    let feature_added = with_feature != existing;
+    let existing = with_feature.as_str();
     let escaped_bin = fuli_bin.replace('\\', "/");
     let header = format!("[mcp_servers.{V2_SERVER_KEY}]");
     if existing.contains(&header) {
-        return (existing.to_string(), true);
+        return (existing.to_string(), !feature_added);
     }
     let block = format!(
         "{header}\ncommand = \"{escaped_bin}\"\nargs = [\"mcp\", \"--client\", \"codex\"]\n"
@@ -865,6 +1083,73 @@ mod tests {
             assert!(remove_setup(client, Some(&f), true).unwrap().applied);
             assert!(!inspect_client(client, Some(&f)).fuli_configured);
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_and_cursor_get_hook_files_that_keep_other_hooks() {
+        let dir = tmp_dir("hooks");
+        // Codex: the person's own SessionStart hook stays; FULI adds three; feature switched on.
+        let codex_cfg = dir.join("config.toml");
+        fs::write(&codex_cfg, "model = \"o3\"\n").unwrap();
+        let codex_hooks = dir.join("hooks.json");
+        fs::write(
+            &codex_hooks,
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"rex start"}]}]}}"#,
+        )
+        .unwrap();
+        let plan = run_setup(ClientKind::Codex, Some(&codex_cfg), "/opt/fuli", true).unwrap();
+        assert!(plan.hooks_file.as_ref().unwrap().note.contains("/hooks"));
+        let toml = fs::read_to_string(&codex_cfg).unwrap();
+        assert!(toml.contains("[features]\nhooks = true"));
+        let v: Value = serde_json::from_str(&fs::read_to_string(&codex_hooks).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+        assert!(
+            v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("hook --client codex --event prompt")
+        );
+        // Again: nothing to change. A new path replaces the old entry instead of adding one.
+        assert!(
+            run_setup(ClientKind::Codex, Some(&codex_cfg), "/opt/fuli", false)
+                .unwrap()
+                .already_in_desired_state
+        );
+        run_setup(ClientKind::Codex, Some(&codex_cfg), "/new/fuli", true).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&codex_hooks).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        remove_setup(ClientKind::Codex, Some(&codex_cfg), true).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&codex_hooks).unwrap()).unwrap();
+        assert!(v["hooks"].get("Stop").is_none() && v["hooks"]["SessionStart"].is_array());
+        // An explicit `hooks = false` is left alone.
+        assert_eq!(
+            ensure_codex_hooks_feature("[features]\nhooks = false\n"),
+            "[features]\nhooks = false\n"
+        );
+        assert_eq!(
+            ensure_codex_hooks_feature("[features]\nimage = 1\n[x]\n"),
+            "[features]\nhooks = true\nimage = 1\n[x]\n"
+        );
+
+        // Cursor: its own hooks.json layout, reply from afterAgentResponse.
+        let cdir = dir.join("cursor");
+        fs::create_dir_all(&cdir).unwrap();
+        let mcp = cdir.join("mcp.json");
+        run_setup(ClientKind::Cursor, Some(&mcp), "/opt/fuli", true).unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(cdir.join("hooks.json")).unwrap()).unwrap();
+        assert_eq!(v["version"], 1);
+        assert!(
+            v["hooks"]["afterAgentResponse"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains("--client cursor --event stop")
+        );
+        remove_setup(ClientKind::Cursor, Some(&mcp), true).unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(cdir.join("hooks.json")).unwrap()).unwrap();
+        assert!(v["hooks"].as_object().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

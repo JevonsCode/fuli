@@ -432,6 +432,8 @@ struct HostHookInput {
     last_reply: Option<String>,
     transcript_path: Option<String>,
     model: Option<String>,
+    /// The payload came from Cursor (it also runs Claude Code's hooks).
+    from_cursor: bool,
 }
 
 fn non_empty_str(v: &Value, key: &str) -> Option<String> {
@@ -448,18 +450,31 @@ fn parse_host_hook_input(raw: &str) -> Option<HostHookInput> {
     if !v.is_object() {
         return None;
     }
+    let from_cursor = v.get("cursor_version").is_some() || v.get("conversation_id").is_some();
     let event = non_empty_str(&v, "hook_event_name").map(|name| match name.as_str() {
-        "UserPromptSubmit" => "prompt".to_string(),
-        "PreCompact" => "pre_compact".to_string(),
-        "Stop" | "SubagentStop" => "stop".to_string(),
+        "UserPromptSubmit" | "beforeSubmitPrompt" => "prompt".to_string(),
+        "PreCompact" | "preCompact" => "pre_compact".to_string(),
+        // Cursor's end-of-turn with the reply is afterAgentResponse; its `stop` has none.
+        "Stop" | "SubagentStop" | "afterAgentResponse" => "stop".to_string(),
         other => other.to_string(),
     });
+    // Cursor gives workspace roots instead of a cwd.
+    let cwd = non_empty_str(&v, "cwd").or_else(|| {
+        v.get("workspace_roots")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
     Some(HostHookInput {
-        session_id: non_empty_str(&v, "session_id"),
-        cwd: non_empty_str(&v, "cwd"),
+        session_id: non_empty_str(&v, "session_id")
+            .or_else(|| non_empty_str(&v, "conversation_id")),
+        cwd,
         prompt: non_empty_str(&v, "prompt"),
         event,
-        last_reply: non_empty_str(&v, "last_assistant_message"),
+        from_cursor,
+        last_reply: non_empty_str(&v, "last_assistant_message")
+            .or_else(|| from_cursor.then(|| non_empty_str(&v, "text")).flatten()),
         transcript_path: non_empty_str(&v, "transcript_path"),
         // A plain string, or `{ "id": ..., "display_name": ... }`.
         model: non_empty_str(&v, "model").or_else(|| {
@@ -486,13 +501,16 @@ fn read_host_hook_stdin() -> Option<HostHookInput> {
 
 /// Host-native hook stdout. Claude Code / Codex drop JSON stdout that does not
 /// follow their hook schema, so the context must go in `additionalContext`.
-fn host_hook_output(event: &str, packet: &Value) -> Option<Value> {
+fn host_hook_output(client: &str, event: &str, packet: &Value) -> Option<Value> {
     if event != "prompt" {
         return None;
     }
     let context = fuli_adapters::hook_context::render_hook_context(packet);
     if context.is_empty() {
         return None;
+    }
+    if client == "cursor" {
+        return Some(json!({ "additional_context": context }));
     }
     Some(json!({
         "hookSpecificOutput": {
@@ -506,7 +524,15 @@ fn cmd_hook(endpoint: &str, args: &[String]) -> i32 {
     let host = read_host_hook_stdin();
     let from_host = host.is_some();
     let host = host.unwrap_or_default();
-    let client = extract_flag(args, "--client").unwrap_or_else(|| "unknown".into());
+    let mut client = extract_flag(args, "--client").unwrap_or_else(|| "unknown".into());
+    // Cursor also runs Claude Code's hooks. That is a Cursor turn: when Cursor has FULI's
+    // own hooks they handle it (stay quiet here), otherwise record it as Cursor.
+    if host.from_cursor && client != "cursor" {
+        if fuli_adapters::cursor_has_fuli_hooks() {
+            return 0;
+        }
+        client = "cursor".into();
+    }
     let event = extract_flag(args, "--event").or(host.event);
     let cwd = extract_flag(args, "--cwd").or(host.cwd).unwrap_or_else(|| {
         std::env::current_dir()
@@ -517,6 +543,7 @@ fn cmd_hook(endpoint: &str, args: &[String]) -> i32 {
     let user_prompt = extract_flag(args, "--prompt").or(host.prompt);
     let event_name = event.clone().unwrap_or_else(|| "prompt".into());
 
+    let hook_client = client.clone();
     let t0 = Instant::now();
     match send_request(
         endpoint,
@@ -541,7 +568,7 @@ fn cmd_hook(endpoint: &str, args: &[String]) -> i32 {
                 // Host mode: stdout is read by the AI client, keep it schema-clean.
                 if let Some(out) = packet
                     .as_ref()
-                    .and_then(|p| host_hook_output(&event_name, p))
+                    .and_then(|p| host_hook_output(&hook_client, &event_name, p))
                 {
                     println!("{out}");
                 }
@@ -1552,6 +1579,7 @@ fn session_from_meta(req: &Value) -> Option<String> {
     [
         "/params/_meta/x-codex-turn-metadata/session_id",
         "/params/_meta/x-codex-turn-metadata/thread_id",
+        "/params/_meta/ai.opencode~1sessionID",
         "/params/_meta/sessionId",
         "/params/_meta/session_id",
     ]
@@ -1755,7 +1783,7 @@ mod tests {
             "hard_rules": [{"content": "回复使用中文"}],
             "pending_inbox": [{"exchange_id": "x1", "from_client": "codex", "question": "接口改了吗？"}]
         });
-        let out = host_hook_output("prompt", &packet).unwrap();
+        let out = host_hook_output("claude-code", "prompt", &packet).unwrap();
         let ctx = out
             .pointer("/hookSpecificOutput/additionalContext")
             .unwrap()
@@ -1767,8 +1795,8 @@ mod tests {
         );
         assert!(ctx.contains("回复使用中文"));
         assert!(ctx.contains("replyExchangeId=x1"));
-        assert!(host_hook_output("prompt", &json!({"dedup_skipped_count": 3})).is_none());
-        assert!(host_hook_output("pre_compact", &packet).is_none());
+        assert!(host_hook_output("codex", "prompt", &json!({"dedup_skipped_count": 3})).is_none());
+        assert!(host_hook_output("claude-code", "pre_compact", &packet).is_none());
     }
 
     #[test]
@@ -1781,6 +1809,40 @@ mod tests {
             Some("s9")
         );
         assert!(session_from_meta(&json!({ "params": {} })).is_none());
+    }
+
+    #[test]
+    fn cursor_and_codex_hook_payloads_are_understood() {
+        let cursor = super::parse_host_hook_input(
+            r#"{"hook_event_name":"afterAgentResponse","conversation_id":"c-1","cursor_version":"3.32",
+                "workspace_roots":["/w/demo"],"text":"done","model":"gpt-5"}"#,
+        )
+        .unwrap();
+        assert!(cursor.from_cursor);
+        assert_eq!(cursor.event.as_deref(), Some("stop"));
+        assert_eq!(cursor.session_id.as_deref(), Some("c-1"));
+        assert_eq!(cursor.cwd.as_deref(), Some("/w/demo"));
+        assert_eq!(cursor.last_reply.as_deref(), Some("done"));
+        assert_eq!(cursor.model.as_deref(), Some("gpt-5"));
+        let ctx = json!({ "hard_rules": [{ "content": "说中文" }] });
+        assert!(
+            super::host_hook_output("cursor", "prompt", &ctx).unwrap()["additional_context"]
+                .as_str()
+                .unwrap()
+                .contains("说中文")
+        );
+
+        let codex = super::parse_host_hook_input(
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"t-1","cwd":"/w","prompt":"hi","model":"gpt-6.2-sol","turn_id":"x"}"#,
+        )
+        .unwrap();
+        assert!(!codex.from_cursor);
+        assert_eq!(codex.model.as_deref(), Some("gpt-6.2-sol"));
+        let opencode = json!({ "params": { "_meta": { "ai.opencode/sessionID": "ses_abc" } } });
+        assert_eq!(
+            super::session_from_meta(&opencode).as_deref(),
+            Some("ses_abc")
+        );
     }
 
     #[test]
