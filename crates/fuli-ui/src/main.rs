@@ -3409,7 +3409,9 @@ impl FuliAppView {
                     .child(divider())
                     .child(self.render_concierge_default_client(cx))
                     .child(divider())
-                    .child(self.render_concierge_brain_setting(cx));
+                    .child(self.render_concierge_brain_setting(cx))
+                    .child(divider())
+                    .child(self.render_hook_scope_setting(cx));
                 div()
                     .flex()
                     .flex_col()
@@ -4169,6 +4171,55 @@ impl FuliAppView {
                     .text_size(typography::meta_size())
                     .text_color(colors::muted())
                     .child(l.s("bots.idle_hint")),
+            );
+        }
+        // Clients connected for chosen projects only: switch this project on there.
+        let selected_clients: Vec<&str> = ["claude-code", "codex", "cursor", "opencode"]
+            .into_iter()
+            .filter(|c| data.hook_scope.scopes.get(*c).map(String::as_str) == Some("selected"))
+            .collect();
+        if !selected_clients.is_empty() && parent.is_none() {
+            let on = data.hook_scope.agents.contains(&a.id);
+            let names = selected_clients
+                .iter()
+                .map(|c| crate::concierge::client_label(l, c).to_string())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let aid = a.id.clone();
+            card_el = card_el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(
+                        div()
+                            .text_size(typography::body_size())
+                            .text_color(colors::ink())
+                            .child(l.f("bots.hook_on", &[("clients", &names)])),
+                    )
+                    .child(
+                        secondary_button(
+                            "bot-hook-toggle",
+                            if on { l.s("bots.hook_turn_off") } else { l.s("bots.hook_turn_on") },
+                            ControlSize::Sm,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_action(
+                                "set_hook_project",
+                                json!({ "agentId": aid, "enabled": !on }),
+                                this.locale().s("common.saved"),
+                                cx,
+                            );
+                        })),
+                    ),
+            );
+            card_el = card_el.child(
+                div()
+                    .text_size(typography::meta_size())
+                    .text_color(colors::muted())
+                    .child(if on { l.s("bots.hook_on_hint") } else { l.s("bots.hook_off_hint") }),
             );
         }
         if can_have_children && !a.is_temp() {

@@ -4,6 +4,7 @@ mod ai_control;
 mod dispatch;
 mod embedding;
 mod git_turn;
+mod hook_scope;
 mod kb_sources;
 mod memory;
 #[cfg(feature = "local-embed")]

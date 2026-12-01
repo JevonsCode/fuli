@@ -399,6 +399,10 @@ runlog.session_meta = {client} · {session} · {traces} 轮 · {steps} 步 · �
 
 # ── 设置 ──
 settings.autonomy_title = 你希望 FULI 平时有多主动？
+settings.hook_scope = FULI 在哪些会话里工作
+settings.hook_scope_hint = 「只在选中的项目」：没开启的会话里 FULI 什么都不加、什么都不记，旧版 FULI 和其他工具照常。在项目卡片上开启，或者在会话里发「fuli 开启记录」。
+settings.hook_all = 所有会话
+settings.hook_selected = 只在选中的项目
 settings.autonomy_manual = 每次都问我
 settings.autonomy_assist = 给建议，我一键定
 settings.autonomy_auto = 常规自动记（随时可撤回）
@@ -553,6 +557,11 @@ concierge.install_first = 装好之后就能选
 concierge.send = 发送
 concierge.runtime_tip = 用哪个客户端和模型
 bots.family = 上级和下级
+bots.hook_on = 在 {clients} 里开启 FULI
+bots.hook_turn_on = 开启
+bots.hook_turn_off = 关闭
+bots.hook_on_hint = 已开启：这个项目和它的下级在这些客户端里的会话，FULI 会带上下文并记录。
+bots.hook_off_hint = 没开启：这些客户端里这个项目的会话，FULI 不参与。单个会话也可以在会话里发「fuli 开启记录」。
 bots.new_child = 新建下级
 bots.idle_hint = 一周没有新动静了，可以收起：把有用的内容交给上级。
 bots.parent = 上级

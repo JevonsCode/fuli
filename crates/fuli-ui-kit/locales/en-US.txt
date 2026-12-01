@@ -399,6 +399,10 @@ runlog.session_meta = {client} · {session} · {traces} turns · {steps} steps �
 
 # ── Settings ──
 settings.autonomy_title = How much should FULI do on its own?
+settings.hook_scope = Where FULI takes part
+settings.hook_scope_hint = "Chosen projects only": conversations not switched on get nothing from FULI and nothing is recorded; old FULI and other tools keep working. Switch a project on from its card, or send "fuli on" in a conversation.
+settings.hook_all = Every conversation
+settings.hook_selected = Chosen projects only
 settings.autonomy_manual = Always Ask
 settings.autonomy_assist = Suggest, I Decide
 settings.autonomy_auto = Auto-Save Routine (Undoable)
@@ -553,6 +557,11 @@ concierge.install_first = Install it to pick it
 concierge.send = Send
 concierge.runtime_tip = Which client and model
 bots.family = Parent and children
+bots.hook_on = FULI in {clients}
+bots.hook_turn_on = Turn on
+bots.hook_turn_off = Turn off
+bots.hook_on_hint = On: conversations of this project and the ones under it get FULI context and are recorded in these clients.
+bots.hook_off_hint = Off: FULI stays out of this project in these clients. One conversation can still be switched on with "fuli on".
 bots.new_child = New child
 bots.idle_hint = Nothing new for a week. You can put it away and hand what is useful to its parent.
 bots.parent = Parent

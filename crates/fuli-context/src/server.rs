@@ -317,6 +317,41 @@ pub fn run_ipc_loop(state: Arc<DaemonState>) -> io::Result<()> {
             continue;
         }
 
+        // A client connected for chosen projects only: other conversations get nothing and
+        // nothing about them is recorded.
+        if let IpcRequest::HookPrompt {
+            client,
+            cwd,
+            session_id,
+            event,
+            user_prompt,
+            ..
+        } = &request
+        {
+            let t0 = Instant::now();
+            let admit = state.store.lock().map(|g| {
+                crate::hook_scope::admit_hook(
+                    &g,
+                    client,
+                    session_id.as_deref(),
+                    cwd,
+                    event.as_deref().unwrap_or("prompt"),
+                    user_prompt.as_deref(),
+                )
+            });
+            if matches!(admit, Ok(false)) {
+                let _ = write_frame(
+                    &mut stream,
+                    &IpcResponse::HookReply {
+                        elapsed_us: t0.elapsed().as_micros() as u64,
+                        summary: String::new(),
+                        packet: None,
+                    },
+                );
+                continue;
+            }
+        }
+
         // Git snapshots for "what did this turn change" run beside the hook, never in it.
         if let IpcRequest::HookPrompt {
             client,

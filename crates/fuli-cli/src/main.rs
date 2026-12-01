@@ -32,7 +32,7 @@ fn main() {
         "dreaming" => cmd_dreaming(&endpoint),
         "export" => cmd_export(&endpoint, &args[1..]),
         "import" => cmd_import(&endpoint, &args[1..]),
-        "setup" => cmd_setup(&args[1..]),
+        "setup" => cmd_setup(&endpoint, &args[1..]),
         "ask" | "concierge" => cmd_ask(&endpoint, &args[1..]),
         "sync-sessions" => cmd_sync_sessions(&endpoint, &args[1..]),
         "log" | "logs" => cmd_log(&endpoint, &args[1..]),
@@ -797,7 +797,7 @@ fn cmd_import(endpoint: &str, args: &[String]) -> i32 {
     }
 }
 
-fn cmd_setup(args: &[String]) -> i32 {
+fn cmd_setup(endpoint: &str, args: &[String]) -> i32 {
     if has_flag(args, "--status") {
         for st in inspect_all_clients() {
             let state = if st.fuli_configured {
@@ -832,6 +832,23 @@ fn cmd_setup(args: &[String]) -> i32 {
     let cfg_override = extract_flag(args, "--config");
     let explicit_bin = extract_flag(args, "--bin");
     let fuli_bin = resolve_fuli_cli_path(explicit_bin.as_deref());
+
+    // `--selected`: FULI takes part only in projects/conversations switched on. Set before
+    // the hooks are written, so no conversation is joined in between.
+    if apply && !remove && has_flag(args, "--selected") {
+        if let Err(err) = ui_action(
+            endpoint,
+            "set_hook_scope",
+            json!({ "client": client.canonical_name(), "scope": "selected" }),
+        ) {
+            eprintln!("Setup stopped: FULI must be running to limit it to chosen projects ({err})");
+            return 1;
+        }
+        println!(
+            "{}: FULI only joins the projects and conversations you switch on",
+            client.canonical_name()
+        );
+    }
 
     let res = if remove {
         remove_setup(client, cfg_override.as_deref().map(Path::new), apply)
@@ -1743,6 +1760,19 @@ fn cmd_mcp(endpoint: &str, args: &[String]) -> i32 {
                 .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
         })
         .unwrap_or_else(fallback_mcp_session);
+    // Connected for chosen projects only and this is not one: offer no tools at all, so
+    // the conversation carries nothing from FULI (not even tool definitions).
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let switched_off = matches!(
+        ui_action(
+            endpoint,
+            "hook_allowed",
+            json!({ "client": default_client, "session": default_session, "cwd": cwd }),
+        ),
+        Ok(v) if v["allowed"] == false
+    );
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
 
@@ -1776,7 +1806,9 @@ fn cmd_mcp(endpoint: &str, args: &[String]) -> i32 {
             "tools/list" => json!({
                 "jsonrpc": "2.0",
                 "id": reply_id,
-                "result": { "tools": annotated_tool_definitions() }
+                "result": {
+                    "tools": if switched_off { json!([]) } else { annotated_tool_definitions() }
+                }
             }),
             "tools/call" => {
                 let tool = req
@@ -2074,6 +2106,8 @@ mod tests {
         // Run-log viewer for the human watching what AI did; AI reads failures with
         // explain_last_error.
         ("run_sessions", "run-log viewer"),
+        ("set_hook_scope", "the person choosing where FULI takes part"),
+        ("set_hook_project", "the person choosing where FULI takes part"),
         (
             "set_session_recording",
             "the person switching recording of a session; AI uses session_control",

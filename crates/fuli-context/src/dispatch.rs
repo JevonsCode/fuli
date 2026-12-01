@@ -65,7 +65,37 @@ pub fn handle_hook_event(
             ))
         }
         _ => {
-            let command = user_prompt.and_then(session_command);
+            // A built-in command turn delivers nothing, so nothing counts as already sent.
+            if let Some((mode, notice)) = user_prompt.and_then(session_command) {
+                let agent = match store.resolve_agent_by_cwd(cwd).map(|r| r.0) {
+                    Ok(AgentResolution::Matched { agent, .. }) => Some(agent),
+                    _ => None,
+                };
+                store.upsert_session(
+                    client,
+                    sess,
+                    agent.as_ref().map(|a| a.id.as_str()),
+                    None,
+                    cwd,
+                    None,
+                )?;
+                store.set_session_control_mode(client, sess, mode)?;
+                let resolution = match agent {
+                    Some(a) => json!({ "status": "matched", "agent": a }),
+                    None => json!({ "status": "unmatched" }),
+                };
+                return Ok((
+                    notice.to_string(),
+                    json!({
+                        "client_id": client,
+                        "session_id": sess,
+                        "control_mode": mode.as_str(),
+                        "agent_resolution": resolution,
+                        "session_command": true,
+                        "session_notice": notice,
+                    }),
+                ));
+            }
             let packet = compute_entry_delivery(
                 store,
                 client,
@@ -77,21 +107,7 @@ pub fn handle_hook_event(
                 "hook_prompt",
             )?;
             let summary = format_hook_summary(&packet);
-            let mut value = serde_json::to_value(&packet)?;
-            if let Some((mode, notice)) = command {
-                // The session row exists now; switch it and say so instead of the usual context.
-                store.set_session_control_mode(client, sess, mode)?;
-                value = json!({
-                    "client_id": client,
-                    "session_id": sess,
-                    "control_mode": mode.as_str(),
-                    "agent_resolution": value["agent_resolution"].clone(),
-                    "session_command": true,
-                    "session_notice": notice,
-                });
-                return Ok((notice.to_string(), value));
-            }
-            Ok((summary, value))
+            Ok((summary, serde_json::to_value(&packet)?))
         }
     }
 }
@@ -117,9 +133,10 @@ pub fn session_command(prompt: &str) -> Option<(SessionControlMode, &'static str
             SessionControlMode::CapturePaused,
             "FULI 已暂停记录这个会话：项目上下文照常带上，但这里说的话不再记下。想恢复就发「fuli 恢复记录」。",
         )),
-        "on" | "resume" | "恢复" | "恢复记录" | "打开记录" | "开始记录" | "继续记录" => Some((
+        "on" | "resume" | "恢复" | "恢复记录" | "打开记录" | "开始记录" | "继续记录" | "开启"
+        | "开启记录" | "打开" => Some((
             SessionControlMode::Normal,
-            "FULI 已恢复记录这个会话。",
+            "FULI 已在这个会话里开启：之后会带上项目上下文，并记下这里做的事。想关掉就发「fuli 关闭记录」。",
         )),
         _ => None,
     }
@@ -1068,6 +1085,7 @@ pub fn build_dashboard_snapshot(
         "concierge_client": concierge_client,
         "concierge_model": concierge_model,
         "concierge_brain": concierge_brain,
+        "hook_scope": crate::hook_scope::overview(store)?,
         "idle_temp_bots": idle_temp_bots,
         "clients": clients,
         "vector_cache": vector_stats,
@@ -1105,6 +1123,28 @@ pub fn handle_ui_action(
                 ..q
             };
             Ok(serde_json::to_value(store.search_run_log(&q)?)?)
+        }
+        "hook_allowed" => {
+            let client = str_arg(payload, &["client"]).unwrap_or("mcp");
+            let cwd = str_arg(payload, &["cwd"]).unwrap_or("");
+            Ok(json!({
+                "allowed": crate::hook_scope::allowed(store, client, str_arg(payload, &["session"]), cwd)
+            }))
+        }
+        "hook_scope" => crate::hook_scope::overview(store),
+        "set_hook_scope" => {
+            let client = str_arg(payload, &["client"])
+                .ok_or_else(|| StoreError::InvalidInput("client is required".into()))?;
+            let scope = str_arg(payload, &["scope"]).unwrap_or(crate::hook_scope::SCOPE_ALL);
+            crate::hook_scope::set_client_scope(store, client, scope)?;
+            crate::hook_scope::overview(store)
+        }
+        "set_hook_project" => {
+            let aid = str_arg(payload, &["agentId", "agent_id"])
+                .ok_or_else(|| StoreError::InvalidInput("agentId is required".into()))?;
+            let on = payload.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            crate::hook_scope::set_agent_enabled(store, aid, on)?;
+            crate::hook_scope::overview(store)
         }
         "set_session_recording" => {
             let client = str_arg(payload, &["client", "clientId"])

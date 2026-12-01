@@ -43,7 +43,7 @@ const CLIENTS: [&str; 6] = ["claude-code", "codex", "opencode", "cursor", "kiro"
 /// Wait this long after the last keystroke before detecting the project again.
 const LIVE_PREVIEW_DELAY_MS: u64 = 220;
 
-fn client_label(l: Locale, client: &str) -> &'static str {
+pub(crate) fn client_label(l: Locale, client: &str) -> &'static str {
     match client.to_lowercase().as_str() {
         "claude" | "claude-code" | "claude_code" => "Claude Code",
         "codex" => "Codex",
@@ -970,6 +970,80 @@ impl FuliAppView {
                 Some(current.as_str()),
                 cx,
             ))
+            .into_any_element()
+    }
+
+    /// Settings: per client, every conversation or only the projects switched on.
+    pub(crate) fn render_hook_scope_setting(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.locale();
+        let scopes = &self.status.data.hook_scope.scopes;
+        let mut rows = div().flex().flex_col().gap(px(6.0));
+        for client in ["claude-code", "codex", "cursor", "opencode"] {
+            let current = scopes.get(client).map(String::as_str).unwrap_or("all");
+            let mut opts = div().flex().gap(px(6.0));
+            for (value, label) in [
+                ("all", l.s("settings.hook_all")),
+                ("selected", l.s("settings.hook_selected")),
+            ] {
+                let on = current == value;
+                opts = opts.child(
+                    div()
+                        .id(SharedString::from(format!("hook-scope-{client}-{value}")))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(layout::radius_pill())
+                        .border_1()
+                        .cursor_pointer()
+                        .border_color(if on { colors::ink() } else { colors::border() })
+                        .bg(if on { colors::ink() } else { colors::surface() })
+                        .text_color(if on { colors::surface() } else { colors::ink() })
+                        .text_size(typography::meta_size())
+                        .hover(|st| st.opacity(0.85))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_action(
+                                "set_hook_scope",
+                                json!({ "client": client, "scope": value }),
+                                this.locale().s("common.saved"),
+                                cx,
+                            );
+                        })),
+                );
+            }
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(typography::body_size())
+                            .text_color(colors::ink())
+                            .child(client_label(l, client).to_string()),
+                    )
+                    .child(opts),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .py(px(8.0))
+            .child(
+                div()
+                    .text_size(typography::control_size())
+                    .font_weight(typography::WEIGHT_MEDIUM)
+                    .text_color(colors::ink())
+                    .child(l.s("settings.hook_scope")),
+            )
+            .child(
+                div()
+                    .text_size(typography::meta_size())
+                    .text_color(colors::muted())
+                    .child(l.s("settings.hook_scope_hint")),
+            )
+            .child(rows)
             .into_any_element()
     }
 

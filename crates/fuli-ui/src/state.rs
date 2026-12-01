@@ -168,6 +168,15 @@ pub struct BotRouteCandidateData {
     pub reason: String,
 }
 
+/// `all` or `selected` per client, plus the projects and conversations switched on.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HookScopeData {
+    #[serde(default)]
+    pub scopes: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub agents: Vec<String>,
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConciergeRoutePreviewData {
@@ -385,6 +394,9 @@ pub struct DashboardData {
     /// Temporary FULI Bots with nothing new for a week: suggested to be put away.
     #[serde(default)]
     pub idle_temp_bots: Vec<String>,
+    /// Which conversations FULI takes part in, per client.
+    #[serde(default)]
+    pub hook_scope: HookScopeData,
     /// Every client with whether it is installed, in the order to offer them.
     #[serde(default)]
     pub concierge_clients: Vec<ClientOptionData>,
@@ -448,6 +460,7 @@ impl Default for DashboardData {
             concierge_client: default_auto(),
             concierge_brain: default_auto(),
             idle_temp_bots: Vec::new(),
+            hook_scope: HookScopeData::default(),
             concierge_clients: Vec::new(),
             clients: Vec::new(),
             vector_cache: VectorCacheStatsData::default(),
