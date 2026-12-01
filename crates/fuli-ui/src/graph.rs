@@ -164,7 +164,6 @@ impl FuliAppView {
         #[derive(Clone)]
         struct SubKb {
             kb_id: String,
-            agent_id: String,
             name: String,
             item_count: usize,
             temp: bool,
@@ -197,79 +196,45 @@ impl FuliAppView {
                 .unwrap_or_default()
         };
         let known = |id: &str| data.agents.iter().any(|a| a.agent.id == id);
-        // Child Bots (and theirs) hang off the top-level Bot they belong to.
-        let children_of = |pid: &str| -> Vec<SubKb> {
-            let mut out = Vec::new();
-            for c in data
-                .agents
+        let make_item = |ac: &crate::state::AgentCardData| -> RawItem {
+            let kb_id = primary_kb(ac);
+            let item_count = data.kb_items.iter().filter(|i| i.kb_id == kb_id).count();
+            let rule_count = data
+                .rules
                 .iter()
-                .filter(|a| a.agent.parent_id.as_deref() == Some(pid))
-            {
-                let kb = primary_kb(c);
-                out.push(SubKb {
-                    item_count: data.kb_items.iter().filter(|i| i.kb_id == kb).count(),
-                    kb_id: kb,
-                    agent_id: c.agent.id.clone(),
-                    name: c.agent.name.clone(),
-                    temp: c.agent.is_temp(),
-                });
-                for g in data
-                    .agents
+                .filter(|r| r.scope_kind == RuleScope::Agent && r.scope_id == ac.agent.id)
+                .count();
+            let is_temp = ac.agent.is_temp()
+                || is_temporary_project(&ac.agent.name, &ac.agent.description);
+            let mut subs: Vec<SubKb> = Vec::new();
+            // Knowledge bases still attached the old way.
+            subs.extend(
+                ac.mounts
                     .iter()
-                    .filter(|a| a.agent.parent_id.as_deref() == Some(c.agent.id.as_str()))
-                {
-                    let kb = primary_kb(g);
-                    out.push(SubKb {
-                        item_count: data.kb_items.iter().filter(|i| i.kb_id == kb).count(),
-                        kb_id: kb,
-                        agent_id: g.agent.id.clone(),
-                        name: format!("{} › {}", c.agent.name, g.agent.name),
-                        temp: g.agent.is_temp(),
-                    });
-                }
+                    .filter(|m| m.kb_id != kb_id)
+                    .map(|m| SubKb {
+                        kb_id: m.kb_id.clone(),
+                        name: m.kb_name.replace(" 知识库", ""),
+                        item_count: data.kb_items.iter().filter(|i| i.kb_id == m.kb_id).count(),
+                        temp: false,
+                    }),
+            );
+            RawItem {
+                agent_id: ac.agent.id.clone(),
+                kb_id,
+                subs,
+                name: ac.agent.name.clone(),
+                description: ac.agent.description.clone(),
+                item_count,
+                rule_count,
+                is_temp,
             }
-            out
         };
-
         let mut raw_items: Vec<RawItem> = data
             .agents
             .iter()
             .filter(|ac| ac.agent.parent_id.as_deref().is_none_or(|p| !known(p)))
-            .map(|ac| {
-                let kb_id = primary_kb(ac);
-                let item_count = data.kb_items.iter().filter(|i| i.kb_id == kb_id).count();
-                let rule_count = data
-                    .rules
-                    .iter()
-                    .filter(|r| r.scope_kind == RuleScope::Agent && r.scope_id == ac.agent.id)
-                    .count();
-                let is_temp = ac.agent.is_temp()
-                    || is_temporary_project(&ac.agent.name, &ac.agent.description);
-                let mut subs = children_of(&ac.agent.id);
-                // Knowledge bases still attached the old way.
-                subs.extend(
-                    ac.mounts
-                        .iter()
-                        .filter(|m| m.kb_id != kb_id)
-                        .map(|m| SubKb {
-                            kb_id: m.kb_id.clone(),
-                            agent_id: String::new(),
-                            name: m.kb_name.replace(" 知识库", ""),
-                            item_count: data.kb_items.iter().filter(|i| i.kb_id == m.kb_id).count(),
-                            temp: false,
-                        }),
-                );
-                RawItem {
-                    agent_id: ac.agent.id.clone(),
-                    kb_id,
-                    subs,
-                    name: ac.agent.name.clone(),
-                    description: ac.agent.description.clone(),
-                    item_count,
-                    rule_count,
-                    is_temp,
-                }
-            })
+            .map(make_item)
             .collect();
 
         // If any live sessions are not yet bound to a formal project, materialize them cleanly
@@ -360,6 +325,8 @@ impl FuliAppView {
             is_temp: bool,
             wx: f32,
             wy: f32,
+            /// The node this one hangs under (child FULI Bots).
+            parent: Option<usize>,
         }
 
         // Compute airy radial world coordinates (in logical px relative to canvas center (0, 0)).
@@ -404,45 +371,92 @@ impl FuliAppView {
                 is_temp: item.is_temp,
                 wx,
                 wy,
+                parent: None,
             });
+        }
+
+        // Child FULI Bots are projects of their own: full nodes in a tree on the outer side
+        // of their parent (grandchildren one column further). They follow their parent when
+        // it is dragged, and can be dragged on their own.
+        const TREE_COL_W: f32 = 210.0;
+        const TREE_ROW_H: f32 = 128.0;
+        let kids_of = |pid: &str| -> Vec<&crate::state::AgentCardData> {
+            data.agents
+                .iter()
+                .filter(|a| a.agent.parent_id.as_deref() == Some(pid))
+                .collect()
+        };
+        let top_count = nodes.len();
+        let mut stack: Vec<usize> = (0..top_count).rev().collect();
+        while let Some(pi) = stack.pop() {
+            let (pid, px0, py0, side) = {
+                let p = &nodes[pi];
+                let side = match p.parent {
+                    Some(gp) if p.wx < nodes[gp].wx => -1.0,
+                    Some(_) => 1.0,
+                    None if p.wx < 0.0 => -1.0,
+                    None => 1.0,
+                };
+                (p.agent_id.clone(), p.wx, p.wy, side)
+            };
+            let kids = kids_of(&pid);
+            if kids.is_empty() {
+                continue;
+            }
+            // Each child gets as many rows as its own children need.
+            let rows: Vec<usize> = kids
+                .iter()
+                .map(|k| kids_of(&k.agent.id).len().max(1))
+                .collect();
+            let total: usize = rows.iter().sum();
+            let mut y = py0 - TREE_ROW_H * (total as f32 - 1.0) * 0.5;
+            for (k, r) in kids.iter().zip(rows) {
+                let item = make_item(k);
+                let cy = y + TREE_ROW_H * (r as f32 - 1.0) * 0.5;
+                y += TREE_ROW_H * r as f32;
+                let (dx, dy) = self
+                    .graph_node_offsets
+                    .get(&item.kb_id)
+                    .copied()
+                    .unwrap_or((0.0, 0.0));
+                nodes.push(ConstellationNode {
+                    agent_id: item.agent_id,
+                    kb_id: item.kb_id,
+                    subs: item.subs,
+                    name: item.name,
+                    description: item.description,
+                    item_count: item.item_count,
+                    rule_count: item.rule_count,
+                    is_temp: item.is_temp,
+                    wx: px0 + side * TREE_COL_W + dx,
+                    wy: cy + dy,
+                    parent: Some(pi),
+                });
+                stack.push(nodes.len() - 1);
+            }
         }
 
         // Sub-projects can be picked on their own: each one gets an inspector entry.
         let mut sub_nodes: Vec<ConstellationNode> = Vec::new();
         for n in &nodes {
             for sub in &n.subs {
-                let own = data.agents.iter().find(|a| a.agent.id == sub.agent_id);
                 sub_nodes.push(ConstellationNode {
-                    agent_id: if sub.agent_id.is_empty() {
-                        n.agent_id.clone()
-                    } else {
-                        sub.agent_id.clone()
-                    },
+                    agent_id: n.agent_id.clone(),
                     kb_id: sub.kb_id.clone(),
-                    subs: if sub.agent_id.is_empty() {
-                        Vec::new()
-                    } else {
-                        children_of(&sub.agent_id)
-                    },
+                    subs: Vec::new(),
                     name: sub.name.clone(),
-                    description: own
-                        .map(|a| a.agent.description.clone())
-                        .or_else(|| {
-                            data.knowledge_bases
-                                .iter()
-                                .find(|k| k.id == sub.kb_id)
-                                .map(|k| k.description.clone())
-                        })
+                    description: data
+                        .knowledge_bases
+                        .iter()
+                        .find(|k| k.id == sub.kb_id)
+                        .map(|k| k.description.clone())
                         .unwrap_or_default(),
                     item_count: sub.item_count,
-                    rule_count: data
-                        .rules
-                        .iter()
-                        .filter(|r| r.scope_kind == RuleScope::Agent && r.scope_id == sub.agent_id)
-                        .count(),
+                    rule_count: 0,
                     is_temp: false,
                     wx: n.wx,
                     wy: n.wy,
+                    parent: None,
                 });
             }
         }
@@ -570,6 +584,7 @@ impl FuliAppView {
 
         let spokes: Vec<SpokeSpec> = nodes
             .iter()
+            .filter(|n| n.parent.is_none())
             .map(|n| {
                 let hi = selected_kb == Some(n.kb_id.as_str());
                 let related = selected_kb.is_none()
@@ -627,22 +642,31 @@ impl FuliAppView {
                     .collect()
             })
             .collect();
-        // Curves out of the project's side into each chip.
-        let sub_lines: Vec<(f32, f32, f32, f32)> = nodes
+        // Curves out of the project's side into each chip (chips are drawn centred on their
+        // point, so the curve ends at the point and the chip covers its tip).
+        let mut sub_lines: Vec<(f32, f32, f32, f32)> = nodes
             .iter()
             .zip(&sub_positions)
             .flat_map(|(n, ps)| {
                 ps.iter().map(move |&(x, y)| {
                     let side = if x >= n.wx { 1.0 } else { -1.0 };
-                    (
-                        n.wx + side * (74.0 * 0.5 + 2.0),
-                        n.wy,
-                        x - side * SUB_CHIP_W * 0.5,
-                        y,
-                    )
+                    (n.wx + side * (74.0 * 0.5 + 2.0), n.wy, x, y)
                 })
             })
             .collect();
+        // Parent → child FULI Bot: from the parent's side into the child's side.
+        for n in &nodes {
+            if let Some(pi) = n.parent {
+                let p = &nodes[pi];
+                let side = if n.wx >= p.wx { 1.0 } else { -1.0 };
+                sub_lines.push((
+                    p.wx + side * (74.0 * 0.5 + 2.0),
+                    p.wy,
+                    n.wx - side * (74.0 * 0.5 + 2.0),
+                    n.wy,
+                ));
+            }
+        }
 
         let tile_world = 74.0_f32;
         let hub_world = 74.0_f32;
@@ -1163,7 +1187,15 @@ impl FuliAppView {
         for (idx, n) in nodes.iter().enumerate() {
             let kb_sel = n.kb_id.clone();
             let is_sel = selected_kb == Some(n.kb_id.as_str());
+            // A selected project keeps its family lit: its parent and its children.
+            let family_selected = n
+                .parent
+                .is_some_and(|p| selected_kb == Some(nodes[p].kb_id.as_str()))
+                || nodes.iter().any(|c| {
+                    c.parent == Some(idx) && selected_kb == Some(c.kb_id.as_str())
+                });
             let related = is_related(&n.kb_id)
+                || family_selected
                 || n.subs.iter().any(|s| selected_kb == Some(s.kb_id.as_str()));
             let has_confirmed_link = active_links.iter().any(|lk| {
                 lk.authority == LinkAuthority::HumanConfirmed
@@ -1756,15 +1788,27 @@ impl FuliAppView {
                                 format!("+{} {}", global_rule_count, l.s("graph.global_short")),
                             )),
                     );
-                if !sn.subs.is_empty() {
+                // Its child FULI Bots first, then knowledge bases attached the old way.
+                let sel_idx = nodes.iter().position(|n| n.kb_id == sn.kb_id);
+                let listed: Vec<(String, String, usize)> = nodes
+                    .iter()
+                    .filter(|c| sel_idx.is_some() && c.parent == sel_idx)
+                    .map(|c| (c.kb_id.clone(), c.name.clone(), c.item_count))
+                    .chain(
+                        sn.subs
+                            .iter()
+                            .map(|x| (x.kb_id.clone(), x.name.clone(), x.item_count)),
+                    )
+                    .collect();
+                if !listed.is_empty() {
                     let mut list = div().flex().flex_col().gap(px(6.0)).child(
                         div()
                             .text_size(typography::meta_size())
                             .text_color(colors::muted())
                             .child(l.s("graph.sub_projects")),
                     );
-                    for (si, sub) in sn.subs.iter().enumerate() {
-                        let pick = sub.kb_id.clone();
+                    for (si, (sub_kb, sub_name, sub_count)) in listed.iter().enumerate() {
+                        let pick = sub_kb.clone();
                         list = list.child(
                             div()
                                 .id(format!("graph-inspector-sub-{si}"))
@@ -1788,7 +1832,7 @@ impl FuliAppView {
                                         .flex_1()
                                         .text_size(typography::body_size())
                                         .text_color(colors::ink())
-                                        .child(sub.name.clone()),
+                                        .child(sub_name.clone()),
                                 )
                                 .child(
                                     div()
@@ -1796,7 +1840,7 @@ impl FuliAppView {
                                         .text_color(colors::muted())
                                         .child(format!(
                                             "{} {}",
-                                            sub.item_count,
+                                            sub_count,
                                             l.s("graph.items")
                                         )),
                                 ),
@@ -1816,7 +1860,12 @@ impl FuliAppView {
                         .filter(|o| o.kb_id != me && !o.is_temp && !o.kb_id.is_empty())
                         .enumerate()
                     {
-                        if sn.subs.iter().any(|x| x.kb_id == other.kb_id) {
+                        // Its own children and parent already read each other.
+                        if listed.iter().any(|x| x.0 == other.kb_id)
+                            || sel_idx
+                                .and_then(|i| nodes[i].parent)
+                                .is_some_and(|p| nodes[p].kb_id == other.kb_id)
+                        {
                             continue;
                         }
                         any = true;

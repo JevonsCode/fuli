@@ -162,6 +162,8 @@ concierge.session_new = New conversation
 concierge.session_toggle_hint = Click to switch
 concierge.cli_missing_short = Not installed here; the message will wait
 concierge.which_project = Which project?
+concierge.brain_decides = The concierge ({client}) reads this first, then picks the project and conversation
+concierge.pick_myself = Pick myself
 concierge.other_project = Other…
 
 # ── FULI Bot ──

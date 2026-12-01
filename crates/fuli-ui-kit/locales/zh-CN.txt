@@ -162,6 +162,8 @@ concierge.session_new = 开个新对话
 concierge.session_toggle_hint = 点一下换成另一种
 concierge.cli_missing_short = 电脑上没找到它，会先把话留着
 concierge.which_project = 交给哪个项目？
+concierge.brain_decides = 大管家（用 {client}）会读完这句话，再决定交给哪个项目、接着哪个会话
+concierge.pick_myself = 我自己选
 concierge.other_project = 其他…
 
 # ── FULI Bot ──

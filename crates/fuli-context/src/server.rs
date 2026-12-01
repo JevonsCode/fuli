@@ -862,12 +862,14 @@ struct BrainSetup {
 
 /// The concierge thinks with a client when nothing was picked by hand, the message does not
 /// continue a thread, and a client for it is installed.
-fn brain_setup(
+/// The client the concierge will think with for this message, or `None` when the rules
+/// decide (the person picked a project, a thread continues, an overview, or no client).
+pub(crate) fn brain_client(
     store: &FuliStore,
     req: &fuli_roundtable::ConciergePreviewRequest,
     preview: &fuli_roundtable::ConciergeRoutePreview,
-) -> Option<BrainSetup> {
-    use fuli_roundtable::brain::{BRAIN_CLIENTS, SETTING_CONCIERGE_BRAIN, brain_session_key};
+) -> Option<String> {
+    use fuli_roundtable::brain::{BRAIN_CLIENTS, SETTING_CONCIERGE_BRAIN};
     // Tests never start a real client.
     if cfg!(test)
         || req.override_agent_id.is_some()
@@ -885,11 +887,20 @@ fn brain_setup(
         return None;
     }
     let installed = |c: &str| fuli_adapters::is_client_cli_available(c);
-    let client = if BRAIN_CLIENTS.contains(&choice.as_str()) && installed(&choice) {
-        choice
+    if BRAIN_CLIENTS.contains(&choice.as_str()) && installed(&choice) {
+        Some(choice)
     } else {
-        BRAIN_CLIENTS.iter().find(|c| installed(c))?.to_string()
-    };
+        BRAIN_CLIENTS.iter().find(|c| installed(c)).map(|c| c.to_string())
+    }
+}
+
+fn brain_setup(
+    store: &FuliStore,
+    req: &fuli_roundtable::ConciergePreviewRequest,
+    preview: &fuli_roundtable::ConciergeRoutePreview,
+) -> Option<BrainSetup> {
+    use fuli_roundtable::brain::brain_session_key;
+    let client = brain_client(store, req, preview)?;
     let ledgers = fuli_roundtable::build_bot_session_ledgers(store).ok()?;
     if ledgers.is_empty() {
         return None;
@@ -928,7 +939,7 @@ fn brain_setup(
     let clients = fuli_roundtable::providers::adapters()
         .iter()
         .map(|a| a.id().to_string())
-        .filter(|c| installed(c))
+        .filter(|c| fuli_adapters::is_client_cli_available(c))
         .collect();
     let cwd = store
         .db_path()

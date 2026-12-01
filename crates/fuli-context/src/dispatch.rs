@@ -1387,7 +1387,11 @@ pub fn handle_ui_action(
             let mut req = parse_concierge_preview_request(payload)?;
             ai_control::apply_concierge_defaults(store, &mut req)?;
             let preview = preview_concierge_route(store, Some(vector_cache), &req)?;
-            Ok(serde_json::to_value(preview)?)
+            let brain = crate::server::brain_client(store, &req, &preview);
+            let mut out = serde_json::to_value(preview)?;
+            // The concierge reads the message itself: the UI shows that, not a guess.
+            out["brain_client"] = json!(brain);
+            Ok(out)
         }
         "concierge_correct_route" => {
             let prompt = str_arg(payload, &["prompt"])

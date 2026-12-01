@@ -172,6 +172,9 @@ pub struct BotRouteCandidateData {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConciergeRoutePreviewData {
     pub prompt: String,
+    /// Set when the concierge will read the message itself and decide where it goes.
+    #[serde(default)]
+    pub brain_client: Option<String>,
     #[serde(default)]
     pub is_global_overview: bool,
     #[serde(default)]

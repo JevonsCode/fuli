@@ -1893,6 +1893,7 @@ impl FuliAppView {
         }
         if let Some(ref preview) = self.concierge_preview
             && preview.needs_choice
+            && preview.brain_client.is_none()
         {
             col = col.child(
                 div()
@@ -2116,6 +2117,20 @@ impl FuliAppView {
             .pt(px(8.0));
         if preview.is_global_overview {
             return row.child(muted(&preview.reason));
+        }
+        // The concierge reads the message and decides; picking a project here still overrides.
+        if let Some(brain) = &preview.brain_client {
+            return row
+                .child(muted(&l.f(
+                    "concierge.brain_decides",
+                    &[("client", &client_label(l, brain))],
+                )))
+                .child(
+                    picker_chip("route-project-chip", "bot", l.s("concierge.pick_myself"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_picker(ConciergePicker::Project, window, cx);
+                        })),
+                );
         }
 
         // Project chip: springs in; slides out / pops in when the detection changes.
