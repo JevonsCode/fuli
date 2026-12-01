@@ -1031,6 +1031,14 @@ pub fn build_dashboard_snapshot(
     let fetch_link_titles = ai_control::fetch_link_titles(store)?;
     let concierge_client = ai_control::concierge_client(store)?.unwrap_or_else(|| "auto".into());
     let concierge_model = ai_control::concierge_model(store)?.unwrap_or_default();
+    let concierge_brain = store
+        .get_setting(fuli_roundtable::brain::SETTING_CONCIERGE_BRAIN)?
+        .unwrap_or_else(|| "auto".into());
+    let idle_temp_bots: Vec<String> = store
+        .idle_temp_agents(fuli_store::family::TEMP_IDLE_DAYS)?
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
     let clients = inspect_all_clients();
     let vector_stats = vector_cache.stats();
     let recall_stats = store.recall_stats_overview()?;
@@ -1059,6 +1067,8 @@ pub fn build_dashboard_snapshot(
         "fetch_link_titles": fetch_link_titles,
         "concierge_client": concierge_client,
         "concierge_model": concierge_model,
+        "concierge_brain": concierge_brain,
+        "idle_temp_bots": idle_temp_bots,
         "clients": clients,
         "vector_cache": vector_stats,
         "recall_stats": recall_stats,

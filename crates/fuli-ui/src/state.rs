@@ -379,6 +379,12 @@ pub struct DashboardData {
     /// The concierge's default client for projects that never ran anywhere (`auto` = first installed).
     #[serde(default = "default_auto")]
     pub concierge_client: String,
+    /// The client the concierge thinks with (`auto`, a client id, or `off` for rules only).
+    #[serde(default = "default_auto")]
+    pub concierge_brain: String,
+    /// Temporary FULI Bots with nothing new for a week: suggested to be put away.
+    #[serde(default)]
+    pub idle_temp_bots: Vec<String>,
     /// Every client with whether it is installed, in the order to offer them.
     #[serde(default)]
     pub concierge_clients: Vec<ClientOptionData>,
@@ -440,6 +446,8 @@ impl Default for DashboardData {
             ui_locale: "zh-CN".to_string(),
             fetch_link_titles: true,
             concierge_client: default_auto(),
+            concierge_brain: default_auto(),
+            idle_temp_bots: Vec::new(),
             concierge_clients: Vec::new(),
             clients: Vec::new(),
             vector_cache: VectorCacheStatsData::default(),

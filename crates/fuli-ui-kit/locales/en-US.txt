@@ -9,6 +9,7 @@ nav.inspector = What AI Saw
 
 # ── Common buttons ──
 common.search = Search
+common.saved = Saved
 common.clear = Clear
 common.save = Save
 common.cancel = Cancel
@@ -162,6 +163,10 @@ concierge.session_new = New conversation
 concierge.session_toggle_hint = Click to switch
 concierge.cli_missing_short = Not installed here; the message will wait
 concierge.which_project = Which project?
+concierge.brain_setting = What the concierge thinks with
+concierge.brain_setting_hint = The concierge reads each message with this client before picking a project. "Rules only" guesses from keywords and recent sessions.
+concierge.brain_auto = Auto
+concierge.brain_off = Rules only
 concierge.brain_decides = The concierge ({client}) reads this first, then picks the project and conversation
 concierge.pick_myself = Pick myself
 concierge.other_project = Other…
@@ -548,6 +553,8 @@ concierge.install_first = Install it to pick it
 concierge.send = Send
 concierge.runtime_tip = Which client and model
 bots.family = Parent and children
+bots.new_child = New child
+bots.idle_hint = Nothing new for a week. You can put it away and hand what is useful to its parent.
 bots.parent = Parent
 bots.children = Children
 bots.make_long = Keep long-term

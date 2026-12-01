@@ -69,8 +69,13 @@ fn squircle_monogram(name: &str) -> String {
 fn is_temporary_project(name: &str, description: &str) -> bool {
     let n = name.to_lowercase();
     let d = description.to_lowercase();
+    // Whole words only: "template-engine" is not temporary.
+    let words: Vec<&str> = n
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
     n.contains("临时")
-        || n.contains("temp")
+        || words.iter().any(|w| *w == "temp" || *w == "temporary" || *w == "tmp")
         || n.contains("会话项目")
         || d.contains("临时项目")
         || d.contains("temporary project")

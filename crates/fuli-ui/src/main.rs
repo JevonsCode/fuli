@@ -260,6 +260,8 @@ struct FuliAppView {
     toast_undo: Option<(String, String, serde_json::Value)>,
     /// The temporary Bot being put away, and the items ticked to move up.
     retire_agent_id: Option<String>,
+    /// Set while the new-Bot dialog creates a child of this FULI Bot.
+    new_agent_parent: Option<String>,
     retire_keep: std::collections::HashSet<String>,
     /// Bot row under a dragged Bot and where on it (insert above/below, or merge).
     bot_drop: Option<(String, arrange::BotDrop)>,
@@ -391,6 +393,7 @@ impl FuliAppView {
             toast_seq: 0,
             toast: None,
             toast_undo: None,
+            new_agent_parent: None,
             retire_agent_id: None,
             retire_keep: std::collections::HashSet::new(),
             bot_drop: None,
@@ -678,6 +681,7 @@ impl FuliAppView {
     }
 
     fn open_modal(&mut self, modal: ActiveModal, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_agent_parent = None;
         self.form_title
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.form_body
@@ -1014,6 +1018,20 @@ impl FuliAppView {
                     }
                 }
                 self.active_modal = ActiveModal::None;
+                if let Some(parent) = self.new_agent_parent.take() {
+                    self.run_action(
+                        "create_child_bot",
+                        json!({
+                            "parentId": parent,
+                            "name": payload["name"],
+                            "description": payload["description"],
+                            "lifespan": fuli_domain::LIFESPAN_LONG,
+                        }),
+                        self.locale().s("modal.bot_created"),
+                        cx,
+                    );
+                    return;
+                }
                 self.run_action(
                     "create_agent",
                     payload,
@@ -3389,7 +3407,9 @@ impl FuliAppView {
                 // The concierge's one default client (projects keep their own last client).
                 card = card
                     .child(divider())
-                    .child(self.render_concierge_default_client(cx));
+                    .child(self.render_concierge_default_client(cx))
+                    .child(divider())
+                    .child(self.render_concierge_brain_setting(cx));
                 div()
                     .flex()
                     .flex_col()
@@ -4119,7 +4139,9 @@ impl FuliAppView {
             .filter(|x| x.agent.parent_id.as_deref() == Some(a.id.as_str()))
             .map(|x| x.agent.name.as_str())
             .collect();
-        if parent.is_none() && children.is_empty() && !a.is_temp() {
+        // A Bot two levels down cannot have children of its own.
+        let can_have_children = parent.is_none_or(|p| p.agent.parent_id.is_none());
+        if parent.is_none() && children.is_empty() && !a.is_temp() && !can_have_children {
             return None;
         }
         let line = |label: &'static str, value: String| {
@@ -4140,6 +4162,26 @@ impl FuliAppView {
         }
         if !children.is_empty() {
             card_el = card_el.child(line(l.s("bots.children"), children.join("、")));
+        }
+        if data.idle_temp_bots.contains(&a.id) {
+            card_el = card_el.child(
+                div()
+                    .text_size(typography::meta_size())
+                    .text_color(colors::muted())
+                    .child(l.s("bots.idle_hint")),
+            );
+        }
+        if can_have_children && !a.is_temp() {
+            let pid = a.id.clone();
+            card_el = card_el.child(
+                div().flex().pt(px(4.0)).child(
+                    secondary_button("bot-new-child", l.s("bots.new_child"), ControlSize::Sm)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_modal(ActiveModal::NewAgent, window, cx);
+                            this.new_agent_parent = Some(pid.clone());
+                        })),
+                ),
+            );
         }
         if a.is_temp() {
             let id = a.id.clone();

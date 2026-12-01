@@ -1433,12 +1433,30 @@ fn resolve_bot_working_dir(
         {
             return Some(s.cwd.clone());
         }
-        if let Ok(bindings) = store.list_agent_bindings(&l.agent_id)
-            && let Some(dir_b) = bindings
+        // Its own folder, else the nearest parent's (a new child FULI Bot has none yet).
+        let mut chain = vec![l.agent_id.clone()];
+        chain.extend(
+            store
+                .agent_ancestors(&l.agent_id)
+                .unwrap_or_default()
                 .into_iter()
-                .find(|b| b.kind == BindingKind::DirPath)
-        {
-            return Some(dir_b.canonical_key);
+                .map(|a| a.id),
+        );
+        for id in chain {
+            if let Ok(bindings) = store.list_agent_bindings(&id)
+                && let Some(dir_b) = bindings
+                    .into_iter()
+                    .find(|b| b.kind == BindingKind::DirPath)
+            {
+                return Some(dir_b.canonical_key);
+            }
+            if id != l.agent_id
+                && let Some(s) = store.list_sessions(200).unwrap_or_default().into_iter().find(
+                    |s| s.agent_id.as_deref() == Some(id.as_str()) && !s.cwd.trim().is_empty(),
+                )
+            {
+                return Some(s.cwd);
+            }
         }
     }
     None

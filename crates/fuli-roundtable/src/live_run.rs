@@ -324,10 +324,16 @@ fn run_streaming(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(dir) = cwd.filter(|s| !s.trim().is_empty())
-        && Path::new(dir).is_dir()
-    {
-        cmd.current_dir(dir);
+    // Never in the daemon's own folder: no project folder means an empty scratch folder.
+    match cwd.filter(|s| !s.trim().is_empty() && Path::new(s).is_dir()) {
+        Some(dir) => {
+            cmd.current_dir(dir);
+        }
+        None => {
+            let scratch = std::env::temp_dir().join("fuli-roundtable-readonly");
+            let _ = std::fs::create_dir_all(&scratch);
+            cmd.current_dir(scratch);
+        }
     }
     let mut child = cmd.spawn().map_err(|e| format!("spawn_failed:{e}"))?;
 

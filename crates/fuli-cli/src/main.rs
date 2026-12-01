@@ -914,7 +914,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "list_idle_temp_bots",
     "resolve_context",
     "list_workstreams",
-    "resume_workstream",
     "search_knowledge",
     "get_knowledge_item",
     "query_portfolio_summary",
@@ -922,7 +921,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "get_settings",
     "run_doctor",
     "explain_last_error",
-    "run_dreaming",
     "check_outbox",
     "list_agents",
 ];
@@ -1236,7 +1234,7 @@ fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "run_dreaming",
-            "description": "Scan confirmed knowledge and rules for duplicates, stale items, conflicts and promotion candidates. Only reports suggestions; changes nothing.",
+            "description": "Scan confirmed knowledge and rules for duplicates, stale items, conflicts and promotion candidates, and propose links between projects whose knowledge keeps naming each other. Proposed links stay dashed and unused until the person confirms them; nothing else changes.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {

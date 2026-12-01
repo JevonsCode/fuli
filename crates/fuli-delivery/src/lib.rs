@@ -419,7 +419,7 @@ pub fn compute_entry_delivery_opts(
         })?;
     }
 
-    // Other sessions of this Bot: what they were asked and answered in the last hours.
+    // Other sessions of this Bot: the latest things they were asked and answered (no time limit).
     let mut recent_turns = Vec::new();
     if let Some(ref aid) = matched_agent_id {
         let delivered =

@@ -9,6 +9,7 @@ nav.inspector = AI 收到过什么
 
 # ── 通用按钮 ──
 common.search = 搜索
+common.saved = 已保存
 common.clear = 清空
 common.save = 保存
 common.cancel = 取消
@@ -162,6 +163,10 @@ concierge.session_new = 开个新对话
 concierge.session_toggle_hint = 点一下换成另一种
 concierge.cli_missing_short = 电脑上没找到它，会先把话留着
 concierge.which_project = 交给哪个项目？
+concierge.brain_setting = 大管家用谁来想
+concierge.brain_setting_hint = 你对大管家说一句话，它先用这个客户端读一遍，再决定交给哪个项目。选「只用规则」就按关键词和最近的会话来猜。
+concierge.brain_auto = 自动
+concierge.brain_off = 只用规则
 concierge.brain_decides = 大管家（用 {client}）会读完这句话，再决定交给哪个项目、接着哪个会话
 concierge.pick_myself = 我自己选
 concierge.other_project = 其他…
@@ -548,6 +553,8 @@ concierge.install_first = 装好之后就能选
 concierge.send = 发送
 concierge.runtime_tip = 用哪个客户端和模型
 bots.family = 上级和下级
+bots.new_child = 新建下级
+bots.idle_hint = 一周没有新动静了，可以收起：把有用的内容交给上级。
 bots.parent = 上级
 bots.children = 下级
 bots.make_long = 改成长期

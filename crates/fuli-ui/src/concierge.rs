@@ -973,6 +973,66 @@ impl FuliAppView {
             .into_any_element()
     }
 
+    /// Settings: which client the concierge thinks with, or rules only.
+    pub(crate) fn render_concierge_brain_setting(&self, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.locale();
+        let current = self.status.data.concierge_brain.clone();
+        let mut options = div().flex().flex_wrap().gap(px(6.0));
+        let choices: [(&'static str, String); 5] = [
+            ("auto", l.s("concierge.brain_auto").to_string()),
+            ("claude-code", client_label(l, "claude-code").to_string()),
+            ("codex", client_label(l, "codex").to_string()),
+            ("opencode", client_label(l, "opencode").to_string()),
+            ("off", l.s("concierge.brain_off").to_string()),
+        ];
+        for (value, label) in choices {
+            let on = current == value;
+            options = options.child(
+                div()
+                    .id(SharedString::from(format!("brain-opt-{value}")))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(layout::radius_pill())
+                    .border_1()
+                    .cursor_pointer()
+                    .border_color(if on { colors::ink() } else { colors::border() })
+                    .bg(if on { colors::ink() } else { colors::surface() })
+                    .text_color(if on { colors::surface() } else { colors::ink() })
+                    .text_size(typography::meta_size())
+                    .hover(|st| st.opacity(0.85))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_action(
+                            "update_setting",
+                            json!({ "key": "concierge_brain", "value": value }),
+                            this.locale().s("common.saved"),
+                            cx,
+                        );
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .py(px(8.0))
+            .child(
+                div()
+                    .text_size(typography::control_size())
+                    .font_weight(typography::WEIGHT_MEDIUM)
+                    .text_color(colors::ink())
+                    .child(l.s("concierge.brain_setting")),
+            )
+            .child(
+                div()
+                    .text_size(typography::meta_size())
+                    .text_color(colors::muted())
+                    .child(l.s("concierge.brain_setting_hint")),
+            )
+            .child(options)
+            .into_any_element()
+    }
+
     fn render_concierge_main_stage(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let l = self.locale();
         let data = &self.status.data;
