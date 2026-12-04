@@ -9,8 +9,7 @@ use serde_json::{Value, json};
 
 use fuli_domain::{
     ApplyDecision, EvidenceBasis, HabitAspect, HabitClass, KNOWLEDGE_BODY_SOFT_LIMIT_CHARS,
-    KnowledgeKind, Proposal, ProposalOp, ProposalStatus, QuoteRef, TargetKind, contains_secret,
-    new_id, now_rfc3339,
+    KnowledgeKind, ProposalOp, QuoteRef, TargetKind, contains_secret,
 };
 
 use crate::ops::{MODEL_OPS, RawOp};
@@ -359,33 +358,6 @@ impl CheckedOp {
     pub fn verified_quotes(&self) -> usize {
         self.quotes.len()
     }
-
-    /// The proposal to store. `project_id` is the batch's project; a global operation
-    /// carries none. It starts as pending; applying it is the store's job.
-    pub fn into_proposal(self, project_id: Option<&str>, tidy_run_id: &str) -> Proposal {
-        Proposal {
-            id: new_id(),
-            op: self.op,
-            project_id: if self.is_global {
-                None
-            } else {
-                project_id.map(str::to_string)
-            },
-            payload: self.payload,
-            quotes: self.quotes,
-            basis: self.basis,
-            reason: self.reason,
-            source: "tidy".into(),
-            tidy_run_id: Some(tidy_run_id.to_string()),
-            status: ProposalStatus::Pending,
-            auto_applied: false,
-            applied_kind: None,
-            applied_id: None,
-            decided_by: String::new(),
-            created_at: now_rfc3339(),
-            decided_at: None,
-        }
-    }
 }
 
 /// Whether a checked operation may apply without the person, under their policy.
@@ -620,11 +592,6 @@ mod tests {
             decide(&op, ApplyPolicy::AutoRoutine),
             ApplyDecision::AskPerson
         );
-        let proposal = op.into_proposal(Some("p1"), "run-1");
-        assert_eq!(proposal.project_id, None);
-        assert_eq!(proposal.source, "tidy");
-        assert_eq!(proposal.status, ProposalStatus::Pending);
-        assert_eq!(proposal.tidy_run_id.as_deref(), Some("run-1"));
     }
 
     #[test]

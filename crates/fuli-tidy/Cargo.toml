@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 fuli-domain.workspace = true
 fuli-llm.workspace = true
+fuli-store.workspace = true
+thiserror.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

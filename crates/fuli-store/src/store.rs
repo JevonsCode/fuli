@@ -103,20 +103,26 @@ impl Store {
     }
 
     /// Runs `work` inside one transaction: everything it wrote is kept, or nothing is.
-    /// Called while a transaction is already open, it joins that one, so a caller can wrap
-    /// several multi-step writes into a single all-or-nothing change.
+    /// Called while a transaction is already open, it becomes a step of that one: a step
+    /// that fails takes back only its own writes, and the caller decides whether to go on.
     pub fn in_transaction<T>(&self, work: impl FnOnce(&Self) -> StoreResult<T>) -> StoreResult<T> {
-        if !self.conn.is_autocommit() {
-            return work(self);
-        }
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let (begin, keep, undo) = if self.conn.is_autocommit() {
+            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+        } else {
+            (
+                "SAVEPOINT fuli_step",
+                "RELEASE fuli_step",
+                "ROLLBACK TO fuli_step; RELEASE fuli_step",
+            )
+        };
+        self.conn.execute_batch(begin)?;
         match work(self) {
             Ok(value) => {
-                self.conn.execute_batch("COMMIT")?;
+                self.conn.execute_batch(keep)?;
                 Ok(value)
             }
             Err(err) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
+                let _ = self.conn.execute_batch(undo);
                 Err(err)
             }
         }
@@ -276,27 +282,34 @@ mod tests {
     }
 
     #[test]
-    fn a_transaction_inside_a_transaction_shares_its_fate() {
+    fn a_failed_step_takes_back_only_itself_and_a_failed_whole_takes_back_everything() {
         let store = Store::open_in_memory().unwrap();
-        let result: StoreResult<()> = store.in_transaction(|outer| {
-            outer.in_transaction(|inner| inner.set_setting("a", "1"))?;
-            assert_eq!(outer.get_setting("a")?.as_deref(), Some("1"));
-            Err(StoreError::InvalidInput("the outer step failed".into()))
-        });
-        assert!(result.is_err());
-        assert_eq!(
-            store.get_setting("a").unwrap(),
-            None,
-            "the inner write went with it"
-        );
-
+        // The outer change goes on after one of its steps failed.
         store
             .in_transaction(|outer| {
-                outer.in_transaction(|inner| inner.set_setting("a", "2"))?;
-                outer.set_setting("b", "3")
+                outer.set_setting("kept", "1")?;
+                let step: StoreResult<()> = outer.in_transaction(|inner| {
+                    inner.set_setting("lost", "1")?;
+                    Err(StoreError::InvalidInput("this step failed".into()))
+                });
+                assert!(step.is_err());
+                assert_eq!(outer.get_setting("lost")?, None);
+                outer.in_transaction(|inner| inner.set_setting("also_kept", "1"))
             })
             .unwrap();
-        assert_eq!(store.get_setting("a").unwrap().as_deref(), Some("2"));
-        assert_eq!(store.get_setting("b").unwrap().as_deref(), Some("3"));
+        assert_eq!(store.get_setting("kept").unwrap().as_deref(), Some("1"));
+        assert_eq!(
+            store.get_setting("also_kept").unwrap().as_deref(),
+            Some("1")
+        );
+        assert_eq!(store.get_setting("lost").unwrap(), None);
+
+        // A step that succeeded still goes when the whole fails.
+        let whole: StoreResult<()> = store.in_transaction(|outer| {
+            outer.in_transaction(|inner| inner.set_setting("step", "1"))?;
+            Err(StoreError::InvalidInput("the whole failed".into()))
+        });
+        assert!(whole.is_err());
+        assert_eq!(store.get_setting("step").unwrap(), None);
     }
 }

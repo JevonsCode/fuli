@@ -40,6 +40,9 @@ pub struct TidyRunResult {
     pub tokens_out: i64,
     pub status: TidyStatus,
     pub note: String,
+    /// The model that answered, when the source reported it; empty keeps what was recorded
+    /// at the start.
+    pub model: String,
 }
 
 impl Store {
@@ -70,7 +73,7 @@ impl Store {
         let changed = self.conn.execute(
             "UPDATE tidy_runs SET episodes_seen = ?2, proposals_made = ?3, auto_applied = ?4,
                  rejected_by_checks = ?5, tokens_in = ?6, tokens_out = ?7, status = ?8, note = ?9,
-                 ended_at = ?10
+                 ended_at = ?10, model = CASE WHEN ?11 = '' THEN model ELSE ?11 END
              WHERE id = ?1",
             params![
                 id,
@@ -82,7 +85,8 @@ impl Store {
                 result.tokens_out,
                 result.status.as_str(),
                 result.note.trim(),
-                now_rfc3339()
+                now_rfc3339(),
+                result.model.trim(),
             ],
         )?;
         require_changed(changed, "tidy run", id)?;
@@ -146,6 +150,7 @@ mod tests {
                     tokens_out: 120,
                     status: TidyStatus::Done,
                     note: "three ideas".into(),
+                    model: "small-model".into(),
                 },
             )
             .unwrap();
@@ -159,6 +164,7 @@ mod tests {
         let missing = TidyRunResult {
             status: TidyStatus::Failed,
             note: String::new(),
+            model: String::new(),
             ..done_counts()
         };
         assert!(matches!(
@@ -177,6 +183,7 @@ mod tests {
             tokens_out: 0,
             status: TidyStatus::Done,
             note: String::new(),
+            model: String::new(),
         }
     }
 }
