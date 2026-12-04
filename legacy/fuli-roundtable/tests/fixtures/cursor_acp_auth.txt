@@ -1,4 +1,0 @@
->> {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}, "clientInfo": {"name": "fuli", "version": "0.1"}}}
-<< {"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": false, "promptCapabilities": {"image": true}}, "authMethods": [{"id": "cursor_login", "name": "Cursor Login", "description": "Authenticate using existing Cursor login credentials. Run 'agent login' first if not logged in."}]}}
->> {"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": "/tmp/fuli-proto/w-cu", "mcpServers": []}}
-<< {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "Authentication required", "data": {"message": "Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'."}}}
