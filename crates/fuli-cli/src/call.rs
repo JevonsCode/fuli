@@ -51,7 +51,7 @@ mod tests {
 
     use super::*;
     use crate::daemon_link::testing::FakeDaemon;
-    use crate::lang::Lang;
+    use fuli_domain::lang::Lang;
 
     fn caller() -> Caller {
         Caller {

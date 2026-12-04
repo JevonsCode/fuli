@@ -20,6 +20,11 @@ pub const TIDY_TIMEOUT_SECS: &str = "tidy.timeout_secs";
 pub const TIDY_BACKOFF_UNTIL: &str = "tidy.backoff_until";
 /// `tidy.opt_in.<client>` = the person allowed tidying to run in that client.
 pub const TIDY_OPT_IN_PREFIX: &str = "tidy.opt_in.";
+pub const WAKE_ENABLED: &str = "wake.enabled";
+pub const WAKE_CLIENT: &str = "wake.client";
+pub const WAKE_TIMEOUT_SECS: &str = "wake.timeout_secs";
+pub const WAKE_MAX_PER_DAY: &str = "wake.max_per_day";
+pub const SOURCES_REFRESH_MINUTES: &str = "sources.refresh_minutes";
 pub const MODEL_BASE_URL: &str = "model.base_url";
 pub const MODEL_NAME: &str = "model.name";
 pub const MODEL_API_KEY: &str = "model.api_key";
@@ -102,6 +107,31 @@ pub const KNOWN: &[Known] = &[
         default: "120",
         about: "Give up on one run after this many seconds.",
     },
+    Known {
+        key: WAKE_ENABLED,
+        default: "true",
+        about: "Let a bot's message wake another bot by starting its client in the background.",
+    },
+    Known {
+        key: WAKE_CLIENT,
+        default: "",
+        about: "The client to wake bots in when a bot has none of its own. Empty: where the bot last worked.",
+    },
+    Known {
+        key: WAKE_TIMEOUT_SECS,
+        default: "600",
+        about: "Stop a woken bot that has not answered after this many seconds.",
+    },
+    Known {
+        key: WAKE_MAX_PER_DAY,
+        default: "30",
+        about: "Wakes per day at most.",
+    },
+    Known {
+        key: SOURCES_REFRESH_MINUTES,
+        default: "30",
+        about: "Read connected folders and repos again after this many minutes. 0: only when asked.",
+    },
 ];
 
 /// A value that must never be shown, logged or returned.
@@ -125,8 +155,27 @@ pub fn flag(store: &Store, key: &str, default: bool) -> StoreResult<bool> {
     })
 }
 
-fn number<T: std::str::FromStr>(store: &Store, key: &str, default: T) -> StoreResult<T> {
+pub(crate) fn number<T: std::str::FromStr>(store: &Store, key: &str, default: T) -> StoreResult<T> {
     Ok(text(store, key)?.parse().unwrap_or(default))
+}
+
+/// How waking is set up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeSettings {
+    pub enabled: bool,
+    /// The client for bots that have none of their own; empty = FULI picks.
+    pub client: String,
+    pub timeout: std::time::Duration,
+    pub max_per_day: usize,
+}
+
+pub fn wake_settings(store: &Store) -> StoreResult<WakeSettings> {
+    Ok(WakeSettings {
+        enabled: flag(store, WAKE_ENABLED, true)?,
+        client: text(store, WAKE_CLIENT)?,
+        timeout: std::time::Duration::from_secs(number(store, WAKE_TIMEOUT_SECS, 600u64)?.max(30)),
+        max_per_day: number(store, WAKE_MAX_PER_DAY, 30)?,
+    })
 }
 
 /// The tidying settings as the person left them.
@@ -170,6 +219,32 @@ mod tests {
         assert_eq!(read.caps.min_new_turns, 9);
         assert_eq!(read.caps.idle_minutes, TidyCaps::default().idle_minutes);
         assert!(!flag(&store, TIDY_ENABLED, true).unwrap());
+    }
+
+    #[test]
+    fn waking_has_its_defaults_and_reads_what_was_set() {
+        let store = Store::open_in_memory().unwrap();
+        let unset = wake_settings(&store).unwrap();
+        let default_of = |key: &str| KNOWN.iter().find(|k| k.key == key).unwrap().default;
+        assert!(unset.enabled && default_of(WAKE_ENABLED) == "true");
+        assert_eq!(
+            unset.timeout.as_secs().to_string(),
+            default_of(WAKE_TIMEOUT_SECS)
+        );
+        assert_eq!(unset.max_per_day.to_string(), default_of(WAKE_MAX_PER_DAY));
+        assert_eq!(unset.client, default_of(WAKE_CLIENT));
+
+        store.set_setting(WAKE_ENABLED, "no").unwrap();
+        store.set_setting(WAKE_TIMEOUT_SECS, "5").unwrap();
+        store.set_setting(WAKE_CLIENT, " codex ").unwrap();
+        let set = wake_settings(&store).unwrap();
+        assert!(!set.enabled);
+        assert_eq!(
+            set.timeout.as_secs(),
+            30,
+            "never so short that no client can answer"
+        );
+        assert_eq!(set.client, "codex");
     }
 
     #[test]

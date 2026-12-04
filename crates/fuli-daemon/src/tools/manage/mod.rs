@@ -8,9 +8,11 @@ use crate::settings;
 
 mod bots;
 mod memory;
+mod past;
 mod projects;
 mod proposals;
 mod records;
+mod sources;
 mod system;
 
 /// Who may run an action.
@@ -39,7 +41,9 @@ fn all() -> impl Iterator<Item = &'static Action> {
         .chain(bots::ACTIONS)
         .chain(proposals::ACTIONS)
         .chain(memory::ACTIONS)
+        .chain(past::ACTIONS)
         .chain(records::ACTIONS)
+        .chain(sources::ACTIONS)
         .chain(system::ACTIONS)
 }
 
@@ -108,17 +112,22 @@ fn help(about: Option<&str>) -> Outcome {
     outcome
 }
 
-/// A copy of a call's arguments that is safe to log: a secret setting's value is left out.
+/// A copy of a call's arguments that is safe to log: a secret setting's value and an
+/// outside source's token are left out.
 pub fn without_secrets(arguments: &Value) -> Value {
-    let key = arguments
-        .get("args")
-        .map(|a| args::text(a, "key"))
-        .unwrap_or("");
-    if !settings::is_secret(key) {
+    let action_args = arguments.get("args");
+    let secret_setting = settings::is_secret(action_args.map_or("", |a| args::text(a, "key")));
+    let token = action_args.is_some_and(|a| a.get("token").is_some());
+    if !secret_setting && !token {
         return arguments.clone();
     }
     let mut safe = arguments.clone();
-    safe["args"]["value"] = json!(fuli_domain::REDACTED);
+    if secret_setting {
+        safe["args"]["value"] = json!(fuli_domain::REDACTED);
+    }
+    if token {
+        safe["args"]["token"] = json!(fuli_domain::REDACTED);
+    }
     safe
 }
 
@@ -206,5 +215,11 @@ mod tests {
         let plain =
             json!({"action": "settings.set", "args": {"key": "tidy.policy", "value": "ask_all"}});
         assert_eq!(without_secrets(&plain), plain);
+        let token = without_secrets(&json!({
+            "action": "source.set_token",
+            "args": {"source": "团队 Wiki", "token": "made-up-token"},
+        }));
+        assert_eq!(token["args"]["token"], fuli_domain::REDACTED);
+        assert_eq!(token["args"]["source"], "团队 Wiki");
     }
 }

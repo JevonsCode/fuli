@@ -41,6 +41,13 @@ pub const ACTIONS: &[Action] = &[
         run: reject,
     },
     Action {
+        name: "proposal.reopen",
+        tier: Tier::Write,
+        about: "Let a turned-down suggestion wait for the person again.",
+        args: "id",
+        run: reopen,
+    },
+    Action {
         name: "proposal.undo",
         tier: Tier::Write,
         about: "Take back a suggestion that was put into effect.",
@@ -116,6 +123,15 @@ fn reject(env: &Env<'_>, a: &Value) -> ToolResult {
     Ok(Outcome::noted(
         json!({ "id": rejected.id, "status": rejected.status }),
         format!("{} rejected", rejected.op),
+    ))
+}
+
+fn reopen(env: &Env<'_>, a: &Value) -> ToolResult {
+    let id = args::required(a, "id")?;
+    let waiting = env.store.reopen_proposal(id)?;
+    Ok(Outcome::noted(
+        json!({ "id": waiting.id, "status": waiting.status }),
+        format!("{} waits again", waiting.op),
     ))
 }
 
@@ -199,5 +215,16 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(code, "invalid", "only what is in effect can be taken back");
+
+        // Turning one down can be taken back too: it waits again.
+        let reopened = window_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "proposal.reopen", "args": {"id": second}}),
+        )
+        .unwrap();
+        assert_eq!(reopened["status"], "pending");
+        let waiting = window_call(&app, TOOL_MANAGE, json!({"action": "proposal.list"})).unwrap();
+        assert_eq!(waiting["proposals"][0]["id"], reopened["id"]);
     }
 }

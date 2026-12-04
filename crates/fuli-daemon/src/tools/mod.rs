@@ -16,6 +16,8 @@ use fuli_store::{Store, StoreError};
 use crate::app::App;
 use crate::calls::{self, CallNote, clip_chars};
 use crate::context::{self, Ctx};
+use crate::live_sources::{self, LiveAnswer};
+use crate::past_sessions;
 
 pub mod args;
 pub mod board;
@@ -116,6 +118,12 @@ pub struct Env<'a> {
     pub ctx: &'a Ctx,
     pub args: &'a Value,
     pub source: Source,
+    /// The chain of calls this one belongs to.
+    pub trace: &'a TraceCtx,
+    /// What outside sources that are asked live said, when this lookup named them.
+    pub live: Option<&'a LiveAnswer>,
+    /// The past sessions found, when this call asked for them.
+    pub past: Option<&'a Result<Value, String>>,
 }
 
 /// What a tool did, beyond its answer, for the log.
@@ -166,7 +174,14 @@ pub fn call(app: &App, call: ToolCall) -> IpcResponse {
         };
     }
 
+    // Outside the database and possibly slow, so done before the database is taken: a slow
+    // source or a first read of the clients' folders must not hold up other calls.
+    let live = live_sources::ask(app, &call, source);
+    let past = past_sessions::find(app, &call, source);
     let store = app.store();
+    if let Some(live) = &live {
+        live.record(&store);
+    }
     let ctx = match context::resolve(
         app,
         &store,
@@ -183,6 +198,9 @@ pub fn call(app: &App, call: ToolCall) -> IpcResponse {
         ctx: &ctx,
         args: &call.arguments,
         source,
+        trace: &call.trace,
+        live: live.as_ref(),
+        past: past.as_ref(),
     };
     let result = match call.tool.as_str() {
         TOOL_START => start::run(&env),

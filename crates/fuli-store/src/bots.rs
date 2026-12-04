@@ -387,7 +387,7 @@ impl Store {
         let Some(data_dir) = self.data_dir() else {
             return Ok(None);
         };
-        let dir = data_dir.join("bots").join(bot_id);
+        let dir = fuli_domain::paths::bot_dir(&data_dir, bot_id);
         std::fs::create_dir_all(&dir)?;
         Ok(Some(dir))
     }

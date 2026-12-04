@@ -4,15 +4,20 @@
 //! 0, prints nothing else on stdout, and when the service is down it leaves the event in the
 //! spool folder and moves on.
 
-use std::io::Write;
+use std::io::{self, Write};
+use std::time::Duration;
 
 use fuli_clients::registry;
 use fuli_domain::paths::{is_inside_sandbox, spool_dir};
 use fuli_domain::{new_id, now_rfc3339};
-use fuli_ipc::{IpcRequest, IpcResponse, TraceCtx, send_request, spool};
+use fuli_ipc::{IpcRequest, IpcResponse, TraceCtx, send_request_within, spool};
 
 use crate::context::Context;
 use crate::daemon_ctl::{self, StartError};
+
+/// The longest a client is ever made to wait for the service. A normal answer takes a few
+/// milliseconds; past this the turn goes on without FULI's lines and the event is kept.
+const SERVICE_WAIT: Duration = Duration::from_millis(1500);
 
 /// One hook call as the process received it.
 pub struct HookInput<'a> {
@@ -79,7 +84,7 @@ pub fn run(
         trace: TraceCtx::from_env(),
         received_at: now_rfc3339(),
     };
-    match send_request(&ctx.ipc_name, &request) {
+    match send_request_within(&ctx.ipc_name, &request, SERVICE_WAIT) {
         Ok(IpcResponse::HookReply { inject, .. }) => {
             if let Some(text) = inject.filter(|t| !t.trim().is_empty()) {
                 let _ = out.write_all(hooks.render_injection(&text).as_bytes());
@@ -91,22 +96,33 @@ pub fn run(
             debug(ctx, err, &format!("service answered {other:?}"));
             HookOutcome::Delivered
         }
+        // The service is there but slow. It may still take this event, so the copy kept
+        // here carries the same id: the service records an id once.
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            debug(ctx, err, &format!("service too slow: {e}"));
+            keep_for_later(ctx, &request, err)
+        }
         Err(e) => {
             debug(ctx, err, &format!("service not reached: {e}"));
-            spool_and_wake(ctx, &request, err)
+            let outcome = keep_for_later(ctx, &request, err);
+            start_service(ctx, err);
+            outcome
         }
     }
 }
 
-/// Keeps the event for later and starts the service without waiting for it.
-fn spool_and_wake(ctx: &Context, request: &IpcRequest, err: &mut dyn Write) -> HookOutcome {
-    let outcome = match spool::write_event(&spool_dir(&ctx.data_dir), request) {
+fn keep_for_later(ctx: &Context, request: &IpcRequest, err: &mut dyn Write) -> HookOutcome {
+    match spool::write_event(&spool_dir(&ctx.data_dir), request) {
         Ok(_) => HookOutcome::Spooled,
         Err(e) => {
             debug(ctx, err, &format!("spool not written: {e}"));
             HookOutcome::Lost
         }
-    };
+    }
+}
+
+/// Starts the service without waiting for it.
+fn start_service(ctx: &Context, err: &mut dyn Write) {
     match daemon_ctl::spawn_detached(ctx) {
         Ok(()) => {}
         Err(StartError::Missing(path)) => debug(
@@ -120,7 +136,6 @@ fn spool_and_wake(ctx: &Context, request: &IpcRequest, err: &mut dyn Write) -> H
             &format!("could not start {}: {e}", path.display()),
         ),
     }
-    outcome
 }
 
 fn debug(ctx: &Context, err: &mut dyn Write, message: &str) {
@@ -235,6 +250,42 @@ mod tests {
             panic!("not a hook request")
         };
         assert_eq!(event["prompt"], "what did we decide about the pipe?");
+    }
+
+    #[test]
+    fn a_service_that_does_not_answer_holds_the_client_only_briefly() {
+        let data = TempDir::new("hook-slow");
+        let mut ctx = context("hook-slow", data.path());
+        ctx.debug = true;
+        let listener = bind_listener(&ctx.ipc_name).expect("bind");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let mut stream = listener.incoming().next().unwrap().expect("accept");
+            let _: IpcRequest = read_frame(&mut stream).expect("read");
+            let _ = held.recv();
+        });
+
+        let payload = claude_prompt();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let started = std::time::Instant::now();
+        let outcome = run(
+            &ctx,
+            &input("claude-code", "prompt", &payload),
+            &mut out,
+            &mut err,
+        );
+        assert!(started.elapsed() < SERVICE_WAIT + Duration::from_secs(2));
+        assert_eq!(outcome, HookOutcome::Spooled);
+        assert!(out.is_empty());
+        let said = String::from_utf8(err).unwrap();
+        assert!(said.contains("too slow"), "{said}");
+        // A slow service is still a running one: no second one is started.
+        assert!(!said.contains("service program missing"), "{said}");
+        assert_eq!(spool::pending(&spool_dir(data.path())).unwrap().len(), 1);
+
+        release.send(()).unwrap();
+        server.join().unwrap();
+        cleanup_endpoint(&ctx.ipc_name);
     }
 
     #[test]

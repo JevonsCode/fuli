@@ -88,8 +88,8 @@ Run it after changing the brand and commit the pictures with it.
 2x, the size the tray icon has always had, and the native Windows tray size. The plate fills the canvas
 and the mark fills most of the plate, so the icon does not shrink inside padding.
 `png/tray/fuli-tray-32-busy.rgba` holds 8 frames back to back in which the three bars rise and fall in
-a staggered wave; `fuli-context` plays them at 120 ms a frame while an AI client is calling FULI, then
+a staggered wave; `fuli-daemon` plays them at 120 ms a frame while an AI client is calling FULI, then
 returns to the still icon. `png/tray/fuli-tray-32-attention.{rgba,png}` is the still icon with an amber dot in the top-right corner, shown while knowledge, rules or workflows wait for the person or rules conflict (re-counted every 5 s). The `.rgba` files are straight RGBA, top row first, embedded by
-`fuli-context` so the daemon needs no image decoder. Regenerate them with
+`fuli-daemon` so the daemon needs no image decoder. Regenerate them with
 `swiftc -O brand/scripts/render-tray.swift -o /tmp/render-tray && /tmp/render-tray brand/svg/mark/fuli-mark-micro-color.svg brand/png/tray 8`
 (then delete the `*-busy-N.png` previews) Regenerate them whenever the micro mark changes.

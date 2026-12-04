@@ -1,0 +1,14 @@
+[package]
+name = "fuli-wake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Waking a bot = starting its client. No database here: the background service hands
+# over what to run and stores what comes back.
+[dependencies]
+fuli-clients.workspace = true
+fuli-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
+use fuli_connectors::{KeyringSecrets, MemorySecrets, SecretStore};
 use fuli_domain::paths;
 use fuli_ipc::{IpcRequest, IpcResponse};
 use fuli_store::{Store, StoreResult};
@@ -15,20 +16,39 @@ use crate::entry::EntryMemo;
 use crate::scheduler::TidyRequest;
 use crate::tools::ToolCall;
 use crate::ui_process::UiProcess;
+use crate::waking::{ActiveWake, Waker};
 use crate::{git_remote, hooks, memory_probe, tools};
+
+/// How long after a client's last use FULI still counts as "in use" (the tray's bars
+/// keep moving this long, so a quick call is seen at all).
+const BUSY_FOR: Duration = Duration::from_millis(1500);
 
 pub struct App {
     store: Mutex<Store>,
     data_dir: PathBuf,
     db_path: Option<PathBuf>,
+    /// The person's home folder, where their AI clients keep their own files.
+    home: PathBuf,
     started: Instant,
-    shutdown: AtomicBool,
+    shutdown: Arc<AtomicBool>,
+    /// Milliseconds after `started` when a client last used FULI; 0 = not yet.
+    last_use_ms: AtomicU64,
     /// `origin` per folder. Read once: the file does not change while someone works there
     /// often enough to matter, and a restart refreshes it.
     remotes: Mutex<HashMap<String, Option<String>>>,
     entry_memos: Mutex<HashMap<String, EntryMemo>>,
     tidy_requests: Mutex<Option<Sender<TidyRequest>>>,
     ui: Mutex<UiProcess>,
+    /// This service as others share it, once it is shared: a wake runs on its own thread
+    /// and needs the service to outlive the call that asked for it.
+    me: OnceLock<Weak<App>>,
+    waker: Mutex<Option<Arc<dyn Waker>>>,
+    /// Bots FULI woke that are still at work.
+    wakes: Mutex<Vec<ActiveWake>>,
+    /// Where the secrets of outside sources are kept: the system keychain, or memory in tests.
+    secrets: Arc<dyn SecretStore>,
+    /// How each browser sign-in to an outside source is going, by its id.
+    source_logins: Mutex<HashMap<String, serde_json::Value>>,
 }
 
 impl App {
@@ -36,26 +56,89 @@ impl App {
     pub fn open(data_dir: &Path) -> StoreResult<Self> {
         let db_path = paths::db_path(data_dir);
         let store = Store::open_path(&db_path)?;
-        Ok(Self::with_store(store, data_dir, Some(db_path)))
+        Ok(Self::with_store(
+            store,
+            data_dir,
+            Some(db_path),
+            fuli_clients::process::home_dir(),
+            Arc::new(KeyringSecrets),
+        ))
     }
 
     /// A service over a database that lives only in memory. For tests.
     pub fn in_memory(data_dir: &Path) -> StoreResult<Self> {
-        Ok(Self::with_store(Store::open_in_memory()?, data_dir, None))
+        // A home of its own, so a test never looks into the real one.
+        Ok(Self::with_store(
+            Store::open_in_memory()?,
+            data_dir,
+            None,
+            data_dir.join("home"),
+            Arc::new(MemorySecrets::default()),
+        ))
     }
 
-    fn with_store(store: Store, data_dir: &Path, db_path: Option<PathBuf>) -> Self {
+    fn with_store(
+        store: Store,
+        data_dir: &Path,
+        db_path: Option<PathBuf>,
+        home: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Self {
         Self {
             store: Mutex::new(store),
             data_dir: data_dir.to_path_buf(),
             db_path,
+            home,
             started: Instant::now(),
-            shutdown: AtomicBool::new(false),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            last_use_ms: AtomicU64::new(0),
             remotes: Mutex::new(HashMap::new()),
             entry_memos: Mutex::new(HashMap::new()),
             tidy_requests: Mutex::new(None),
             ui: Mutex::new(UiProcess::default()),
+            me: OnceLock::new(),
+            waker: Mutex::new(None),
+            wakes: Mutex::new(Vec::new()),
+            secrets,
+            source_logins: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Puts the service behind a shared handle its own background work can keep.
+    pub fn into_shared(self) -> Arc<Self> {
+        let shared = Arc::new(self);
+        let _ = shared.me.set(Arc::downgrade(&shared));
+        shared
+    }
+
+    /// The shared handle, when the service was shared (see [`App::into_shared`]).
+    pub(crate) fn shared(&self) -> Option<Arc<App>> {
+        self.me.get().and_then(Weak::upgrade)
+    }
+
+    /// Lets this service wake bots through `waker`.
+    pub fn set_waker(&self, waker: Arc<dyn Waker>) {
+        *lock(&self.waker) = Some(waker);
+    }
+
+    pub(crate) fn waker(&self) -> Option<Arc<dyn Waker>> {
+        lock(&self.waker).clone()
+    }
+
+    pub(crate) fn wakes(&self) -> MutexGuard<'_, Vec<ActiveWake>> {
+        lock(&self.wakes)
+    }
+
+    pub(crate) fn secrets(&self) -> Arc<dyn SecretStore> {
+        self.secrets.clone()
+    }
+
+    pub(crate) fn set_source_login(&self, login_id: &str, state: serde_json::Value) {
+        lock(&self.source_logins).insert(login_id.to_string(), state);
+    }
+
+    pub(crate) fn source_login(&self, login_id: &str) -> Option<serde_json::Value> {
+        lock(&self.source_logins).get(login_id).cloned()
     }
 
     /// The database. Held for one request at a time; never across a wait.
@@ -67,6 +150,10 @@ impl App {
         &self.data_dir
     }
 
+    pub(crate) fn home(&self) -> &Path {
+        &self.home
+    }
+
     /// `None` when the database lives only in memory.
     pub fn db_path(&self) -> Option<&Path> {
         self.db_path.as_deref()
@@ -76,8 +163,32 @@ impl App {
         self.shutdown.load(Ordering::SeqCst)
     }
 
+    /// The same answer as [`Self::is_shutting_down`], for work that outlives a borrow of
+    /// the service (a woken client's run).
+    pub(crate) fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        self.shutdown.clone()
+    }
+
     pub fn request_shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+    }
+
+    /// True for a moment after a client used FULI (a hook or a bot's tool call).
+    pub fn is_busy(&self) -> bool {
+        match self.last_use_ms.load(Ordering::Relaxed) {
+            0 => false,
+            at => self.since_start_ms().saturating_sub(at) < BUSY_FOR.as_millis() as u64,
+        }
+    }
+
+    fn note_use(&self) {
+        // Never 0, which means "not yet".
+        self.last_use_ms
+            .store(self.since_start_ms().max(1), Ordering::Relaxed);
+    }
+
+    fn since_start_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
     }
 
     /// The `origin` address of the repository holding `cwd`, if it is in one.
@@ -146,23 +257,32 @@ impl App {
                 event,
                 trace,
                 received_at,
-            } => hooks::handle(self, &event_id, event, &trace, &received_at),
+            } => {
+                self.note_use();
+                hooks::handle(self, &event_id, event, &trace, &received_at)
+            }
             IpcRequest::Tool {
                 tool,
                 arguments,
                 caller,
                 trace,
                 source,
-            } => tools::call(
-                self,
-                ToolCall {
-                    tool,
-                    arguments,
-                    caller,
-                    trace,
-                    source,
-                },
-            ),
+            } => {
+                // The window reading its own pages is not a client at work.
+                if source != fuli_ipc::tools::SOURCE_UI {
+                    self.note_use();
+                }
+                tools::call(
+                    self,
+                    ToolCall {
+                        tool,
+                        arguments,
+                        caller,
+                        trace,
+                        source,
+                    },
+                )
+            }
             IpcRequest::Shutdown => {
                 self.request_shutdown();
                 IpcResponse::Ack

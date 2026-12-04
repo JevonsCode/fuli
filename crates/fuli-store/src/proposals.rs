@@ -173,6 +173,16 @@ impl Store {
         })
     }
 
+    /// A rejected proposal waits for the person again, as if it had not been answered.
+    pub fn reopen_proposal(&self, id: &str) -> StoreResult<Proposal> {
+        self.move_proposal(id, &[ProposalStatus::Rejected], |s| {
+            s.conn.execute(
+                "UPDATE proposals SET status = 'pending', decided_by = '', decided_at = NULL WHERE id = ?1",
+                params![id],
+            )
+        })
+    }
+
     /// Only an applied proposal can be undone. What it applied is kept on the row.
     pub fn mark_proposal_undone(&self, id: &str) -> StoreResult<Proposal> {
         self.move_proposal(id, &[ProposalStatus::Applied], |s| {

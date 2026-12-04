@@ -8,7 +8,7 @@ use fuli_clients::setup_plan::SetupNote;
 use fuli_ipc::UiLifecycleState;
 
 use crate::args::ArgError;
-use crate::lang::Lang;
+use fuli_domain::lang::Lang;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Strings {

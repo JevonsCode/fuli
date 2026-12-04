@@ -31,7 +31,7 @@ mod workflows;
 mod test_support;
 
 pub use bots::BotUpdate;
-pub use calls::CallInput;
+pub use calls::{CallInput, CallResult};
 pub use episodes::{EpisodeStart, WaitingBatch};
 pub use error::{StoreError, StoreResult};
 pub use forget::ForgetReport;

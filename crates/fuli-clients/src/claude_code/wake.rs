@@ -18,7 +18,7 @@ use crate::live::{
     LiveEvent, OptionKind, Out, ProviderAdapter, Step, failed, first_line,
 };
 use crate::policy::{ToolKind, Verdict, looks_like_login_problem, permission_policy};
-use crate::process::clean_model_name;
+use crate::process::{clean_model_name, home_dir};
 
 /// Sent to the model when FULI refuses a step in a read-only run.
 const DENY_READ_ONLY: &str = "This run is read-only; the step was not allowed.";
@@ -63,6 +63,13 @@ impl ProviderAdapter for ClaudeCode {
                 ]
                 .map(String::from),
             );
+            // The person's other tool servers stay out of a read-only run. FULI's own is
+            // kept: it is how a woken bot reads its inbox and answers, and FULI checks
+            // the bot's rights inside each call.
+            let home = req.config_home.clone().unwrap_or_else(home_dir);
+            if let Some(config) = super::setup::fuli_server_config(&home) {
+                args.push(format!("--mcp-config={config}"));
+            }
         }
         if let Some(m) = req.model.as_deref().and_then(clean_model_name) {
             args.push(format!("--model={m}"));
@@ -371,16 +378,62 @@ mod tests {
         }
         assert_eq!(&l.args[..2], ["--resume", "s-1"]);
         assert!(!l.args.iter().any(|a| a == "--fork-session"));
+        let home = crate::testutil::TempDir::new("claude-wake");
         let ro = ClaudeCode.launch(&LaunchRequest {
             prompt: "look".into(),
             session_id: Some("s-1".into()),
             model: Some("--evil".into()),
+            config_home: Some(home.path().to_path_buf()),
             ..Default::default()
         });
         assert!(ro.args.iter().any(|a| a == "--fork-session"));
         assert!(ro.args.iter().any(|a| a == "--permission-mode=plan"));
         assert!(!ro.args.iter().any(|a| a.contains("evil")));
         assert_eq!(ro.login_command.as_deref(), Some("claude"));
+        assert!(
+            !ro.args.iter().any(|a| a.starts_with("--mcp-config")),
+            "nothing to hand over while FULI is not installed in Claude Code"
+        );
+    }
+
+    #[test]
+    fn a_read_only_run_keeps_fulis_own_tool_server_and_no_other() {
+        use crate::setup_plan::MCP_SERVER_KEY;
+        let home = crate::testutil::TempDir::new("claude-wake-mcp");
+        let fuli = json!({ "type": "stdio", "command": "/opt/fuli", "args": ["mcp"] });
+        std::fs::write(
+            super::super::setup::user_config_path(home.path()),
+            json!({ "mcpServers": {
+                MCP_SERVER_KEY: fuli.clone(),
+                "someone-elses": { "type": "stdio", "command": "/opt/other", "args": [] },
+            } })
+            .to_string(),
+        )
+        .unwrap();
+        let launch = |allow_write| {
+            ClaudeCode.launch(&LaunchRequest {
+                prompt: "read your inbox".into(),
+                allow_write,
+                config_home: Some(home.path().to_path_buf()),
+                ..Default::default()
+            })
+        };
+        let ro = launch(false);
+        assert!(ro.args.iter().any(|a| a == "--strict-mcp-config"));
+        let handed = ro
+            .args
+            .iter()
+            .find_map(|a| a.strip_prefix("--mcp-config="))
+            .expect("FULI's server is handed to the read-only run");
+        let handed: Value = serde_json::from_str(handed).unwrap();
+        assert_eq!(handed, json!({ "mcpServers": { MCP_SERVER_KEY: fuli } }));
+        // A run that may write loads the person's own configuration as it is.
+        assert!(
+            !launch(true)
+                .args
+                .iter()
+                .any(|a| a.starts_with("--mcp-config"))
+        );
     }
 
     #[test]

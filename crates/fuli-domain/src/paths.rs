@@ -60,14 +60,37 @@ pub fn sandbox_dir(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join("sandbox")
 }
 
+/// Every bot has a folder of its own to work in when FULI wakes it.
+pub fn bots_dir(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("bots")
+}
+
+pub fn bot_dir(data_dir: &std::path::Path, bot_id: &str) -> PathBuf {
+    bots_dir(data_dir).join(bot_id)
+}
+
+/// The id of the bot whose own folder `cwd` is, or is inside.
+pub fn bot_of_folder(data_dir: &std::path::Path, cwd: &str) -> Option<String> {
+    let bots = fold(&bots_dir(data_dir).to_string_lossy());
+    let cwd = fold(cwd);
+    let inside = cwd.strip_prefix(&format!("{bots}/"))?;
+    inside
+        .split('/')
+        .next()
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// One spelling of a folder, so the same place written two ways compares equal.
+fn fold(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
 /// True when `cwd` is the sandbox folder or inside it.
 pub fn is_inside_sandbox(data_dir: &std::path::Path, cwd: &str) -> bool {
-    let fold = |raw: &str| {
-        raw.trim()
-            .replace('\\', "/")
-            .trim_end_matches('/')
-            .to_lowercase()
-    };
     let sandbox = fold(&sandbox_dir(data_dir).to_string_lossy());
     let cwd = fold(cwd);
     !sandbox.is_empty() && (cwd == sandbox || cwd.starts_with(&format!("{sandbox}/")))
@@ -77,6 +100,25 @@ pub fn is_inside_sandbox(data_dir: &std::path::Path, cwd: &str) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_folder_under_a_bots_own_folder_names_that_bot() {
+        let data = Path::new("C:/Users/someone/AppData/Local/FULI-next");
+        assert_eq!(
+            bot_of_folder(
+                data,
+                r"c:\users\someone\appdata\local\fuli-next\bots\b-1\notes"
+            ),
+            Some("b-1".to_string())
+        );
+        assert_eq!(
+            bot_of_folder(data, &bot_dir(data, "b-2").to_string_lossy()),
+            Some("b-2".to_string())
+        );
+        assert_eq!(bot_of_folder(data, &bots_dir(data).to_string_lossy()), None);
+        assert_eq!(bot_of_folder(data, "C:/work/bots/b-1"), None);
+        assert_eq!(bot_of_folder(data, ""), None);
+    }
 
     #[test]
     fn the_sandbox_check_matches_the_folder_and_what_is_under_it_only() {

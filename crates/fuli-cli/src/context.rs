@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::lang::{self, Lang};
+use fuli_domain::lang::{self, Lang};
 
 /// Overrides where the background service program is found.
 pub const DAEMON_BIN_ENV: &str = "FULI_DAEMON_BIN";
@@ -66,7 +66,7 @@ pub mod testing {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::Context;
-    use crate::lang::Lang;
+    use fuli_domain::lang::Lang;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 

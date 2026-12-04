@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use fuli_domain::{Call, CallSource, redact_secrets};
 use fuli_ipc::TraceCtx;
-use fuli_store::{CallInput, Store};
+use fuli_store::{CallInput, CallResult, Store};
 
 use crate::context::Ctx;
 
@@ -53,6 +53,29 @@ pub fn log(store: &Store, ctx: &Ctx, trace: &TraceCtx, note: CallNote<'_>) -> Op
             body,
         })
         .ok()
+}
+
+/// Fills in how a call logged at its start (see [`log`]) turned out. Like `log`, it
+/// never fails the work it describes.
+pub fn finish(
+    store: &Store,
+    call_id: &str,
+    started: Instant,
+    ok: bool,
+    detail: &str,
+    returned_bytes: usize,
+    body: Option<Value>,
+) {
+    let _ = store.finish_call(
+        call_id,
+        &CallResult {
+            ok,
+            detail: clip_chars(&redact_secrets(detail), 200),
+            duration_us: started.elapsed().as_micros() as i64,
+            tokens_est: (returned_bytes / 4) as i64,
+            body: body.map(|value| clip_bytes(&redact_secrets(&value.to_string()), MAX_BODY_BYTES)),
+        },
+    );
 }
 
 /// At most `max` characters on one line, with an ellipsis when something was cut.

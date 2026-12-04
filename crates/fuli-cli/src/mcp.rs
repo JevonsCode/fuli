@@ -11,8 +11,8 @@ use fuli_ipc::{Caller, IpcRequest, IpcResponse, TraceCtx};
 use serde_json::{Value, json};
 
 use crate::daemon_link::Daemon;
-use crate::lang::Lang;
 use crate::strings::Strings;
+use fuli_domain::lang::Lang;
 
 /// Versions this server speaks, newest first; the first is offered when the client asks
 /// for one not listed.

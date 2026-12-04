@@ -24,7 +24,7 @@ pub const ACTIONS: &[Action] = &[
         name: "call.list",
         tier: Tier::Read,
         about: "The log of every use of FULI, newest first.",
-        args: "project, bot, client, source (hook, mcp, tidy, wake, ui, cli), tool, session, before (time), limit",
+        args: "project, bot, client, source (hook, mcp, tidy, wake, ui, cli), tool (fuli_manage covers all its actions), session, before (time), before_id (the last call shown, for the next page), limit",
         run: call_list,
     },
     Action {
@@ -101,6 +101,7 @@ fn call_list(env: &Env<'_>, a: &Value) -> ToolResult {
         source,
         tool: args::given(a, "tool").map(str::to_string),
         before: args::given(a, "before").map(str::to_string),
+        before_id: args::given(a, "before_id").map(str::to_string),
         limit: Some(args::number(a, "limit").unwrap_or(50)),
     })?;
     Ok(Outcome::of(json!({

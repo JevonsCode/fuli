@@ -186,7 +186,7 @@ mod tests {
 
     use super::*;
     use crate::context::testing::{TempDir, context};
-    use crate::lang::Lang;
+    use fuli_domain::lang::Lang;
 
     fn rows() -> Vec<ClientRow> {
         vec![

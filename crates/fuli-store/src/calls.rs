@@ -54,7 +54,40 @@ pub struct CallInput {
     pub body: Option<String>,
 }
 
+/// How a call that was logged when it began turned out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallResult {
+    pub ok: bool,
+    pub detail: String,
+    pub duration_us: i64,
+    pub tokens_est: i64,
+    pub body: Option<String>,
+}
+
 impl Store {
+    /// Fills in the result of a long call (a wake) that was logged at its start so the
+    /// calls it caused could point at it.
+    pub fn finish_call(&self, id: &str, result: &CallResult) -> StoreResult<Call> {
+        self.in_transaction(|s| {
+            let changed = s.conn.execute(
+                "UPDATE calls SET ok = ?2, detail = ?3, duration_us = ?4, tokens_est = ?5 WHERE id = ?1",
+                params![id, result.ok, result.detail, result.duration_us, result.tokens_est],
+            )?;
+            if changed == 0 {
+                return Err(not_found("call", id));
+            }
+            if let Some(body) = &result.body {
+                s.conn.execute(
+                    "INSERT INTO call_bodies (call_id, body) VALUES (?1, ?2)
+                     ON CONFLICT(call_id) DO UPDATE SET body = excluded.body",
+                    params![id, body],
+                )?;
+            }
+            Ok(())
+        })?;
+        self.get_call(id)?.ok_or_else(|| not_found("call", id))
+    }
+
     pub fn log_call(&self, input: &CallInput) -> StoreResult<Call> {
         let parent_id = given(input.parent_id.as_deref());
         let trace_id = match given(input.trace_id.as_deref()) {
@@ -140,7 +173,10 @@ impl Store {
              WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR bot_id = ?2)
                AND (?3 IS NULL OR client_id = ?3) AND (?4 IS NULL OR session_id = ?4)
                AND (?5 IS NULL OR trace_id = ?5) AND (?6 IS NULL OR source = ?6)
-               AND (?7 IS NULL OR tool = ?7) AND (?8 IS NULL OR created_at < ?8)
+               AND (?7 IS NULL OR tool = ?7 OR tool LIKE ?7 || ':%')
+               AND (?8 IS NULL OR created_at < ?8)
+               AND (?10 IS NULL OR (created_at, rowid) <
+                    (SELECT created_at, rowid FROM calls WHERE id = ?10))
              ORDER BY created_at DESC, rowid DESC LIMIT ?9"
         ))?;
         let rows = stmt
@@ -154,7 +190,8 @@ impl Store {
                     query.source.map(|x| x.as_str()),
                     given(query.tool.as_deref()),
                     given(query.before.as_deref()),
-                    sql_limit(query.limit, DEFAULT_CALL_LIMIT, MAX_CALL_LIMIT)
+                    sql_limit(query.limit, DEFAULT_CALL_LIMIT, MAX_CALL_LIMIT),
+                    given(query.before_id.as_deref())
                 ],
                 row_to_call,
             )?
@@ -298,5 +335,28 @@ mod tests {
             ..Default::default()
         };
         assert!(s.calls(&before).unwrap().is_empty());
+
+        // Both calls were made within one second: paging by id still finds the older one.
+        let older = CallQuery {
+            before_id: Some(all[0].clone()),
+            ..Default::default()
+        };
+        let older: Vec<String> = s.calls(&older).unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(older, all[1..]);
+
+        // A tool's name covers its actions, which are logged as `tool:action`.
+        let action = s.log_call(&call(None, "fuli_manage:bot.list")).unwrap();
+        s.log_call(&call(None, "fuli_manager")).unwrap();
+        let family = CallQuery {
+            tool: Some("fuli_manage".into()),
+            ..Default::default()
+        };
+        let family: Vec<String> = s
+            .calls(&family)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(family, [action.id]);
     }
 }

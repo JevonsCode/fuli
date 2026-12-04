@@ -1,7 +1,7 @@
 //! Who is asking and where: the session, project and bot behind a hook event or a tool
 //! call. One rule for both, so a bot's tool call lands in the same place as its turns.
 
-use fuli_domain::{Bot, Project, Session, normalize_client_id, rfc3339_hours_ago};
+use fuli_domain::{Bot, Project, Session, normalize_client_id, paths, rfc3339_hours_ago};
 use fuli_store::{Store, StoreResult};
 
 use crate::app::App;
@@ -57,10 +57,25 @@ pub fn resolve(
         .map(str::to_string)
         .or_else(|| session.as_ref().map(|s| s.session_id.clone()));
 
+    // A client running in a bot's own folder is that bot at work: FULI woke it there.
+    // The folder belongs to no project, so the project is the one its message is about.
+    let folder_bot = paths::bot_of_folder(app.data_dir(), cwd)
+        .map(|id| store.get_bot(&id))
+        .transpose()?
+        .flatten()
+        .filter(|bot| !bot.archived);
+    let woken_for = folder_bot.as_ref().and_then(|bot| {
+        app.wakes()
+            .iter()
+            .find(|wake| wake.bot_id == bot.id)
+            .and_then(|wake| wake.project_id.clone())
+    });
+
     let pinned = session
         .as_ref()
-        .and_then(|s| s.project_id.as_deref())
-        .map(|id| store.get_project(id))
+        .and_then(|s| s.project_id.clone())
+        .or(woken_for)
+        .map(|id| store.get_project(&id))
         .transpose()?
         .flatten()
         .filter(|p| !p.archived);
@@ -73,15 +88,17 @@ pub fn resolve(
             .cloned(),
     };
 
-    let resolution = store.resolve_bot(
-        &client,
-        session_id.as_deref().unwrap_or(""),
-        project.as_ref().map(|p| p.id.as_str()),
-    )?;
-    let (bot, bot_candidates) = match resolution {
-        fuli_domain::BotResolution::Matched { bot, .. } => (Some(bot), Vec::new()),
-        fuli_domain::BotResolution::Ambiguous { candidates } => (None, candidates),
-        fuli_domain::BotResolution::Unmatched => (None, Vec::new()),
+    let (bot, bot_candidates) = match folder_bot {
+        Some(bot) => (Some(bot), Vec::new()),
+        None => match store.resolve_bot(
+            &client,
+            session_id.as_deref().unwrap_or(""),
+            project.as_ref().map(|p| p.id.as_str()),
+        )? {
+            fuli_domain::BotResolution::Matched { bot, .. } => (Some(bot), Vec::new()),
+            fuli_domain::BotResolution::Ambiguous { candidates } => (None, candidates),
+            fuli_domain::BotResolution::Unmatched => (None, Vec::new()),
+        },
     };
     Ok(Ctx {
         client,

@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::ClientError;
 use crate::setup_plan::CommandRunner;
 
-/// Set to `1` for a client FULI wakes to answer or work in the roundtable.
-pub const WAKE_ENV: &str = "FULI_ROUNDTABLE_WAKE";
+/// Set to `1` for a client FULI woke to answer a message.
+pub const WAKE_ENV: &str = "FULI_WAKE";
 
 /// Windows refuses command lines longer than 32 767 UTF-16 units; stay well below.
 pub const MAX_COMMAND_LINE: usize = 30_000;

@@ -7,7 +7,6 @@ mod context;
 mod daemon_ctl;
 mod daemon_link;
 mod hook;
-mod lang;
 mod lifecycle;
 mod mcp;
 mod setup_cmd;
@@ -39,7 +38,7 @@ fn run() -> i32 {
     let invocation = match args::parse(&argv) {
         Ok(invocation) => invocation,
         Err(e) => {
-            let strings = Strings::new(lang::detect());
+            let strings = Strings::new(fuli_domain::lang::detect());
             // A broken hook line must still never block the client's prompt.
             if args::is_hook_invocation(&argv) {
                 if std::env::var_os(DEBUG_ENV).is_some() {

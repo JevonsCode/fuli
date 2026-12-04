@@ -48,6 +48,14 @@ pub fn work(w: &WorkItem) -> Value {
     })
 }
 
+/// A board row with its whole state and its next steps, for the person's window.
+pub fn work_in_full(w: &WorkItem) -> Value {
+    let mut row = work(w);
+    row["state"] = json!(w.state);
+    row["next_steps"] = json!(w.next_steps);
+    row
+}
+
 pub fn knowledge(k: &Knowledge) -> Value {
     json!({
         "id": k.id,

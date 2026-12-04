@@ -8,7 +8,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::live::{Answer, Driver, Launch, LiveEvent, LiveTracker, Out, first_line};
+use crate::live::{
+    Answer, Driver, Launch, LiveEvent, LiveTracker, Out, STOPPED, WAKE_TIMEOUT, first_line,
+};
 use crate::policy::looks_like_login_problem;
 use crate::process::{WAKE_ENV, kill_process_tree, os_command, resolve_cli_binary};
 
@@ -47,16 +49,36 @@ pub fn run_live(
     cwd: Option<&str>,
     timeout: Duration,
     answers: &Receiver<(String, Answer)>,
+    on_event: impl FnMut(&LiveEvent, &LiveTracker),
+) -> LiveTracker {
+    run_live_until(launch, cwd, timeout, answers, &|| false, on_event)
+}
+
+/// [`run_live`], ended early once `stopped` says so: the client and everything it started
+/// are stopped with it, so nothing keeps working for a caller that is gone.
+pub fn run_live_until(
+    launch: Launch,
+    cwd: Option<&str>,
+    timeout: Duration,
+    answers: &Receiver<(String, Answer)>,
+    stopped: &dyn Fn() -> bool,
     mut on_event: impl FnMut(&LiveEvent, &LiveTracker),
 ) -> LiveTracker {
     let mut tracker = LiveTracker::default();
     let mut launch = launch;
     loop {
         let fallback = launch.fallback.take();
-        let (established, exit_error) =
-            run_once(launch, cwd, timeout, answers, &mut tracker, &mut on_event);
+        let (established, exit_error) = run_once(
+            launch,
+            cwd,
+            timeout,
+            answers,
+            stopped,
+            &mut tracker,
+            &mut on_event,
+        );
         match fallback {
-            Some(next) if !established && tracker.answer.is_none() => {
+            Some(next) if !established && tracker.answer.is_none() && !stopped() => {
                 // An older CLI without the protocol: start over with its plain mode.
                 tracker = LiveTracker::default();
                 launch = *next;
@@ -74,6 +96,7 @@ fn run_once(
     cwd: Option<&str>,
     timeout: Duration,
     answers: &Receiver<(String, Answer)>,
+    stopped: &dyn Fn() -> bool,
     tracker: &mut LiveTracker,
     on_event: &mut impl FnMut(&LiveEvent, &LiveTracker),
 ) -> (bool, Option<String>) {
@@ -159,6 +182,7 @@ fn run_once(
 
     let mut stdout_open = true;
     let mut timed_out = false;
+    let mut told_to_stop = false;
     let status = loop {
         if stdout_open {
             match rx.recv_timeout(Duration::from_millis(80)) {
@@ -183,8 +207,9 @@ fn run_once(
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 let grace_over = finished_at.is_some_and(|t| t.elapsed() >= EXIT_GRACE);
-                if grace_over || Instant::now() >= deadline {
-                    timed_out = !grace_over;
+                told_to_stop = !grace_over && stopped();
+                if grace_over || told_to_stop || Instant::now() >= deadline {
+                    timed_out = !grace_over && !told_to_stop;
                     kill_process_tree(&mut child);
                     let _ = child.wait();
                     break None;
@@ -219,7 +244,9 @@ fn run_once(
     let established = launch.driver.established();
 
     let exit_error = if timed_out {
-        Some("wake_timeout".to_string())
+        Some(WAKE_TIMEOUT.to_string())
+    } else if told_to_stop {
+        Some(STOPPED.to_string())
     } else {
         match status {
             // Killed after the turn was over: that is how stream clients end.
@@ -309,7 +336,29 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_secs(5));
         assert_eq!(
             (t.state, t.error.as_deref()),
-            (LiveState::Error, Some("wake_timeout"))
+            (LiveState::Error, Some(WAKE_TIMEOUT))
+        );
+    }
+
+    #[test]
+    fn a_client_is_stopped_as_soon_as_its_caller_goes_away() {
+        let dir = TempDir::new("run-stop");
+        let launch = plain(fake_cli(dir.path(), "fake-long", "sleep 30"));
+        let (_tx, rx) = mpsc::channel();
+        let t0 = Instant::now();
+        let going = || t0.elapsed() > Duration::from_millis(300);
+        let t = run_live_until(
+            launch,
+            None,
+            Duration::from_secs(20),
+            &rx,
+            &going,
+            |_, _| {},
+        );
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            (t.state, t.error.as_deref()),
+            (LiveState::Error, Some(STOPPED))
         );
     }
 
@@ -380,5 +429,67 @@ read eof
         let answer = t.answer.unwrap();
         assert!(answer.contains(r#""id":7"#), "{answer}");
         assert!(answer.contains(r#""decision":"accept""#), "{answer}");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::live::LiveState;
+    use crate::testutil::TempDir;
+
+    /// A fake CLI that keeps working for half a minute: a batch file with a child of its own.
+    fn slow_client(dir: &Path) -> Launch {
+        let path = dir.join("fake-long.cmd");
+        std::fs::write(&path, "@echo off\r\nping -n 30 127.0.0.1 > nul\r\n").unwrap();
+        Launch {
+            program: path.display().to_string(),
+            args: vec![],
+            env: vec![],
+            display: "fake".into(),
+            driver: Box::new(PlainText::default()),
+            login_command: None,
+            fallback: None,
+        }
+    }
+
+    #[test]
+    fn a_client_is_stopped_as_soon_as_its_caller_goes_away() {
+        let dir = TempDir::new("run-stop-win");
+        let (_tx, rx) = mpsc::channel();
+        let t0 = Instant::now();
+        let going = || t0.elapsed() > Duration::from_millis(400);
+        let t = run_live_until(
+            slow_client(dir.path()),
+            None,
+            Duration::from_secs(25),
+            &rx,
+            &going,
+            |_, _| {},
+        );
+        assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+        assert_eq!(
+            (t.state, t.error.as_deref()),
+            (LiveState::Error, Some(STOPPED))
+        );
+    }
+
+    #[test]
+    fn a_client_that_hangs_is_stopped_at_the_deadline() {
+        let dir = TempDir::new("run-hang-win");
+        let (_tx, rx) = mpsc::channel();
+        let t0 = Instant::now();
+        let t = run_live(
+            slow_client(dir.path()),
+            None,
+            Duration::from_millis(600),
+            &rx,
+            |_, _| {},
+        );
+        assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+        assert_eq!(
+            (t.state, t.error.as_deref()),
+            (LiveState::Error, Some(WAKE_TIMEOUT))
+        );
     }
 }

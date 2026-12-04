@@ -14,6 +14,7 @@ pub mod habit;
 pub mod habit_resolve;
 pub mod identity;
 pub mod knowledge;
+pub mod lang;
 pub mod message;
 pub mod paths;
 pub mod project;

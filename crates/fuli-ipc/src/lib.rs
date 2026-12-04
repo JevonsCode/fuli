@@ -6,6 +6,7 @@ pub mod spool;
 pub mod tools;
 pub mod transport;
 
+pub use interprocess::local_socket::Listener;
 pub use interprocess::local_socket::traits::ListenerExt;
 pub use protocol::{
     Caller, IpcRequest, IpcResponse, MemorySnapshot, PARENT_CALL_ENV, RESIDENT_BUDGET_MIB,
@@ -13,5 +14,5 @@ pub use protocol::{
 };
 pub use transport::{
     DEFAULT_IPC_NAME, IPC_NAME_ENV, bind_listener, cleanup_endpoint, read_frame, resolve_ipc_name,
-    send_request, socket_name, unix_socket_path, write_frame,
+    send_request, send_request_within, socket_name, unix_socket_path, write_frame,
 };

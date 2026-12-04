@@ -84,6 +84,10 @@ fn take(
     match &event.event {
         HookEventKind::PromptSubmit => {
             let prompt = event.prompt.as_deref().unwrap_or("");
+            let kept = clip_turn(prompt);
+            if recording && told_twice(store, &ctx.client, session_id, &kept)? {
+                return Ok((None, "same turn told twice"));
+            }
             if recording && !prompt.trim().is_empty() {
                 store.begin_episode(&EpisodeStart {
                     client_id: ctx.client.clone(),
@@ -92,7 +96,7 @@ fn take(
                     bot_id: ctx.bot_id().map(str::to_string),
                     model: model.to_string(),
                     cwd: event.cwd.clone(),
-                    prompt: clip_turn(prompt),
+                    prompt: kept,
                     origin: EpisodeOrigin::User,
                     started_at: when.map(str::to_string),
                 })?;
@@ -121,11 +125,14 @@ fn take(
             Ok((inject, "prompt"))
         }
         HookEventKind::Stop => {
+            let reply = clip_turn(event.last_reply.as_deref().unwrap_or(""));
+            if recording && nothing_to_close(store, &ctx.client, session_id, &reply)? {
+                return Ok((None, "nothing to close"));
+            }
             if recording {
-                let reply = clip_turn(event.last_reply.as_deref().unwrap_or(""));
+                // With no turn open (FULI was installed mid-turn, or recording was paused
+                // when the turn began) the store keeps the reply as a turn of its own.
                 match store.finish_episode(&ctx.client, session_id, &reply, &[], when) {
-                    // A stop without a recorded prompt (FULI was installed mid-turn, or
-                    // recording was paused when the turn began) has nothing to close.
                     Ok(_) | Err(StoreError::NotFound(_)) => {}
                     Err(err) => return Err(err),
                 }
@@ -135,6 +142,30 @@ fn take(
         HookEventKind::SessionStart => Ok((None, "session start")),
         HookEventKind::Other(_) => Ok((None, "ignored")),
     }
+}
+
+/// Some clients run two sets of hooks for one turn (Cursor runs its own and Claude
+/// Code's), so the same prompt can arrive twice under different event ids. A turn that
+/// is still running and has exactly this prompt is that turn, not a new one.
+fn told_twice(store: &Store, client: &str, session_id: &str, prompt: &str) -> StoreResult<bool> {
+    Ok(store
+        .episodes_of_session(client, session_id, 1)?
+        .last()
+        .is_some_and(|turn| turn.ended_at.is_empty() && turn.prompt == prompt))
+}
+
+/// A stop that would add nothing: no turn is open, and the reply is empty or is the one
+/// the last turn already ended with (the second set of hooks telling the same end).
+fn nothing_to_close(
+    store: &Store,
+    client: &str,
+    session_id: &str,
+    reply: &str,
+) -> StoreResult<bool> {
+    let turns = store.episodes_of_session(client, session_id, 1)?;
+    let last = turns.last();
+    let open = last.is_some_and(|turn| turn.ended_at.is_empty());
+    Ok(!open && (reply.trim().is_empty() || last.is_some_and(|turn| turn.reply == reply)))
 }
 
 fn clip_turn(text: &str) -> String {
@@ -237,6 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn one_turn_told_by_two_sets_of_hooks_is_recorded_once() {
+        let app = app("twice");
+        let ask = |id: &str, text: &str| {
+            let event = test_event("cursor", HookEventKind::PromptSubmit, "c1", "/w", text);
+            send(&app, id, event).1
+        };
+        assert_eq!(ask("ev-1", "rename the badge"), "prompt");
+        // The second set of hooks tells the same prompt under its own event id.
+        assert_eq!(ask("ev-2", "rename the badge"), "same turn told twice");
+        let stop = test_event("cursor", HookEventKind::Stop, "c1", "/w", "renamed");
+        assert_eq!(send(&app, "ev-3", stop.clone()).1, "stop");
+        assert_eq!(send(&app, "ev-4", stop).1, "nothing to close");
+        // Once the turn has ended, the same words again are a new turn.
+        assert_eq!(ask("ev-5", "rename the badge"), "prompt");
+
+        let store = app.store();
+        let turns = store.episodes_of_session("cursor", "c1", 10).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].reply, "renamed");
+        assert!(turns[1].ended_at.is_empty());
+        assert_eq!(store.calls(&CallQuery::default()).unwrap().len(), 2);
+    }
+
+    #[test]
     fn fulis_own_sessions_and_switched_off_sessions_leave_no_trace() {
         let app = app("quiet");
         let mut internal = test_event(
@@ -292,6 +347,14 @@ mod tests {
         let app = app("odd");
         let stop = test_event("cursor", HookEventKind::Stop, "s1", "/w", "done");
         assert_eq!(send(&app, "ev-1", stop).1, "stop");
+        let silent = test_event("cursor", HookEventKind::Stop, "s1", "/w", "");
+        assert_eq!(send(&app, "ev-1b", silent).1, "nothing to close");
+        let kept = app.store().episodes_of_session("cursor", "s1", 10).unwrap();
+        assert_eq!(
+            kept.len(),
+            1,
+            "the reply is kept; the empty stop adds nothing"
+        );
         let (inject, note) = send(&app, "ev-2", json!({"nonsense": true}));
         assert!(inject.is_none() && note.starts_with("unreadable event"));
     }

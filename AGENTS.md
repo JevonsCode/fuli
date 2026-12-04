@@ -5,22 +5,22 @@
 
 ## Process & Memory Boundaries (Non-Negotiable)
 
-1. **`fuli-context`** (resident daemon + lightweight native system tray + local IPC + SQLite owner):
+1. **`fuli-daemon`** (resident daemon + lightweight native system tray + local IPC + SQLite owner):
    - MUST NEVER depend on `gpui`, `gpui-kit`, WebView, Metal, DirectX 12, Node.js, Python, or JVM/Neo4j.
    - Idle resident memory target: **< 25 MiB**.
-2. **`fuli-cli`** (`fuli` binary: `hook`, `mcp`, `open`, `status`, `stop`, `import/export`):
+2. **`fuli-cli`** (`fuli` binary: `hook`, `mcp`, `call`, `setup`, `open`, `status`, `start`, `stop`):
    - MUST NEVER depend on `gpui`, `gpui-kit`, `tray-icon`, or `rusqlite`.
    - Talks exclusively over `fuli-ipc` for sub-20ms cold hooks and ~3 MiB per MCP session.
 3. **`fuli-ui`** (independent GPUI desktop window):
-   - Always runs as a separate child process spawned on demand by `fuli-context`.
+   - Always runs as a separate child process spawned on demand by `fuli-daemon`.
    - Closing the window terminates the `fuli-ui` process completely (`exit(0)` after optional short grace period) so 100% of GPU and font-atlas memory returns to the OS.
 4. **`fuli-ui-kit`** (reusable component library):
    - All pages in `fuli-ui` compose from `fuli-ui-kit` tokens and primitives. Never scatter raw page-local colors or control heights.
 
 ## Kernel vs Pluggable Extensions
 
-- **Immutable Kernel**: `fuli-domain`, `fuli-store` (single SQLite WAL `fuli.db`), `fuli-search`, `fuli-delivery`.
-- **Pluggable Upper Modules**: `fuli-roundtable` (lightweight cross-bot Q&A & session wake by native `session_id`), `fuli-dreaming` (two-tier periodic curation), global portfolio/report aggregation, on-demand preference judgment, and `FULI Bot` Workbench/Workflow UI. Upper modules depend on kernel ports; the kernel never depends on them.
+- **Immutable Kernel**: `fuli-domain`, `fuli-store` (single SQLite WAL `fuli-next.db`), `fuli-search`, `fuli-ipc`.
+- **Pluggable Upper Modules**: `fuli-clients` (one folder and one capability table per AI client), `fuli-llm` (the model source for tidying), `fuli-tidy` (idle-time tidying), `fuli-wake` (starting a bot in its client to answer a message), `fuli-connectors` (outside knowledge sources: local notes, Feishu, Notion), `fuli-session-finder` (finding a past session in the person's own clients), and the `FULI Bot` Workbench/Workflow UI. Upper modules depend on kernel ports; the kernel never depends on them.
 
 ## Product & UX Iron Rules
 

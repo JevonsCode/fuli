@@ -265,6 +265,10 @@ const MAX_TEXT: usize = 16_000;
 pub const EMPTY_OUTPUT: &str = "native_cli_empty_output";
 /// Error code while the client is not logged in.
 pub const NEEDS_LOGIN: &str = "needs_login";
+/// The error code of a run that was stopped because it hit its deadline.
+pub const WAKE_TIMEOUT: &str = "wake_timeout";
+/// The error code of a run that was stopped because its caller is going away.
+pub const STOPPED: &str = "stopped";
 
 /// Folds [`LiveEvent`]s into what the reply card shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -550,7 +554,7 @@ mod tests {
             options: vec![],
             questions: vec![],
         }));
-        waiting.settle(Some("wake_timeout".into()));
+        waiting.settle(Some(WAKE_TIMEOUT.into()));
         assert!(waiting.pending_ask.is_none());
         assert_eq!(waiting.state, LiveState::Error);
         // Login trouble stays "blocked on login", with the command to fix it.

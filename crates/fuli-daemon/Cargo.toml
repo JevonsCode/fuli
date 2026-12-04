@@ -14,19 +14,30 @@ path = "src/main.rs"
 # Never add gpui here: the daemon stays resident and small.
 [dependencies]
 fuli-clients.workspace = true
+fuli-connectors.workspace = true
 fuli-domain.workspace = true
 fuli-ipc.workspace = true
 fuli-llm.workspace = true
 fuli-search.workspace = true
+fuli-session-finder.workspace = true
 fuli-store.workspace = true
 fuli-tidy.workspace = true
+fuli-wake.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -4,27 +4,64 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 use fuli_ipc::{
-    IpcRequest, IpcResponse, ListenerExt as _, bind_listener, cleanup_endpoint, read_frame,
-    send_request, write_frame,
+    IpcRequest, IpcResponse, Listener, ListenerExt as _, bind_listener, cleanup_endpoint,
+    read_frame, send_request, write_frame,
 };
 
 use crate::app::App;
-use crate::scheduler;
+use crate::{scheduler, waking};
+
+/// A service that is answering on its pipe.
+pub struct Running {
+    app: Arc<App>,
+    accepting: JoinHandle<()>,
+}
+
+impl Running {
+    pub fn app(&self) -> &Arc<App> {
+        &self.app
+    }
+
+    /// Returns once the service has been told to stop and has left its pipe.
+    pub fn wait(self) -> io::Result<()> {
+        self.accepting
+            .join()
+            .map_err(|_| io::Error::other("the service stopped unexpectedly"))
+    }
+}
 
 /// Runs the service until it is told to stop.
 pub fn run(data_dir: &Path, endpoint: &str) -> io::Result<()> {
+    start(data_dir, endpoint)?.wait()
+}
+
+/// Starts answering on the pipe and returns at once, leaving the calling thread free
+/// (the tray needs the process's main thread).
+pub fn start(data_dir: &Path, endpoint: &str) -> io::Result<Running> {
     // Bind before opening the database: when another service already owns the pipe,
     // this one must leave without touching the files.
     let listener = bind_listener(endpoint)?;
-    let app = Arc::new(App::open(data_dir).map_err(io::Error::other)?);
+    let app = App::open(data_dir).map_err(io::Error::other)?.into_shared();
     app.set_ipc_name(endpoint);
-    let background = match app.db_path() {
-        Some(db_path) => Some(scheduler::spawn(app.clone(), db_path)?),
-        None => None,
+    app.set_waker(Arc::new(waking::ClientWaker));
+    if let Some(db_path) = app.db_path() {
+        // The background thread notices a shutdown at its next look and holds nothing
+        // that must be flushed, so nobody waits for it.
+        scheduler::spawn(app.clone(), db_path)?;
+    }
+    let accepting = {
+        let (app, endpoint) = (app.clone(), endpoint.to_string());
+        std::thread::Builder::new()
+            .name("fuli-accept".into())
+            .spawn(move || accept(listener, &app, &endpoint))?
     };
+    Ok(Running { app, accepting })
+}
 
+fn accept(listener: Listener, app: &Arc<App>, endpoint: &str) {
     for incoming in listener.incoming() {
         if app.is_shutting_down() {
             break;
@@ -43,11 +80,8 @@ pub fn run(data_dir: &Path, endpoint: &str) -> io::Result<()> {
     }
 
     app.stop_window();
+    waking::let_wakes_stop(app);
     cleanup_endpoint(endpoint);
-    // The background thread notices the shutdown at its next look; it holds nothing
-    // that must be flushed, so the process does not wait for it.
-    drop(background);
-    Ok(())
 }
 
 fn answer<S: io::Read + io::Write>(app: &App, mut stream: S, endpoint: &str) {

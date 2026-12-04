@@ -17,4 +17,7 @@ fuli-ipc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Picks Chinese or English wording from the system language.
-sys-locale = "0.3"
+
+# Only to stop the background service from inheriting the caller's output pipes.
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

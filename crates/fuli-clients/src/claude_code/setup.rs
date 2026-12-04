@@ -142,6 +142,13 @@ fn same_server(current: &Value, desired: &Value) -> bool {
     current.get("command") == desired.get("command") && current.get("args") == desired.get("args")
 }
 
+/// FULI's own tool server as it is installed for this person, ready to hand to a run
+/// that loads no other server. `None` when FULI is not installed in Claude Code.
+pub(crate) fn fuli_server_config(home: &Path) -> Option<Value> {
+    let server = registered_mcp(home).ok().flatten()?;
+    Some(json!({ "mcpServers": { MCP_SERVER_KEY: server } }))
+}
+
 fn registered_mcp(home: &Path) -> Result<Option<Value>, ClientError> {
     let path = user_config_path(home);
     let raw = read_optional(&path)?;

@@ -27,8 +27,8 @@ jobs:
       - name: Verify strict process dependency boundaries
         shell: bash
         run: |
-          if cargo tree -p fuli-context | grep -q "gpui"; then
-            echo "ERROR: fuli-context must NEVER depend on gpui!"
+          if cargo tree -p fuli-daemon | grep -q "gpui"; then
+            echo "ERROR: fuli-daemon must NEVER depend on gpui!"
             exit 1
           fi
           if cargo tree -p fuli-cli | grep -Eq "gpui|rusqlite|tray-icon"; then

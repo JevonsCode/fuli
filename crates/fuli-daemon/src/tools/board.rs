@@ -40,8 +40,14 @@ fn list(env: &Env<'_>) -> ToolResult {
         include_done: args::flag(env.args, "include_done"),
         limit: Some(args::number(env.args, "limit").unwrap_or(LIST_LIMIT)),
     })?;
+    // The window shows whole rows. A bot's list stays short: it gets a row in full when
+    // it resumes it through fuli_start.
+    let shape = match args::flag(env.args, "full") {
+        true => rows::work_in_full,
+        false => rows::work,
+    };
     let mut outcome = Outcome::noted(
-        json!({ "rows": rows_found.iter().map(rows::work).collect::<Vec<_>>() }),
+        json!({ "rows": rows_found.iter().map(shape).collect::<Vec<_>>() }),
         format!("{} rows", rows_found.len()),
     );
     outcome.worth_logging = false;
@@ -260,7 +266,10 @@ mod tests {
         let (code, _) = bot_call(&app, TOOL_BOARD, json!({"action": "checkpoint"})).unwrap_err();
         assert_eq!(code, "invalid");
 
+        let whole = bot_call(&app, TOOL_BOARD, json!({"action": "list", "full": true})).unwrap();
+        assert_eq!(whole["rows"][0]["next_steps"][0], "test refunds");
         let listed = bot_call(&app, TOOL_BOARD, json!({"action": "list"})).unwrap();
+        assert!(listed["rows"][0].get("next_steps").is_none());
         assert_eq!(listed["rows"].as_array().unwrap().len(), 1);
 
         let done = bot_call(

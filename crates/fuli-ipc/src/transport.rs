@@ -2,6 +2,8 @@
 //! and newline-delimited JSON frames.
 
 use std::io::{self, BufRead, BufReader, Write};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use interprocess::local_socket::{
     GenericFilePath, GenericNamespaced, Listener, ListenerOptions, Name, NameType, Stream,
@@ -95,6 +97,33 @@ pub fn send_request(endpoint: &str, request: &IpcRequest) -> io::Result<IpcRespo
     let mut stream = Stream::connect(name)?;
     write_frame(&mut stream, request)?;
     read_frame(&mut stream)
+}
+
+/// Like [`send_request`], but gives up after `wait`. For callers that must never hold up
+/// the program that started them (a client's hook): a service that is busy or stuck then
+/// costs that program `wait` at most. The pipe itself has no timeout on every platform, so
+/// the exchange runs on a helper thread that is left behind when time is up; it ends with
+/// the calling process.
+pub fn send_request_within(
+    endpoint: &str,
+    request: &IpcRequest,
+    wait: Duration,
+) -> io::Result<IpcResponse> {
+    let (answer, waiting) = mpsc::channel();
+    let endpoint = endpoint.to_string();
+    let request = request.clone();
+    std::thread::Builder::new()
+        .name("fuli-ipc-request".into())
+        .spawn(move || {
+            let _ = answer.send(send_request(&endpoint, &request));
+        })?;
+    match waiting.recv_timeout(wait) {
+        Ok(result) => result,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the FULI service did not answer in time",
+        )),
+    }
 }
 
 pub fn write_frame<T: Serialize, W: Write>(writer: &mut W, payload: &T) -> io::Result<()> {
@@ -246,6 +275,32 @@ mod tests {
         );
 
         handle.join().expect("server thread finished cleanly");
+    }
+
+    #[test]
+    fn a_service_that_never_answers_costs_only_the_wait() {
+        let endpoint = unique_endpoint("slow");
+        let listener = bind_listener(&endpoint).expect("bind test listener");
+        let (release, held) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            // Accepts and reads, then says nothing until the test lets go.
+            let mut stream = listener.incoming().next().unwrap().expect("accept stream");
+            let _: IpcRequest = read_frame(&mut stream).expect("read request");
+            let _ = held.recv();
+        });
+        let started = std::time::Instant::now();
+        let err = send_request_within(&endpoint, &IpcRequest::Ping, Duration::from_millis(150))
+            .expect_err("no answer comes");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        release.send(()).unwrap();
+        server.join().unwrap();
+        cleanup_endpoint(&endpoint);
+
+        let nobody = unique_endpoint("slow-none");
+        let err = send_request_within(&nobody, &IpcRequest::Ping, Duration::from_secs(2))
+            .expect_err("nothing is listening");
+        assert_ne!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

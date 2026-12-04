@@ -41,7 +41,10 @@ pub fn run(env: &Env<'_>) -> ToolResult {
         budget_bytes: RECALL_BUDGET_BYTES,
         for_bot: !env.source.is_person(),
     };
-    let found = recall(env.store, &request)?;
+    let mut found = recall(env.store, &request)?;
+    if let Some(live) = env.live {
+        live.add_to(&mut found);
+    }
     let note = format!("{} found, {}", found.hits.len(), found.status);
     Ok(Outcome::noted(full(&found)?, note))
 }

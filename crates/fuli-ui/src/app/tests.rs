@@ -1,0 +1,224 @@
+//! The whole window against a made-up service: every page loads and draws, a drawer
+//! opens over it, and a service that is gone shows the offline page until 重试 works.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use fuli_ui_kit::Locale;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size,
+};
+use serde_json::{Value, json};
+
+use super::FuliApp;
+use crate::daemon::{Daemon, Service, UiError};
+use crate::pages::Page;
+use crate::shell::Shell;
+use crate::ui::Ui;
+
+const AT: &str = "2026-12-05T09:00:00Z";
+
+/// Answers every call the window makes with a small made-up workspace.
+struct FakeService {
+    gone: Arc<AtomicBool>,
+}
+
+fn manage(action: &str, args: &Value) -> Value {
+    match action {
+        "overview" => json!({"projects": 2, "bots": 2, "work_in_progress": 3,
+            "work_waiting_for_you": 1, "suggestions_waiting": 2, "turns_not_tidied": 7}),
+        "project.list" => json!({"projects": [
+            {"id": "p1", "name": "Shop", "about": "The online shop", "archived": false},
+            {"id": "p2", "name": "Old site", "about": "", "archived": true},
+        ]}),
+        "project.get" => json!({"id": "p1", "name": "Shop", "about": "The online shop",
+            "archived": false,
+            "dirs": [{"id": "d1", "kind": "dir_path", "where": "D:/work/shop"}],
+            "bots": [{"id": "b1", "name": "Mira", "duty": "Builds the shop", "role": "lead"}]}),
+        "bot.list" => json!({"bots": [
+            {"id": "b1", "name": "Mira", "duty": "Builds the shop", "reply_lang": "zh", "archived": false},
+            {"id": "b2", "name": "Theo", "duty": "", "reply_lang": "", "archived": true},
+        ]}),
+        "bot.get" => {
+            json!({"id": "b1", "name": "Mira", "duty": "Builds the shop", "reply_lang": "zh",
+            "archived": false, "read_only": false, "can_manage": true,
+            "projects": [{"id": "p1", "name": "Shop", "role": "lead"}]})
+        }
+        "note.list" => {
+            json!({"notes": [{"id": "n1", "title": "Staging", "body": "On the blue box"}]})
+        }
+        "proposal.list" => match args["status"].as_str() {
+            Some("applied") => json!({"proposals": [{"id": "s3", "op": "add_knowledge",
+                "source": "tidy", "what": {"title": "Deploys on Fridays"}, "quotes": [],
+                "auto_applied": true, "created_at": AT}]}),
+            _ => json!({"proposals": [
+                {"id": "s1", "op": "add_habit", "project_id": "p1", "source": "tidy",
+                 "what": {"class": "hard_rule", "content": "Never push to main"},
+                 "quotes": ["never push to main directly"], "reason": "Said twice", "created_at": AT},
+                {"id": "s2", "op": "retire_knowledge", "source": "bot:b1",
+                 "what": {"target_id": "k1"}, "quotes": [], "created_at": AT},
+            ]}),
+        },
+        "knowledge.list" => json!({"knowledge": [
+            {"id": "k1", "project_id": "p1", "status": "active", "title": "Test database port",
+             "body": "17699", "needs_review": false, "updated_at": AT},
+            {"id": "k2", "status": "retired", "title": "Old host", "body": "gone", "updated_at": AT},
+        ]}),
+        "knowledge.history" => json!({"versions": [
+            {"revision": 2, "title": "Test database port", "why": "moved", "by": "person", "at": AT},
+            {"revision": 1, "title": "Test database port", "why": "", "by": "tidy", "at": AT},
+        ]}),
+        "habit.list" => json!({"habits": [
+            {"id": "h1", "scope": "global", "scope_id": "", "class": "hard_rule",
+             "content": "Never push to main", "status": "active", "updated_at": AT},
+            {"id": "h2", "scope": "project", "scope_id": "p1", "class": "preference",
+             "content": "Run tests before a commit", "status": "disabled", "updated_at": AT},
+        ]}),
+        "call.list" => json!({"calls": [
+            {"id": "c1", "trace_id": "t1", "source": "mcp", "tool": "fuli_recall",
+             "title": "Looked up the deploy steps", "client": "codex", "bot_id": "b1",
+             "ok": true, "ms": 42, "tokens": 320, "at": AT},
+            {"id": "c2", "parent_id": "c1", "trace_id": "t1", "source": "hook", "tool": "hook.prompt",
+             "title": "", "ok": false, "ms": 1200, "tokens": 0, "at": AT},
+        ]}),
+        "call.body" => json!({"id": "c1", "body": "{\"hits\": 1}"}),
+        "call.chain" => manage("call.list", &Value::Null),
+        "settings.list" => json!({"settings": [
+            {"key": "tidy.enabled", "value": "true"},
+            {"key": "tidy.policy", "value": "auto_routine"},
+            {"key": "model.base_url", "value": ""},
+            {"key": "model.api_key", "value": "(set)"},
+            {"key": "wake.enabled", "value": "true"},
+            {"key": "wake.client", "value": ""},
+            {"key": "wake.max_per_day", "value": "30"},
+            {"key": "tidy.idle_minutes", "value": "10"},
+        ]}),
+        "tidy.status" => json!({"enabled": true, "policy": "auto_routine",
+            "source": {"kind": "client", "name": "claude-code"},
+            "waiting": [{"project": "Shop", "turns": 7}],
+            "last_run": {"status": "done", "turns": 12, "proposals": 2, "ended_at": AT}}),
+        "client.list" => json!({"clients": [
+            {"id": "claude-code", "name": "Claude Code", "installed": true, "records_turns": true,
+             "tools": true, "can_be_woken": true, "can_tidy": true},
+            {"id": "cursor", "name": "Cursor", "installed": false},
+        ]}),
+        _ => json!({}),
+    }
+}
+
+impl Service for FakeService {
+    fn call(&self, tool: &str, arguments: Value) -> Result<Value, UiError> {
+        if self.gone.load(Ordering::SeqCst) {
+            return Err(UiError::unreachable("no pipe"));
+        }
+        Ok(match tool {
+            "fuli_manage" => manage(
+                arguments["action"].as_str().unwrap_or(""),
+                &arguments["args"],
+            ),
+            "fuli_board" => json!({"rows": [
+                {"id": "w1", "project_id": "p1", "bot_id": "b1", "title": "Checkout page",
+                 "status": "doing", "state": "Card form done", "needs_decision": "Stripe or PayPal?",
+                 "updated_at": AT},
+                {"id": "w2", "project_id": "p1", "bot_id": "b1", "title": "Search",
+                 "status": "paused", "state": "", "needs_decision": "", "updated_at": AT},
+            ]}),
+            "fuli_recall" if arguments.get("id").is_some() => json!({
+                "id": arguments["id"], "title": "Test database port", "body": "It listens on 17699.",
+                "content": "Never push to main", "evidence": ["the test db is on 17699"]}),
+            "fuli_recall" => json!({"hits": [{"kind": "knowledge", "id": "k1",
+                "title": "Test database port", "body": "17699"}]}),
+            _ => json!({}),
+        })
+    }
+
+    fn closing(&self) {}
+}
+
+fn open(
+    cx: &mut TestAppContext,
+    gone: Arc<AtomicBool>,
+    first: Page,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<FuliApp>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        fuli_ui_kit::apply_fuli_theme(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1180.0), px(780.0)),
+            })),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            let shell = cx.new(|_| Shell::default());
+            let ui = Ui {
+                daemon: Daemon::new(FakeService { gone }),
+                l: Locale::ZhCn,
+                shell,
+            };
+            cx.new(|cx| FuliApp::new(ui, first, true, window, cx))
+        })
+        .expect("the window opens")
+    })
+}
+
+#[gpui_kit::test]
+fn every_page_loads_and_draws_against_a_made_up_service(cx: &mut TestAppContext) {
+    let gone = Arc::new(AtomicBool::new(false));
+    let (window, app) = open(cx, gone, Page::Board);
+    for page in Page::ALL {
+        cx.update_window(window, |_, window, cx| {
+            app.update(cx, |app, cx| app.show(page, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.read(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.current, page);
+            assert!(
+                app.opened().is_some_and(|o| o.ready(cx)),
+                "{page:?} did not load"
+            );
+            assert!(!app.ui.shell.read(cx).offline);
+            assert_eq!(app.counts.suggestions_waiting, 2);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn the_first_board_row_opens_in_a_drawer_over_the_page(cx: &mut TestAppContext) {
+    let gone = Arc::new(AtomicBool::new(false));
+    let (window, app) = open(cx, gone, Page::Board);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let overlay = app.update(cx, |app, cx| {
+            app.opened().and_then(|o| o.overlay(window, cx))
+        });
+        assert!(overlay.is_some(), "the board opened its first row");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_service_that_is_gone_shows_the_offline_page_until_retry_works(cx: &mut TestAppContext) {
+    let gone = Arc::new(AtomicBool::new(true));
+    let (window, app) = open(cx, gone.clone(), Page::Nods);
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.read(|cx| assert!(app.read(cx).ui.shell.read(cx).offline));
+
+    gone.store(false, Ordering::SeqCst);
+    app.update(cx, |app, cx| app.retry(cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let app = app.read(cx);
+        assert!(!app.ui.shell.read(cx).offline);
+        assert!(app.opened().is_some_and(|o| o.ready(cx)));
+    });
+}

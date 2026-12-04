@@ -60,9 +60,13 @@ pub struct CallQuery {
     pub source: Option<CallSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
-    /// Only calls created before this time (for paging backwards).
+    /// Only calls created before this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// Only calls older than the call with this id (for paging backwards). Unlike a time,
+    /// it skips nothing when several calls share a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
 }

@@ -1,5 +1,5 @@
 //! `fuli_message`: bots talking to each other. A message waits in the other bot's inbox
-//! until that bot next works; nothing is delivered behind the person's back.
+//! until that bot next works, unless the sender asks FULI to wake it now.
 
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use fuli_store::{MessageInput, Store};
 
 use super::{Env, Outcome, ToolError, ToolResult, args, rows};
 use crate::app::App;
+use crate::waking::{self, Asked};
 
 const INBOX_LIMIT: usize = 20;
 /// How long `wait` holds the call open for an answer.
@@ -51,13 +52,25 @@ fn send(env: &Env<'_>) -> ToolResult {
     })?;
     let mut data = json!({ "id": sent.id, "to": to.name, "status": sent.status });
     if args::flag(env.args, "wake") {
-        // Waking a bot means starting its client; that part is not built yet, so the
-        // message is said to wait rather than pretending it was delivered.
-        data["woken"] = json!(false);
-        data["note"] = json!(format!(
-            "{} will read this when it next works; waking it now is not available yet.",
-            to.name
-        ));
+        // Never said to be woken unless a client was really started for it.
+        let (woken, note) = match waking::ask(env, &sent, &to)? {
+            Asked::Started { client } => (
+                true,
+                format!(
+                    "{} is being woken in {client}. Call wait with this id for its answer.",
+                    to.name
+                ),
+            ),
+            Asked::NotStarted(why) => (
+                false,
+                format!(
+                    "{} will read this when it next works. It was not woken: {why}.",
+                    to.name
+                ),
+            ),
+        };
+        data["woken"] = json!(woken);
+        data["note"] = json!(note);
     }
     Ok(Outcome::noted(data, format!("to {}", to.name)))
 }
@@ -133,7 +146,7 @@ pub fn wait(app: &App, arguments: &Value) -> Result<Value, ToolError> {
     }
 }
 
-fn sender_name(store: &Store, message: &Message) -> String {
+pub(crate) fn sender_name(store: &Store, message: &Message) -> String {
     message
         .from_bot
         .as_deref()
@@ -186,7 +199,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sent["status"], "queued");
-        assert_eq!(sent["woken"], false);
+        assert_eq!(sent["woken"], false, "a test service wakes nobody");
         let id = sent["id"].as_str().unwrap().to_string();
 
         let (code, _) = bot_call(

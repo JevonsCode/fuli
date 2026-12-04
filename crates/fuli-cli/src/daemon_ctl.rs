@@ -63,12 +63,42 @@ pub fn spawn_detached(ctx: &Context) -> Result<(), StartError> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    keep_own_pipes();
     detach(&mut command);
     command
         .spawn()
         .map(drop)
         .map_err(|err| StartError::Spawn(bin.clone(), err))
 }
+
+/// On Windows a new process inherits every inheritable handle of its parent, whatever
+/// its own input and output are set to. This command's output is usually a pipe some
+/// client reads to its end; a service holding that pipe open would keep the client
+/// waiting for as long as the service lives. So this process stops offering its own
+/// input and output for inheritance before it starts the service.
+#[cfg(windows)]
+fn keep_own_pipes() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: both calls only read or change a flag of a handle this process owns;
+        // a missing or invalid handle is skipped.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+/// Elsewhere the service's own input and output replace the caller's when it starts.
+#[cfg(not(windows))]
+fn keep_own_pipes() {}
 
 #[cfg(windows)]
 fn detach(command: &mut Command) {
@@ -120,6 +150,27 @@ pub fn ensure_running(ctx: &Context, timeout: Duration) -> Result<Started, Ensur
 mod tests {
     use super::*;
     use crate::context::testing::{TempDir, context};
+
+    #[cfg(windows)]
+    #[test]
+    fn this_process_stops_offering_its_output_to_the_service() {
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
+        keep_own_pipes();
+        // SAFETY: reads a flag of this process's own output handle.
+        unsafe {
+            let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+            let mut flags = 0u32;
+            if !handle.is_null()
+                && handle != INVALID_HANDLE_VALUE
+                && GetHandleInformation(handle, &mut flags) != 0
+            {
+                assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
 
     #[test]
     fn a_missing_service_program_is_reported_not_ignored() {

@@ -20,7 +20,7 @@ use crate::app::App;
 use crate::calls::{self, CallNote};
 use crate::context::Ctx;
 use crate::model_source::{self, Picked};
-use crate::{settings, spool_pickup};
+use crate::{settings, source_sync, spool_pickup};
 
 /// How often the thread looks when nobody asked.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
@@ -230,6 +230,7 @@ fn background_loop(app: &App, db_path: &Path, requests: &Receiver<TidyRequest>) 
         spool_pickup::drain(app);
         let _ = store.forget_events_before(&rfc3339_hours_ago(SEEN_EVENTS_KEPT_HOURS));
         let _ = tidy_due(&store, &pick, manual);
+        let _ = source_sync::refresh_due(&store);
         manual = match requests.recv_timeout(LOOK_EVERY) {
             Ok(TidyRequest::RunNow) => true,
             Err(RecvTimeoutError::Timeout) => false,
