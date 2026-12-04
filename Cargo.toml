@@ -16,7 +16,6 @@ members = [
     "crates/fuli-ui-kit",
     "crates/fuli-ui",
 ]
-# The pre-split crates stay here as a reference while their good parts are moved over.
 
 [workspace.package]
 version = "1.0.0-next.0"

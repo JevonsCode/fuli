@@ -6,23 +6,23 @@
 //! `--disable-slash-commands`, `--model`, `--print-timeout`, `--settings`, and the subcommands
 //! `acp`, `mcp` (add/remove/list/enable/disable), `plugin` and `usage`.
 //!
-//! Only one-shot JSON is offered (`one_shot.rs`), and only after the person opted in: agy has
-//! no flag that turns tools off, so a one-shot run relies on plan mode plus the sandbox.
+//! FULI's tools are installed through its MCP file (`setup.rs`). One-shot JSON is offered
+//! (`one_shot.rs`) only after the person opted in: agy has no flag that turns tools off, so a
+//! one-shot run relies on plan mode plus the sandbox.
 //!
 //! Not offered, because it is not verified:
 //! - Wake over `agy acp`: whether a read-only run is enforced (permission asks, tool kinds)
 //!   has not been checked against a recorded session.
-//! - MCP setup: `agy mcp add` exists, but where it stores servers (and so how an install
-//!   stays idempotent and undoable) is not known.
 //! - Hooks: no hook mechanism shows in the help.
 //! - The JSON shape of `--output-format json` was not recorded from a real run; the parser
 //!   accepts the fields described in `one_shot.rs` and fails with `BadOutput` otherwise.
 
 pub mod one_shot;
+pub mod setup;
 
 use crate::capabilities::{Capabilities, ClientInfo};
 use crate::one_shot::OneShot;
-use crate::registry::Client;
+use crate::registry::{Client, ClientSetup};
 
 pub const ID: &str = "antigravity";
 
@@ -39,7 +39,7 @@ pub static INFO: ClientInfo = ClientInfo {
         hook_prompt: false,
         hook_stop: false,
         hook_session_start: false,
-        mcp: false,
+        mcp: true,
         streaming: false,
         resume: false,
         read_only: false,
@@ -54,6 +54,9 @@ pub static INFO: ClientInfo = ClientInfo {
 impl Client for Antigravity {
     fn info(&self) -> &'static ClientInfo {
         &INFO
+    }
+    fn setup(&self) -> Option<&dyn ClientSetup> {
+        Some(self)
     }
     fn one_shot(&self) -> Option<&dyn OneShot> {
         Some(self)
