@@ -1,0 +1,13 @@
+[package]
+name = "fuli-clients"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agent-client-protocol-schema = { version = "1.22.0", default-features = false }
+chrono.workspace = true
+fuli-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
