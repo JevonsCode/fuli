@@ -283,6 +283,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuli-cli"
+version = "1.0.0-next.0"
+dependencies = [
+ "fuli-clients",
+ "fuli-domain",
+ "fuli-ipc",
+ "serde",
+ "serde_json",
+ "sys-locale",
+]
+
+[[package]]
 name = "fuli-clients"
 version = "1.0.0-next.0"
 dependencies = [
@@ -292,6 +304,25 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "fuli-daemon"
+version = "1.0.0-next.0"
+dependencies = [
+ "chrono",
+ "fuli-clients",
+ "fuli-domain",
+ "fuli-ipc",
+ "fuli-llm",
+ "fuli-search",
+ "fuli-store",
+ "fuli-tidy",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1200,6 +1231,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

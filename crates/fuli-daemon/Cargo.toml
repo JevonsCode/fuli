@@ -1,0 +1,32 @@
+[package]
+name = "fuli-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fuli-daemon"
+path = "src/main.rs"
+
+# Never add gpui here: the daemon stays resident and small.
+[dependencies]
+fuli-clients.workspace = true
+fuli-domain.workspace = true
+fuli-ipc.workspace = true
+fuli-llm.workspace = true
+fuli-search.workspace = true
+fuli-store.workspace = true
+fuli-tidy.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

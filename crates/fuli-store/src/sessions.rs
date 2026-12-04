@@ -138,6 +138,28 @@ impl Store {
     }
 
     /// Sessions of a project and/or bot (both optional), most recently active first.
+    /// The session a client touched last, in `cwd` when one is given. For callers that
+    /// cannot say which session they are (a tool call often cannot).
+    pub fn latest_session_of_client(
+        &self,
+        client_id: &str,
+        cwd: Option<&str>,
+    ) -> StoreResult<Option<Session>> {
+        let cwd = given(cwd).map(|c| normalize_dir_path(&c));
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {SESSION_COLS} FROM sessions
+                     WHERE client_id = ?1 AND (?2 IS NULL OR cwd = ?2)
+                     ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+                ),
+                params![normalize_client_id(client_id), cwd],
+                row_to_session,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn recent_sessions(
         &self,
         project_id: Option<&str>,

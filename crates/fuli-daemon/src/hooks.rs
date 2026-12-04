@@ -1,0 +1,298 @@
+//! Takes one event from a client's hook: records the turn and answers with the lines to
+//! add to the prompt. Runs on every prompt of every client, so it does little.
+
+use std::time::Instant;
+
+use serde_json::{Value, json};
+
+use fuli_clients::{HookEvent, HookEventKind};
+use fuli_domain::{CallSource, EpisodeOrigin, SessionControl, paths};
+use fuli_ipc::{IpcResponse, TraceCtx};
+use fuli_store::{EpisodeStart, Store, StoreError, StoreResult};
+
+use crate::app::App;
+use crate::calls::{self, CallNote, clip_chars};
+use crate::context;
+use crate::entry;
+
+/// A turn's text is kept up to this many characters: a pasted file is not memory.
+const MAX_TURN_CHARS: usize = 48_000;
+/// A session a client did not name.
+const UNNAMED_SESSION: &str = "default";
+
+/// Answers one hook event. Never an error: a hook must not get in the client's way.
+pub fn handle(
+    app: &App,
+    event_id: &str,
+    event: Value,
+    trace: &TraceCtx,
+    received_at: &str,
+) -> IpcResponse {
+    let started = Instant::now();
+    let reply = |inject: Option<String>, note: &str| IpcResponse::HookReply {
+        elapsed_us: started.elapsed().as_micros() as u64,
+        inject,
+        note: note.to_string(),
+    };
+    let event: HookEvent = match serde_json::from_value(event) {
+        Ok(event) => event,
+        Err(err) => return reply(None, &format!("unreadable event: {err}")),
+    };
+    if event.fuli_internal || paths::is_inside_sandbox(app.data_dir(), &event.cwd) {
+        return reply(None, "own session, not recorded");
+    }
+    let store = app.store();
+    match take(app, &store, event_id, &event, trace, received_at, started) {
+        Ok((inject, note)) => reply(inject, note),
+        Err(err) => reply(None, &format!("not recorded: {err}")),
+    }
+}
+
+fn take(
+    app: &App,
+    store: &Store,
+    event_id: &str,
+    event: &HookEvent,
+    trace: &TraceCtx,
+    received_at: &str,
+    started: Instant,
+) -> StoreResult<(Option<String>, &'static str)> {
+    if !store.mark_event_seen(event_id)? {
+        return Ok((None, "seen before"));
+    }
+    let session_id = event.session_id.as_deref().unwrap_or(UNNAMED_SESSION);
+    let mut ctx = context::resolve(app, store, &event.client_id, Some(session_id), &event.cwd)?;
+    let control = ctx
+        .session
+        .as_ref()
+        .map_or(SessionControl::Normal, |s| s.control);
+    if control == SessionControl::Disabled {
+        return Ok((None, "FULI is off in this session"));
+    }
+    let model = event.model.as_deref().unwrap_or("");
+    ctx.session = Some(store.touch_session(
+        &ctx.client,
+        session_id,
+        &event.cwd,
+        model,
+        ctx.project_id(),
+        ctx.bot_id(),
+    )?);
+    let recording = control == SessionControl::Normal;
+    let when = Some(received_at).filter(|t| !t.trim().is_empty());
+
+    match &event.event {
+        HookEventKind::PromptSubmit => {
+            let prompt = event.prompt.as_deref().unwrap_or("");
+            if recording && !prompt.trim().is_empty() {
+                store.begin_episode(&EpisodeStart {
+                    client_id: ctx.client.clone(),
+                    session_id: session_id.to_string(),
+                    project_id: ctx.project_id().map(str::to_string),
+                    bot_id: ctx.bot_id().map(str::to_string),
+                    model: model.to_string(),
+                    cwd: event.cwd.clone(),
+                    prompt: clip_turn(prompt),
+                    origin: EpisodeOrigin::User,
+                    started_at: when.map(str::to_string),
+                })?;
+            }
+            let inject = entry::for_prompt(app, store, &ctx)?;
+            calls::log(
+                store,
+                &ctx,
+                trace,
+                CallNote {
+                    source: CallSource::Hook,
+                    tool: "hook.prompt",
+                    title: &clip_chars(prompt, 80),
+                    detail: match (&inject, recording) {
+                        (Some(_), true) => "turn recorded, entry lines added",
+                        (None, true) => "turn recorded",
+                        (Some(_), false) => "entry lines added, recording paused",
+                        (None, false) => "recording paused",
+                    },
+                    ok: true,
+                    started,
+                    returned_bytes: inject.as_ref().map_or(0, String::len),
+                    body: inject.as_ref().map(|text| json!({ "added": text })),
+                },
+            );
+            Ok((inject, "prompt"))
+        }
+        HookEventKind::Stop => {
+            if recording {
+                let reply = clip_turn(event.last_reply.as_deref().unwrap_or(""));
+                match store.finish_episode(&ctx.client, session_id, &reply, &[], when) {
+                    // A stop without a recorded prompt (FULI was installed mid-turn, or
+                    // recording was paused when the turn began) has nothing to close.
+                    Ok(_) | Err(StoreError::NotFound(_)) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok((None, "stop"))
+        }
+        HookEventKind::SessionStart => Ok((None, "session start")),
+        HookEventKind::Other(_) => Ok((None, "ignored")),
+    }
+}
+
+fn clip_turn(text: &str) -> String {
+    if text.chars().count() <= MAX_TURN_CHARS {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(MAX_TURN_CHARS).collect();
+    cut.push_str("\n[…cut by FULI]");
+    cut
+}
+
+/// Builds the event a client's hook would send. For tests across this crate.
+#[cfg(test)]
+pub(crate) fn test_event(
+    client: &str,
+    kind: HookEventKind,
+    session: &str,
+    cwd: &str,
+    text: &str,
+) -> Value {
+    let is_stop = kind == HookEventKind::Stop;
+    serde_json::to_value(HookEvent {
+        client_id: client.into(),
+        event: kind,
+        session_id: Some(session.into()),
+        cwd: cwd.into(),
+        prompt: (!is_stop).then(|| text.to_string()),
+        last_reply: is_stop.then(|| text.to_string()),
+        transcript_path: None,
+        model: Some("test-model".into()),
+        fuli_internal: false,
+    })
+    .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fuli_domain::{BotRole, CallQuery, DirKind};
+
+    fn app(tag: &str) -> App {
+        App::in_memory(&std::env::temp_dir().join(format!("fuli-daemon-test-hooks-{tag}"))).unwrap()
+    }
+
+    fn send(app: &App, id: &str, event: Value) -> (Option<String>, String) {
+        match handle(app, id, event, &TraceCtx::default(), "2026-12-05T08:00:00Z") {
+            IpcResponse::HookReply { inject, note, .. } => (inject, note),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_prompt_and_its_stop_become_one_recorded_turn() {
+        let app = app("turn");
+        let (project_id, bot_id) = {
+            let store = app.store();
+            let project = store.create_project("Shop", "").unwrap();
+            store
+                .add_project_dir(&project.id, DirKind::DirPath, "/work/shop", "")
+                .unwrap();
+            let bot = store.create_bot("Mira", "builds", "en", None).unwrap();
+            store
+                .join_project(&bot.id, &project.id, BotRole::Lead)
+                .unwrap();
+            (project.id, bot.id)
+        };
+
+        let prompt = test_event(
+            "claude-code",
+            HookEventKind::PromptSubmit,
+            "s1",
+            "/work/shop",
+            "add a cart badge",
+        );
+        let (inject, _) = send(&app, "ev-1", prompt.clone());
+        assert!(inject.unwrap().contains("You are Mira"));
+        // The same event again (a replay from the spool) changes nothing.
+        assert_eq!(send(&app, "ev-1", prompt).1, "seen before");
+
+        let stop = test_event(
+            "claude-code",
+            HookEventKind::Stop,
+            "s1",
+            "/work/shop",
+            "badge added",
+        );
+        assert_eq!(send(&app, "ev-2", stop).0, None);
+
+        let store = app.store();
+        let turns = store.episodes_of_session("claude-code", "s1", 10).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].prompt, "add a cart badge");
+        assert_eq!(turns[0].reply, "badge added");
+        assert_eq!(turns[0].project_id.as_deref(), Some(project_id.as_str()));
+        assert_eq!(turns[0].bot_id.as_deref(), Some(bot_id.as_str()));
+        assert_eq!(turns[0].started_at, "2026-12-05T08:00:00Z");
+        let logged = store.calls(&CallQuery::default()).unwrap();
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].tool, "hook.prompt");
+    }
+
+    #[test]
+    fn fulis_own_sessions_and_switched_off_sessions_leave_no_trace() {
+        let app = app("quiet");
+        let mut internal = test_event(
+            "codex",
+            HookEventKind::PromptSubmit,
+            "s1",
+            "/w",
+            "tidy this",
+        );
+        internal["fuli_internal"] = json!(true);
+        assert_eq!(send(&app, "ev-1", internal).1, "own session, not recorded");
+
+        let sandbox = paths::sandbox_dir(app.data_dir());
+        let inside = test_event(
+            "codex",
+            HookEventKind::PromptSubmit,
+            "s2",
+            &sandbox.join("run-1").display().to_string(),
+            "tidy this",
+        );
+        assert_eq!(send(&app, "ev-2", inside).1, "own session, not recorded");
+
+        {
+            let store = app.store();
+            store
+                .touch_session("codex", "s3", "/w", "", None, None)
+                .unwrap();
+            store
+                .set_session_control("codex", "s3", SessionControl::Disabled)
+                .unwrap();
+        }
+        let off = test_event("codex", HookEventKind::PromptSubmit, "s3", "/w", "hello");
+        assert_eq!(send(&app, "ev-3", off).1, "FULI is off in this session");
+
+        {
+            let store = app.store();
+            store
+                .touch_session("codex", "s4", "/w", "", None, None)
+                .unwrap();
+            store
+                .set_session_control("codex", "s4", SessionControl::CapturePaused)
+                .unwrap();
+        }
+        let paused = test_event("codex", HookEventKind::PromptSubmit, "s4", "/w", "private");
+        send(&app, "ev-4", paused);
+
+        let store = app.store();
+        assert!(store.recent_episodes(None, None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stop_without_a_prompt_and_a_broken_event_are_harmless() {
+        let app = app("odd");
+        let stop = test_event("cursor", HookEventKind::Stop, "s1", "/w", "done");
+        assert_eq!(send(&app, "ev-1", stop).1, "stop");
+        let (inject, note) = send(&app, "ev-2", json!({"nonsense": true}));
+        assert!(inject.is_none() && note.starts_with("unreadable event"));
+    }
+}

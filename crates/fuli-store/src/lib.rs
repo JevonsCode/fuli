@@ -20,6 +20,7 @@ mod knowledge;
 mod messages;
 mod projects;
 mod proposals;
+mod seen_events;
 mod sessions;
 mod sources;
 mod tidy_runs;

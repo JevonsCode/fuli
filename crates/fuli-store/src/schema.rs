@@ -359,6 +359,13 @@ CREATE TABLE IF NOT EXISTS settings (
     value      TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Hook events already handled, so one replayed from the spool is not recorded twice.
+CREATE TABLE IF NOT EXISTS seen_events (
+    event_id TEXT PRIMARY KEY,
+    seen_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_seen_events_at ON seen_events(seen_at);
 "#;
 
 /// Outside knowledge the person connected (a folder, a repository, Feishu, Notion).

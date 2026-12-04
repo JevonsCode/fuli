@@ -1,0 +1,20 @@
+[package]
+name = "fuli-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fuli"
+path = "src/main.rs"
+
+# Never add rusqlite, fuli-store, gpui or tray-icon here: the command must start in
+# milliseconds and stay a few MiB.
+[dependencies]
+fuli-clients.workspace = true
+fuli-domain.workspace = true
+fuli-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Picks Chinese or English wording from the system language.
+sys-locale = "0.3"

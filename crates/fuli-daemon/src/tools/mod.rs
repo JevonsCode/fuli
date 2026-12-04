@@ -1,0 +1,381 @@
+//! FULI's six tools. A bot calls them through its client, the window and the command
+//! line call the very same ones; every call is checked, answered and logged here.
+
+use std::time::Instant;
+
+use serde_json::{Value, json};
+
+use fuli_domain::CallSource;
+use fuli_ipc::tools::{
+    SOURCE_CLI, SOURCE_UI, TOOL_BOARD, TOOL_MANAGE, TOOL_MESSAGE, TOOL_RECALL, TOOL_SAVE,
+    TOOL_START,
+};
+use fuli_ipc::{Caller, IpcResponse, TraceCtx};
+use fuli_store::{Store, StoreError};
+
+use crate::app::App;
+use crate::calls::{self, CallNote, clip_chars};
+use crate::context::{self, Ctx};
+
+pub mod args;
+pub mod board;
+pub mod manage;
+pub mod message;
+pub mod recall;
+pub mod rows;
+pub mod save;
+pub mod start;
+
+pub struct ToolCall {
+    pub tool: String,
+    pub arguments: Value,
+    pub caller: Caller,
+    pub trace: TraceCtx,
+    pub source: String,
+}
+
+/// Why a call was refused, with a code a program can branch on and words a person or a
+/// bot can act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ToolError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// The caller left something out or gave something unusable.
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new("invalid", message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new("not_found", message)
+    }
+
+    pub fn not_allowed(message: impl Into<String>) -> Self {
+        Self::new("not_allowed", message)
+    }
+}
+
+impl From<StoreError> for ToolError {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::NotFound(what) => Self::not_found(format!("{what} was not found")),
+            StoreError::InvalidInput(why) => Self::invalid(why),
+            other => Self::new("internal", other.to_string()),
+        }
+    }
+}
+
+pub type ToolResult = Result<Outcome, ToolError>;
+
+/// Who is on the other end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A bot, through its client.
+    Bot,
+    /// The person, through the window.
+    Window,
+    /// The person, through the `fuli` command.
+    CommandLine,
+}
+
+impl Source {
+    fn parse(raw: &str) -> Self {
+        match raw {
+            SOURCE_UI => Self::Window,
+            SOURCE_CLI => Self::CommandLine,
+            _ => Self::Bot,
+        }
+    }
+
+    pub fn is_person(self) -> bool {
+        self != Self::Bot
+    }
+
+    fn call_source(self) -> CallSource {
+        match self {
+            Self::Bot => CallSource::Mcp,
+            Self::Window => CallSource::Ui,
+            Self::CommandLine => CallSource::Cli,
+        }
+    }
+}
+
+/// Everything a tool needs to answer one call.
+pub struct Env<'a> {
+    pub app: &'a App,
+    pub store: &'a Store,
+    pub ctx: &'a Ctx,
+    pub args: &'a Value,
+    pub source: Source,
+}
+
+/// What a tool did, beyond its answer, for the log.
+pub struct Outcome {
+    pub data: Value,
+    /// One line for the call log; empty = no special note.
+    pub note: String,
+    /// False for a plain read from the window, which is not worth a log line.
+    pub worth_logging: bool,
+}
+
+impl Outcome {
+    pub fn of(data: Value) -> Self {
+        Self {
+            data,
+            note: String::new(),
+            worth_logging: true,
+        }
+    }
+
+    pub fn noted(data: Value, note: impl Into<String>) -> Self {
+        Self {
+            data,
+            note: note.into(),
+            worth_logging: true,
+        }
+    }
+}
+
+/// Answers one tool call.
+pub fn call(app: &App, call: ToolCall) -> IpcResponse {
+    let started = Instant::now();
+    if call.caller.fuli_internal {
+        // A session FULI started for its own work must not write memory through tools.
+        return refused(&ToolError::not_allowed(
+            "FULI's tools are not available inside FULI's own sessions",
+        ));
+    }
+    let source = Source::parse(&call.source);
+    // `wait` sleeps between looks, so it takes the database only for each look.
+    if call.tool == TOOL_MESSAGE && args::text(&call.arguments, "action") == "wait" {
+        return match message::wait(app, &call.arguments) {
+            Ok(data) => IpcResponse::Json {
+                elapsed_us: started.elapsed().as_micros() as u64,
+                data,
+            },
+            Err(err) => refused(&err),
+        };
+    }
+
+    let store = app.store();
+    let ctx = match context::resolve(
+        app,
+        &store,
+        &call.caller.client,
+        call.caller.session_id.as_deref(),
+        &call.caller.cwd,
+    ) {
+        Ok(ctx) => ctx,
+        Err(err) => return refused(&err.into()),
+    };
+    let env = Env {
+        app,
+        store: &store,
+        ctx: &ctx,
+        args: &call.arguments,
+        source,
+    };
+    let result = match call.tool.as_str() {
+        TOOL_START => start::run(&env),
+        TOOL_RECALL => recall::run(&env),
+        TOOL_SAVE => save::run(&env),
+        TOOL_BOARD => board::run(&env),
+        TOOL_MESSAGE => message::run(&env),
+        TOOL_MANAGE => manage::run(&env),
+        other => Err(ToolError::invalid(format!(
+            "there is no tool named {other}"
+        ))),
+    };
+
+    let logged_tool = match call.tool.as_str() {
+        TOOL_MANAGE => format!("{TOOL_MANAGE}:{}", args::text(&call.arguments, "action")),
+        other => other.to_string(),
+    };
+    let (ok, note, returned, worth_logging) = match &result {
+        Ok(outcome) => (
+            true,
+            outcome.note.clone(),
+            outcome.data.to_string().len(),
+            outcome.worth_logging || !source.is_person(),
+        ),
+        Err(err) => (false, format!("{}: {}", err.code, err.message), 0, true),
+    };
+    if worth_logging {
+        calls::log(
+            &store,
+            &ctx,
+            &call.trace,
+            CallNote {
+                source: source.call_source(),
+                tool: &logged_tool,
+                title: &title_of(&call.arguments),
+                detail: &note,
+                ok,
+                started,
+                returned_bytes: returned,
+                body: Some(json!({
+                    "arguments": manage::without_secrets(&call.arguments),
+                    "result": result.as_ref().map(|o| o.data.clone()).unwrap_or(Value::Null),
+                })),
+            },
+        );
+    }
+    match result {
+        Ok(outcome) => IpcResponse::Json {
+            elapsed_us: started.elapsed().as_micros() as u64,
+            data: outcome.data,
+        },
+        Err(err) => refused(&err),
+    }
+}
+
+fn refused(err: &ToolError) -> IpcResponse {
+    IpcResponse::Error {
+        code: err.code.to_string(),
+        message: err.message.clone(),
+    }
+}
+
+/// A few words saying what the call was about, from whichever argument says it best.
+fn title_of(arguments: &Value) -> String {
+    for field in ["task", "query", "title", "body", "action"] {
+        let said = args::text(arguments, field);
+        if !said.is_empty() {
+            return clip_chars(said, 80);
+        }
+    }
+    String::new()
+}
+
+/// Calls a tool the way a client would and returns its answer. For tests in this crate.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub fn app(tag: &str) -> App {
+        App::in_memory(&std::env::temp_dir().join(format!("fuli-daemon-test-tools-{tag}"))).unwrap()
+    }
+
+    pub fn call_as(
+        app: &App,
+        source: &str,
+        client: &str,
+        session: Option<&str>,
+        cwd: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, (String, String)> {
+        let response = call(
+            app,
+            ToolCall {
+                tool: tool.into(),
+                arguments,
+                caller: Caller {
+                    client: client.into(),
+                    session_id: session.map(str::to_string),
+                    cwd: cwd.into(),
+                    fuli_internal: false,
+                },
+                trace: TraceCtx::default(),
+                source: source.into(),
+            },
+        );
+        match response {
+            IpcResponse::Json { data, .. } => Ok(data),
+            IpcResponse::Error { code, message } => Err((code, message)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A bot's call from session `s1` of Codex in `/work/shop`.
+    pub fn bot_call(app: &App, tool: &str, arguments: Value) -> Result<Value, (String, String)> {
+        call_as(
+            app,
+            "mcp",
+            "codex",
+            Some("s1"),
+            "/work/shop",
+            tool,
+            arguments,
+        )
+    }
+
+    /// The person's call from the window.
+    pub fn window_call(app: &App, tool: &str, arguments: Value) -> Result<Value, (String, String)> {
+        call_as(app, "ui", "ui", None, "", tool, arguments)
+    }
+
+    /// A project "Shop" in `/work/shop` with the lead bot "Mira". Returns their ids.
+    pub fn shop_with_mira(app: &App) -> (String, String) {
+        use fuli_domain::{BotRole, DirKind};
+        let store = app.store();
+        let project = store.create_project("Shop", "sells tea").unwrap();
+        store
+            .add_project_dir(&project.id, DirKind::DirPath, "/work/shop", "")
+            .unwrap();
+        let bot = store
+            .create_bot("Mira", "builds the shop", "en", None)
+            .unwrap();
+        store
+            .join_project(&bot.id, &project.id, BotRole::Lead)
+            .unwrap();
+        (project.id, bot.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+    use fuli_domain::CallQuery;
+
+    #[test]
+    fn an_unknown_tool_and_fulis_own_sessions_are_refused() {
+        let app = app("refuse");
+        let (code, _) = bot_call(&app, "fuli_delete_everything", json!({})).unwrap_err();
+        assert_eq!(code, "invalid");
+
+        let response = call(
+            &app,
+            ToolCall {
+                tool: TOOL_RECALL.into(),
+                arguments: json!({"query": "x"}),
+                caller: Caller {
+                    client: "codex".into(),
+                    fuli_internal: true,
+                    ..Default::default()
+                },
+                trace: TraceCtx::default(),
+                source: "mcp".into(),
+            },
+        );
+        assert!(matches!(response, IpcResponse::Error { code, .. } if code == "not_allowed"));
+    }
+
+    #[test]
+    fn a_bots_calls_are_logged_and_the_windows_plain_reads_are_not() {
+        let app = app("log");
+        shop_with_mira(&app);
+        bot_call(&app, TOOL_BOARD, json!({"action": "list"})).unwrap();
+        window_call(
+            &app,
+            TOOL_BOARD,
+            json!({"action": "list", "all_projects": true}),
+        )
+        .unwrap();
+        let logged = app.store().calls(&CallQuery::default()).unwrap();
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].tool, TOOL_BOARD);
+        assert_eq!(logged[0].source, CallSource::Mcp);
+        assert!(logged[0].bot_id.is_some() && logged[0].project_id.is_some());
+    }
+}
