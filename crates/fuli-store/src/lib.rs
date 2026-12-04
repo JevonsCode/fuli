@@ -41,7 +41,7 @@ pub use messages::MessageInput;
 pub use proposals::ProposalInput;
 pub use schema::SCHEMA_VERSION;
 pub use sources::{SourceDocInput, source_secret_ref};
-pub use store::{DATA_DIR_ENV, DATA_DIR_NAME, DB_FILE_NAME, Store};
+pub use store::Store;
 pub use tidy_runs::TidyRunResult;
 pub use tokenizer::{build_fts5_match_query, is_cjk, tokenize_for_index, tokenize_query_terms};
 pub use work::{CheckpointInput, WorkItemUpdate};

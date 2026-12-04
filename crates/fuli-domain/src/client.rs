@@ -13,6 +13,10 @@ pub const KNOWN_CLIENTS: &[&str] = &[
     "kiro",
 ];
 
+/// Set to `1` on every session FULI itself starts (a tidying run, a wake-up). A hook that
+/// sees it records nothing, so FULI never tidies its own tidying.
+pub const FULI_INTERNAL_ENV: &str = "FULI_INTERNAL";
+
 /// Folds the spellings people and hosts use into the one FULI stores.
 /// Unknown names are kept, lowercased and trimmed.
 pub fn normalize_client_id(raw: &str) -> String {
@@ -23,7 +27,7 @@ pub fn normalize_client_id(raw: &str) -> String {
         "opencode" | "open-code" => "opencode",
         "antigravity" | "agy" | "antigravity-cli" | "gemini-antigravity" => "antigravity",
         "dsh" | "deepseek-harness" | "deepseek" => "dsh",
-        "pi" | "pi-agent" => "pi",
+        "pi" | "pi-agent" | "pi-coding-agent" => "pi",
         "cursor" | "cursor-agent" => "cursor",
         "kiro" | "kiro-cli" => "kiro",
         _ => return lower,

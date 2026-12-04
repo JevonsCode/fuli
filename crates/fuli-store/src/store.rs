@@ -5,17 +5,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use fuli_domain::now_rfc3339;
+use fuli_domain::{now_rfc3339, paths};
 
 use crate::error::{StoreError, StoreResult};
 use crate::schema::initialize_database;
-
-/// Folder name under the per-user data location. A sibling of the released app's folder,
-/// never inside it, so the two never touch each other's files.
-pub const DATA_DIR_NAME: &str = "FULI-next";
-/// A new file name: the pre-split builds used `fuli.db` in the same folder; it is left alone.
-pub const DB_FILE_NAME: &str = "fuli-next.db";
-pub const DATA_DIR_ENV: &str = "FULI_DATA_DIR";
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -57,41 +50,8 @@ impl Store {
         self.db_path.as_deref()
     }
 
-    /// The per-user folder FULI keeps everything in.
-    pub fn default_data_dir() -> PathBuf {
-        if let Ok(explicit) = std::env::var(DATA_DIR_ENV)
-            && !explicit.trim().is_empty()
-        {
-            return PathBuf::from(explicit);
-        }
-        #[cfg(windows)]
-        {
-            std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join(DATA_DIR_NAME)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join("Library")
-                .join("Application Support")
-                .join(DATA_DIR_NAME)
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-                .unwrap_or_else(std::env::temp_dir)
-                .join("fuli-next")
-        }
-    }
-
     pub fn default_db_path() -> PathBuf {
-        Self::default_data_dir().join(DB_FILE_NAME)
+        paths::db_path(&paths::data_dir())
     }
 
     /// The folder next to the database file (the data folder), or `None` for an in-memory store.
@@ -240,7 +200,10 @@ mod tests {
     #[test]
     fn the_database_sits_in_its_own_folder_under_a_new_file_name() {
         let path = Store::default_db_path();
-        assert_eq!(path.file_name().unwrap().to_string_lossy(), DB_FILE_NAME);
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            paths::DB_FILE_NAME
+        );
         assert!(
             !path
                 .components()

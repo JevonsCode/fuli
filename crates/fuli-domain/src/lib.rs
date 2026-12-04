@@ -15,6 +15,7 @@ pub mod habit_resolve;
 pub mod identity;
 pub mod knowledge;
 pub mod message;
+pub mod paths;
 pub mod project;
 pub mod proposal;
 pub mod recall;
@@ -25,7 +26,7 @@ pub mod text_enum;
 pub use board::{BoardQuery, Checkpoint, DecisionRecord, WorkItem, WorkStatus};
 pub use bot::{Bot, BotMemory, BotPermissions, BotProject, BotResolution, BotRole};
 pub use call::{Call, CallQuery, CallSource, ModelSourceKind, TidyRun, TidyStatus};
-pub use client::{KNOWN_CLIENTS, normalize_client_id};
+pub use client::{FULI_INTERNAL_ENV, KNOWN_CLIENTS, normalize_client_id};
 pub use episode::{Episode, EpisodeOrigin, Session, SessionControl};
 pub use evidence::{EdgeKind, Evidence, MemoryEdge, QuoteRef, TargetKind};
 pub use habit::{

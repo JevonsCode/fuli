@@ -1,5 +1,5 @@
-//! Where FULI keeps its files. Shared by the daemon and the `fuli` command, so the
-//! command can find the spool without linking the database.
+//! Where FULI keeps its files. The one place that knows, shared by the daemon, the store
+//! and the `fuli` command (which must find the spool without linking the database).
 
 use std::path::PathBuf;
 
@@ -39,6 +39,14 @@ pub fn data_dir() -> PathBuf {
             .unwrap_or_else(std::env::temp_dir)
             .join("fuli-next")
     }
+}
+
+/// A new file name: builds before the split used `fuli.db` in the same folder; it is
+/// left alone.
+pub const DB_FILE_NAME: &str = "fuli-next.db";
+
+pub fn db_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(DB_FILE_NAME)
 }
 
 /// Hook events wait here while the daemon is not running.

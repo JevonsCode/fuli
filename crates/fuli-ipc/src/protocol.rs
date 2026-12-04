@@ -8,8 +8,6 @@ use serde_json::Value;
 /// starts (a wake-up, a tidying run) shows up under the call that started it.
 pub const TRACE_ID_ENV: &str = "FULI_TRACE_ID";
 pub const PARENT_CALL_ENV: &str = "FULI_PARENT_CALL";
-/// Set on every session FULI itself starts. A hook that sees it records nothing.
-pub const FULI_INTERNAL_ENV: &str = "FULI_INTERNAL";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
