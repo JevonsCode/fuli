@@ -324,6 +324,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuli-search"
+version = "1.0.0-next.0"
+dependencies = [
+ "fuli-domain",
+ "fuli-store",
+]
+
+[[package]]
 name = "fuli-store"
 version = "1.0.0-next.0"
 dependencies = [
@@ -333,6 +341,17 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "fuli-tidy"
+version = "1.0.0-next.0"
+dependencies = [
+ "chrono",
+ "fuli-domain",
+ "fuli-llm",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

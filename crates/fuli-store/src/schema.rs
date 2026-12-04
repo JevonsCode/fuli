@@ -103,11 +103,15 @@ CREATE TABLE IF NOT EXISTS episodes (
     origin     TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'fuli_internal')),
     started_at TEXT NOT NULL,
     ended_at   TEXT NOT NULL DEFAULT '',
+    -- The tidying run that read this turn; empty = not read yet.
+    tidy_run_id TEXT NOT NULL DEFAULT '',
     UNIQUE(client_id, session_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_episodes_project ON episodes(project_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_episodes_bot ON episodes(bot_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_episodes_started ON episodes(started_at);
+CREATE INDEX IF NOT EXISTS idx_episodes_untidied ON episodes(project_id, started_at)
+    WHERE tidy_run_id = '' AND origin = 'user' AND ended_at != '';
 "#;
 
 /// Settled memory: knowledge, habits, where each came from, and how they relate.
@@ -593,7 +597,9 @@ mod tests {
         assert_eq!(count("work_items"), 0);
         assert_eq!(count("episodes"), 1);
         let project: Option<String> = conn
-            .query_row("SELECT project_id FROM episodes WHERE id = 'e'", [], |r| r.get(0))
+            .query_row("SELECT project_id FROM episodes WHERE id = 'e'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(project, None);
     }

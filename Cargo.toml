@@ -6,6 +6,8 @@ members = [
     "crates/fuli-ipc",
     "crates/fuli-clients",
     "crates/fuli-llm",
+    "crates/fuli-tidy",
+    "crates/fuli-search",
 ]
 # The pre-split crates stay here as a reference while their good parts are moved over.
 exclude = ["legacy"]
@@ -21,6 +23,8 @@ fuli-store = { path = "crates/fuli-store" }
 fuli-ipc = { path = "crates/fuli-ipc" }
 fuli-clients = { path = "crates/fuli-clients" }
 fuli-llm = { path = "crates/fuli-llm" }
+fuli-tidy = { path = "crates/fuli-tidy" }
+fuli-search = { path = "crates/fuli-search" }
 interprocess = "2.4.10"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

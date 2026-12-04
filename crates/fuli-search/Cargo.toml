@@ -1,0 +1,9 @@
+[package]
+name = "fuli-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fuli-domain.workspace = true
+fuli-store.workspace = true

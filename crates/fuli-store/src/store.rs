@@ -103,7 +103,12 @@ impl Store {
     }
 
     /// Runs `work` inside one transaction: everything it wrote is kept, or nothing is.
+    /// Called while a transaction is already open, it joins that one, so a caller can wrap
+    /// several multi-step writes into a single all-or-nothing change.
     pub fn in_transaction<T>(&self, work: impl FnOnce(&Self) -> StoreResult<T>) -> StoreResult<T> {
+        if !self.conn.is_autocommit() {
+            return work(self);
+        }
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         match work(self) {
             Ok(value) => {
@@ -184,6 +189,44 @@ pub(crate) fn json_column<T: serde::de::DeserializeOwned + Default>(raw: String)
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
+/// Turns "no row was changed" into `NotFound` naming what was looked for.
+pub(crate) fn require_changed(changed: usize, what: &str, id: &str) -> StoreResult<()> {
+    if changed == 0 {
+        return Err(not_found(what, id));
+    }
+    Ok(())
+}
+
+pub(crate) fn not_found(what: &str, id: &str) -> StoreError {
+    StoreError::NotFound(format!("{what} {id}"))
+}
+
+/// An optional text argument where an empty string means "not given".
+pub(crate) fn given(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// `?, ?, ?` with `n` placeholders, for `IN (...)` lists.
+pub(crate) fn placeholders(n: usize) -> String {
+    vec!["?"; n].join(", ")
+}
+
+/// A list limit as SQLite wants it: `default` when not given, never above `cap`.
+pub(crate) fn sql_limit(limit: Option<usize>, default: usize, cap: usize) -> i64 {
+    limit.unwrap_or(default).min(cap) as i64
+}
+
+/// A comma-separated column list with every column prefixed by a table alias, for joins.
+pub(crate) fn prefixed_cols(cols: &str, alias: &str) -> String {
+    cols.split(',')
+        .map(|c| format!("{alias}.{}", c.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +273,30 @@ mod tests {
         assert_eq!(store.get_setting("a").unwrap(), None);
         store.in_transaction(|s| s.set_setting("a", "2")).unwrap();
         assert_eq!(store.get_setting("a").unwrap().as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn a_transaction_inside_a_transaction_shares_its_fate() {
+        let store = Store::open_in_memory().unwrap();
+        let result: StoreResult<()> = store.in_transaction(|outer| {
+            outer.in_transaction(|inner| inner.set_setting("a", "1"))?;
+            assert_eq!(outer.get_setting("a")?.as_deref(), Some("1"));
+            Err(StoreError::InvalidInput("the outer step failed".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            store.get_setting("a").unwrap(),
+            None,
+            "the inner write went with it"
+        );
+
+        store
+            .in_transaction(|outer| {
+                outer.in_transaction(|inner| inner.set_setting("a", "2"))?;
+                outer.set_setting("b", "3")
+            })
+            .unwrap();
+        assert_eq!(store.get_setting("a").unwrap().as_deref(), Some("2"));
+        assert_eq!(store.get_setting("b").unwrap().as_deref(), Some("3"));
     }
 }

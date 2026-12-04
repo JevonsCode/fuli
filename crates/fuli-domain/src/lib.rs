@@ -18,6 +18,8 @@ pub mod message;
 pub mod project;
 pub mod proposal;
 pub mod recall;
+pub mod redact;
+pub mod source;
 pub mod text_enum;
 
 pub use board::{BoardQuery, Checkpoint, DecisionRecord, WorkItem, WorkStatus};
@@ -45,3 +47,5 @@ pub use proposal::{
 pub use recall::{
     EvidenceStatus, HitKind, RECALL_BUDGET_BYTES, RecallHit, RecallResult, RecallScope,
 };
+pub use redact::{REDACTED, contains_secret, redact_secrets};
+pub use source::{Source, SourceDoc, SourceKind, SourceMode, SourceStatus};

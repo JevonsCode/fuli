@@ -75,6 +75,8 @@ pub struct BotMemory {
 }
 
 /// Who is speaking in a session, once FULI has worked it out.
+/// Made once per turn and passed by value, so the large `Matched` variant is not boxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum BotResolution {
@@ -83,7 +85,9 @@ pub enum BotResolution {
         basis: String,
         bot: Bot,
     },
-    Ambiguous { candidates: Vec<Bot> },
+    Ambiguous {
+        candidates: Vec<Bot>,
+    },
     Unmatched,
 }
 

@@ -1,0 +1,259 @@
+//! Sessions: one row per client conversation, naming its project, bot and board row.
+
+use rusqlite::{OptionalExtension, params};
+
+use fuli_domain::{Session, SessionControl, normalize_client_id, normalize_dir_path, now_rfc3339};
+
+use crate::error::StoreResult;
+use crate::store::{Store, given, not_found, parse_column, require_changed, require_text};
+
+const SESSION_COLS: &str = "client_id, session_id, project_id, bot_id, work_item_id, cwd, model, \
+     control, created_at, updated_at";
+
+fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    Ok(Session {
+        client_id: r.get(0)?,
+        session_id: r.get(1)?,
+        project_id: r.get(2)?,
+        bot_id: r.get(3)?,
+        work_item_id: r.get(4)?,
+        cwd: r.get(5)?,
+        model: r.get(6)?,
+        control: parse_column(r.get(7)?, SessionControl::parse, "session control")?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
+}
+
+impl Store {
+    /// Creates the session row or refreshes it. A `None` or empty argument never erases
+    /// a value already stored.
+    pub fn touch_session(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        cwd: &str,
+        model: &str,
+        project_id: Option<&str>,
+        bot_id: Option<&str>,
+    ) -> StoreResult<Session> {
+        let client = normalize_client_id(client_id);
+        let session_id = require_text("session id", session_id)?;
+        let cwd = if cwd.trim().is_empty() {
+            String::new()
+        } else {
+            normalize_dir_path(cwd)
+        };
+        self.conn.execute(
+            "INSERT INTO sessions (client_id, session_id, project_id, bot_id, cwd, model, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(client_id, session_id) DO UPDATE SET
+                 project_id = COALESCE(excluded.project_id, project_id),
+                 bot_id = COALESCE(excluded.bot_id, bot_id),
+                 cwd = CASE WHEN excluded.cwd = '' THEN cwd ELSE excluded.cwd END,
+                 model = CASE WHEN excluded.model = '' THEN model ELSE excluded.model END,
+                 updated_at = excluded.updated_at",
+            params![
+                client,
+                session_id,
+                given(project_id),
+                given(bot_id),
+                cwd,
+                model.trim(),
+                now_rfc3339()
+            ],
+        )?;
+        self.get_session(&client, &session_id)?
+            .ok_or_else(|| not_found("session", &session_id))
+    }
+
+    pub fn get_session(&self, client_id: &str, session_id: &str) -> StoreResult<Option<Session>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {SESSION_COLS} FROM sessions WHERE client_id = ?1 AND session_id = ?2"
+                ),
+                params![normalize_client_id(client_id), session_id],
+                row_to_session,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn set_session_control(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        control: SessionControl,
+    ) -> StoreResult<Session> {
+        self.set_session_column(client_id, session_id, "control", Some(control.as_str()))
+    }
+
+    /// Names (or, with `None`, forgets) the bot speaking in a session.
+    pub fn set_session_bot(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        bot_id: Option<&str>,
+    ) -> StoreResult<Session> {
+        self.set_session_column(client_id, session_id, "bot_id", bot_id)
+    }
+
+    pub fn set_session_project(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        project_id: Option<&str>,
+    ) -> StoreResult<Session> {
+        self.set_session_column(client_id, session_id, "project_id", project_id)
+    }
+
+    pub fn set_session_work_item(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        work_item_id: Option<&str>,
+    ) -> StoreResult<Session> {
+        self.set_session_column(client_id, session_id, "work_item_id", work_item_id)
+    }
+
+    /// `column` is one of the fixed names above, never caller input.
+    fn set_session_column(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        column: &str,
+        value: Option<&str>,
+    ) -> StoreResult<Session> {
+        let client = normalize_client_id(client_id);
+        let changed = self.conn.execute(
+            &format!(
+                "UPDATE sessions SET {column} = ?3, updated_at = ?4 WHERE client_id = ?1 AND session_id = ?2"
+            ),
+            params![client, session_id, given(value), now_rfc3339()],
+        )?;
+        require_changed(changed, "session", &format!("{client}/{session_id}"))?;
+        self.get_session(&client, session_id)?
+            .ok_or_else(|| not_found("session", session_id))
+    }
+
+    /// Sessions of a project and/or bot (both optional), most recently active first.
+    pub fn recent_sessions(
+        &self,
+        project_id: Option<&str>,
+        bot_id: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<Session>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {SESSION_COLS} FROM sessions
+             WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR bot_id = ?2)
+             ORDER BY updated_at DESC, rowid DESC LIMIT ?3"
+        ))?;
+        let rows = stmt
+            .query_map(
+                params![given(project_id), given(bot_id), limit as i64],
+                row_to_session,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StoreError;
+    use crate::test_support::{bot, project, store};
+
+    #[test]
+    fn touching_a_session_again_never_erases_what_it_already_knows() {
+        let s = store();
+        let p = project(&s, "P");
+        let b = bot(&s, "B");
+        let first = s
+            .touch_session(
+                "Claude",
+                "s1",
+                r"T:\work\site",
+                "model-a",
+                Some(&p.id),
+                Some(&b.id),
+            )
+            .unwrap();
+        assert_eq!(first.client_id, "claude-code");
+        assert_eq!(first.cwd, "t:/work/site");
+        let again = s
+            .touch_session("claude-code", "s1", "", "", None, Some(""))
+            .unwrap();
+        assert_eq!(again.project_id.as_deref(), Some(p.id.as_str()));
+        assert_eq!(again.bot_id.as_deref(), Some(b.id.as_str()));
+        assert_eq!(again.cwd, "t:/work/site");
+        assert_eq!(again.model, "model-a");
+        assert_eq!(again.created_at, first.created_at);
+        let moved = s
+            .touch_session("claude", "s1", "t:/other", "model-b", None, None)
+            .unwrap();
+        assert_eq!(moved.cwd, "t:/other");
+        assert_eq!(moved.model, "model-b");
+        assert!(matches!(
+            s.touch_session("codex", " ", "", "", None, None),
+            Err(StoreError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn setters_change_one_field_and_need_an_existing_session() {
+        let s = store();
+        let b = bot(&s, "B");
+        s.touch_session("codex", "s1", "", "", None, None).unwrap();
+        let paused = s
+            .set_session_control("codex", "s1", SessionControl::CapturePaused)
+            .unwrap();
+        assert_eq!(paused.control, SessionControl::CapturePaused);
+        assert_eq!(
+            s.set_session_bot("codex", "s1", Some(&b.id))
+                .unwrap()
+                .bot_id,
+            Some(b.id.clone())
+        );
+        assert_eq!(s.set_session_bot("codex", "s1", None).unwrap().bot_id, None);
+        assert_eq!(
+            s.set_session_work_item("codex", "s1", Some("w1"))
+                .unwrap()
+                .work_item_id
+                .as_deref(),
+            Some("w1")
+        );
+        assert!(matches!(
+            s.set_session_project("codex", "missing", None),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn recent_sessions_filter_by_project_and_bot_newest_first() {
+        let s = store();
+        let p = project(&s, "P");
+        let b = bot(&s, "B");
+        s.touch_session("codex", "old", "", "", Some(&p.id), None)
+            .unwrap();
+        s.touch_session("codex", "new", "", "", Some(&p.id), Some(&b.id))
+            .unwrap();
+        s.touch_session("codex", "elsewhere", "", "", None, None)
+            .unwrap();
+        let ids: Vec<String> = s
+            .recent_sessions(Some(&p.id), None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.session_id)
+            .collect();
+        assert_eq!(ids, ["new", "old"]);
+        assert_eq!(
+            s.recent_sessions(Some(&p.id), Some(&b.id), 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(s.recent_sessions(None, None, 2).unwrap().len(), 2);
+    }
+}

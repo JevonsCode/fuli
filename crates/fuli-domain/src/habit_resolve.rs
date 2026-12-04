@@ -54,7 +54,10 @@ pub fn resolve_habits(items: &[Habit], work_kind: Option<&str>) -> ResolvedHabit
             HabitClass::HardRule => &mut hard_by_key,
             HabitClass::Preference => &mut soft_by_key,
         };
-        bucket.entry(item.key.clone()).or_default().push(item.clone());
+        bucket
+            .entry(item.key.clone())
+            .or_default()
+            .push(item.clone());
     }
 
     let mut hard_keys: HashSet<String> = HashSet::new();
@@ -145,8 +148,20 @@ mod tests {
     #[test]
     fn a_preference_never_overrides_a_hard_rule_on_the_same_key() {
         let items = vec![
-            habit("r1", HabitScope::Global, HabitClass::HardRule, "ui.shadows", "禁止装饰性阴影"),
-            habit("r2", HabitScope::Bot, HabitClass::Preference, "ui.shadows", "卡片加柔和投影"),
+            habit(
+                "r1",
+                HabitScope::Global,
+                HabitClass::HardRule,
+                "ui.shadows",
+                "禁止装饰性阴影",
+            ),
+            habit(
+                "r2",
+                HabitScope::Bot,
+                HabitClass::Preference,
+                "ui.shadows",
+                "卡片加柔和投影",
+            ),
         ];
         let res = resolve_habits(&items, None);
         assert_eq!(res.hard_rules.len(), 1);
@@ -157,8 +172,20 @@ mod tests {
     #[test]
     fn two_hard_rules_that_disagree_are_both_withheld_and_shown() {
         let items = vec![
-            habit("r1", HabitScope::Global, HabitClass::HardRule, "code.lang", "全部中文注释"),
-            habit("r2", HabitScope::Project, HabitClass::HardRule, "code.lang", "公开源码英文注释"),
+            habit(
+                "r1",
+                HabitScope::Global,
+                HabitClass::HardRule,
+                "code.lang",
+                "全部中文注释",
+            ),
+            habit(
+                "r2",
+                HabitScope::Project,
+                HabitClass::HardRule,
+                "code.lang",
+                "公开源码英文注释",
+            ),
         ];
         let res = resolve_habits(&items, None);
         assert!(res.hard_rules.is_empty());
@@ -169,9 +196,27 @@ mod tests {
     #[test]
     fn the_narrowest_preference_wins_bot_over_project_over_global() {
         let items = vec![
-            habit("g", HabitScope::Global, HabitClass::Preference, "reply.style", "简洁直给"),
-            habit("p", HabitScope::Project, HabitClass::Preference, "reply.style", "简洁，附图"),
-            habit("b", HabitScope::Bot, HabitClass::Preference, "reply.style", "只说结论"),
+            habit(
+                "g",
+                HabitScope::Global,
+                HabitClass::Preference,
+                "reply.style",
+                "简洁直给",
+            ),
+            habit(
+                "p",
+                HabitScope::Project,
+                HabitClass::Preference,
+                "reply.style",
+                "简洁，附图",
+            ),
+            habit(
+                "b",
+                HabitScope::Bot,
+                HabitClass::Preference,
+                "reply.style",
+                "只说结论",
+            ),
         ];
         let res = resolve_habits(&items, None);
         assert_eq!(res.preferences.len(), 1);
@@ -184,9 +229,21 @@ mod tests {
 
     #[test]
     fn ai_proposals_and_pending_habits_never_take_effect() {
-        let mut proposal = habit("a", HabitScope::Project, HabitClass::Preference, "reply.emoji", "多用表情");
+        let mut proposal = habit(
+            "a",
+            HabitScope::Project,
+            HabitClass::Preference,
+            "reply.emoji",
+            "多用表情",
+        );
         proposal.authority = HabitAuthority::AiProposal;
-        let mut pending = habit("b", HabitScope::Project, HabitClass::Preference, "reply.len", "长一点");
+        let mut pending = habit(
+            "b",
+            HabitScope::Project,
+            HabitClass::Preference,
+            "reply.len",
+            "长一点",
+        );
         pending.status = HabitStatus::Pending;
         let res = resolve_habits(&[proposal, pending], None);
         assert!(res.preferences.is_empty() && res.hard_rules.is_empty());
@@ -194,12 +251,21 @@ mod tests {
 
     #[test]
     fn a_habit_tied_to_a_kind_of_work_stays_out_of_other_work() {
-        let mut prd = habit("p", HabitScope::Project, HabitClass::Preference, "prd.format", "PRD 含竞品对比");
+        let mut prd = habit(
+            "p",
+            HabitScope::Project,
+            HabitClass::Preference,
+            "prd.format",
+            "PRD 含竞品对比",
+        );
         prd.applicability.work_kinds = vec!["prd".into()];
         let coding = resolve_habits(std::slice::from_ref(&prd), Some("coding"));
         assert!(coding.preferences.is_empty());
         assert_eq!(coding.excluded_by_occasion, 1);
-        assert_eq!(resolve_habits(std::slice::from_ref(&prd), None).excluded_by_occasion, 1);
+        assert_eq!(
+            resolve_habits(std::slice::from_ref(&prd), None).excluded_by_occasion,
+            1
+        );
         assert_eq!(resolve_habits(&[prd], Some("PRD")).preferences.len(), 1);
     }
 }

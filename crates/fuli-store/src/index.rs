@@ -42,6 +42,10 @@ pub struct IndexFilter<'a> {
     pub bot_id: Option<&'a str>,
     /// Empty = every kind.
     pub kinds: &'a [HitKind],
+    /// Set when a bot is asking. A missing `project_id` then means "rows tied to no
+    /// project only" and a missing `bot_id` "rows tied to no bot only". Off is the
+    /// person's own view, where a missing id means everything.
+    pub for_bot: bool,
 }
 
 impl Store {
@@ -93,8 +97,8 @@ impl Store {
             "SELECT kind, ref_id, project_id, bot_id, -bm25(memory_fts, 0.0, 0.0, 0.0, 0.0, 8.0, 5.0, 1.0) AS score
              FROM memory_fts
              WHERE memory_fts MATCH ?1
-               AND (project_id = '' OR ?2 = '' OR project_id = ?2)
-               AND (bot_id = '' OR ?3 = '' OR bot_id = ?3)
+               AND (project_id = '' OR project_id = ?2 OR (?2 = '' AND ?6 = 0))
+               AND (bot_id = '' OR bot_id = ?3 OR (?3 = '' AND ?6 = 0))
                AND (?4 = '' OR instr(',' || ?4 || ',', ',' || kind || ',') > 0)
              ORDER BY score DESC
              LIMIT ?5",
@@ -107,12 +111,19 @@ impl Store {
                     filter.bot_id.unwrap_or(""),
                     kinds_csv,
                     limit as i64,
+                    filter.for_bot as i64,
                 ],
                 |r| {
                     let kind_raw: String = r.get(0)?;
                     let project: String = r.get(2)?;
                     let bot: String = r.get(3)?;
-                    Ok((kind_raw, r.get::<_, String>(1)?, project, bot, r.get::<_, f64>(4)?))
+                    Ok((
+                        kind_raw,
+                        r.get::<_, String>(1)?,
+                        project,
+                        bot,
+                        r.get::<_, f64>(4)?,
+                    ))
                 },
             )?
             .collect::<Result<Vec<_>, _>>()?;
@@ -135,7 +146,15 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn put(store: &Store, kind: HitKind, id: &str, project: Option<&str>, bot: Option<&str>, title: &str, body: &str) {
+    fn put(
+        store: &Store,
+        kind: HitKind,
+        id: &str,
+        project: Option<&str>,
+        bot: Option<&str>,
+        title: &str,
+        body: &str,
+    ) {
         store
             .index_put(&IndexEntry {
                 kind,
@@ -152,9 +171,33 @@ mod tests {
     #[test]
     fn search_sees_the_project_and_global_rows_but_not_another_projects() {
         let store = Store::open_in_memory().unwrap();
-        put(&store, HitKind::Knowledge, "k-mine", Some("p1"), None, "发版流程", "先跑端到端测试再发版");
-        put(&store, HitKind::Knowledge, "k-other", Some("p2"), None, "发版流程", "直接发版");
-        put(&store, HitKind::Knowledge, "k-global", None, None, "发版规矩", "发版前通知所有人");
+        put(
+            &store,
+            HitKind::Knowledge,
+            "k-mine",
+            Some("p1"),
+            None,
+            "发版流程",
+            "先跑端到端测试再发版",
+        );
+        put(
+            &store,
+            HitKind::Knowledge,
+            "k-other",
+            Some("p2"),
+            None,
+            "发版流程",
+            "直接发版",
+        );
+        put(
+            &store,
+            HitKind::Knowledge,
+            "k-global",
+            None,
+            None,
+            "发版规矩",
+            "发版前通知所有人",
+        );
 
         let filter = IndexFilter {
             project_id: Some("p1"),
@@ -174,7 +217,15 @@ mod tests {
     #[test]
     fn a_bots_own_memory_is_invisible_to_other_bots() {
         let store = Store::open_in_memory().unwrap();
-        put(&store, HitKind::BotMemory, "m1", None, Some("b1"), "飞书命令行", "用 lark-cli 发消息");
+        put(
+            &store,
+            HitKind::BotMemory,
+            "m1",
+            None,
+            Some("b1"),
+            "飞书命令行",
+            "用 lark-cli 发消息",
+        );
         let mine = IndexFilter {
             bot_id: Some("b1"),
             ..Default::default()
@@ -188,11 +239,104 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_asking_without_a_project_or_a_name_sees_only_what_belongs_to_no_one() {
+        let store = Store::open_in_memory().unwrap();
+        put(
+            &store,
+            HitKind::Knowledge,
+            "k-p1",
+            Some("p1"),
+            None,
+            "部署 手册",
+            "x",
+        );
+        put(
+            &store,
+            HitKind::Knowledge,
+            "k-global",
+            None,
+            None,
+            "部署 规矩",
+            "x",
+        );
+        put(
+            &store,
+            HitKind::BotMemory,
+            "m-b1",
+            None,
+            Some("b1"),
+            "部署 笔记",
+            "x",
+        );
+        let ids = |filter: &IndexFilter<'_>| {
+            let mut ids: Vec<String> = store
+                .index_search("部署", filter, 10)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.ref_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        // The person's own view: everything.
+        assert_eq!(
+            ids(&IndexFilter::default()),
+            vec!["k-global", "k-p1", "m-b1"]
+        );
+        // A bot with neither a project nor a name.
+        let nobody = IndexFilter {
+            for_bot: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&nobody), vec!["k-global"]);
+        // A named bot outside any project sees its own memory, not the project's knowledge.
+        let b1 = IndexFilter {
+            bot_id: Some("b1"),
+            for_bot: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&b1), vec!["k-global", "m-b1"]);
+        // Another bot inside the project sees the project, not b1's memory.
+        let b2 = IndexFilter {
+            project_id: Some("p1"),
+            bot_id: Some("b2"),
+            for_bot: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&b2), vec!["k-global", "k-p1"]);
+    }
+
+    #[test]
     fn putting_a_row_again_replaces_it_and_kinds_can_be_narrowed() {
         let store = Store::open_in_memory().unwrap();
-        put(&store, HitKind::Knowledge, "k1", None, None, "旧标题 alpha", "body");
-        put(&store, HitKind::Knowledge, "k1", None, None, "新标题 beta", "body");
-        put(&store, HitKind::Habit, "h1", None, None, "beta 习惯", "body");
+        put(
+            &store,
+            HitKind::Knowledge,
+            "k1",
+            None,
+            None,
+            "旧标题 alpha",
+            "body",
+        );
+        put(
+            &store,
+            HitKind::Knowledge,
+            "k1",
+            None,
+            None,
+            "新标题 beta",
+            "body",
+        );
+        put(
+            &store,
+            HitKind::Habit,
+            "h1",
+            None,
+            None,
+            "beta 习惯",
+            "body",
+        );
 
         let all = IndexFilter::default();
         assert!(store.index_search("alpha", &all, 10).unwrap().is_empty());
@@ -207,16 +351,39 @@ mod tests {
         assert_eq!(hits[0].ref_id, "h1");
 
         store.index_remove(HitKind::Habit, "h1").unwrap();
-        assert!(store.index_search("beta", &only_habits, 10).unwrap().is_empty());
+        assert!(
+            store
+                .index_search("beta", &only_habits, 10)
+                .unwrap()
+                .is_empty()
+        );
         assert!(store.index_search("", &all, 10).unwrap().is_empty());
     }
 
     #[test]
     fn a_title_match_ranks_above_a_body_match() {
         let store = Store::open_in_memory().unwrap();
-        put(&store, HitKind::Knowledge, "in-body", None, None, "别的事情", "这里提到了 rollback 一次");
-        put(&store, HitKind::Knowledge, "in-title", None, None, "rollback 手册", "步骤说明");
-        let hits = store.index_search("rollback", &IndexFilter::default(), 10).unwrap();
+        put(
+            &store,
+            HitKind::Knowledge,
+            "in-body",
+            None,
+            None,
+            "别的事情",
+            "这里提到了 rollback 一次",
+        );
+        put(
+            &store,
+            HitKind::Knowledge,
+            "in-title",
+            None,
+            None,
+            "rollback 手册",
+            "步骤说明",
+        );
+        let hits = store
+            .index_search("rollback", &IndexFilter::default(), 10)
+            .unwrap();
         assert_eq!(hits[0].ref_id, "in-title");
     }
 }
