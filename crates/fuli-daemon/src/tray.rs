@@ -368,6 +368,9 @@ pub fn run(app: &Arc<App>, endpoint: &str) -> std::io::Result<()> {
     // Named so the shared pieces above stay checked on this platform too.
     let _ = (open_window, quit, endpoint, waiting_for_person, COUNT_EVERY);
     let _ = (STILL_RGBA, ATTENTION_RGBA, busy_frames, next_picture);
+    let _ = (Words::open, Words::quit, Words::tooltip, |lang| Words {
+        lang,
+    });
     while !app.is_shutting_down() {
         std::thread::sleep(REST);
     }
