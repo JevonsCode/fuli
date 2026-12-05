@@ -15,9 +15,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
+      # The window draws through the system's own display, font and sound libraries.
+      - name: Install what the window needs to build on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config \
+            libasound2-dev libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
@@ -53,6 +63,13 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: bash packaging/macos/build-app-and-dmg.sh
+      - name: Package Linux programs
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p dist-next
+          tar -C target/release -czf dist-next/FULI-NEXT-linux-x64.tar.gz fuli-daemon fuli fuli-ui
+          cp LICENSE dist-next/
       - name: Upload Windows release artifact
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -65,3 +82,9 @@ jobs:
         with:
           name: FULI-macos-dmg
           path: dist-next/*.dmg
+      - name: Upload Linux release artifact
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FULI-linux-x64
+          path: dist-next/*.tar.gz
