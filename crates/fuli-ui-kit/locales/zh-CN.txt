@@ -53,6 +53,26 @@ board.decide_label = 等你决定
 board.state_label = 现在的进展
 board.next_label = 接下来
 board.status_label = 状态
+board.recap = 回顾
+
+# 回顾：这段时间做过的事
+recap.title = 回顾
+recap.subtitle = 所有客户端里做过的事
+recap.today = 今天
+recap.yesterday = 昨天
+recap.week = 近 7 天
+recap.month = 近 30 天
+recap.loading = 正在读取这段时间做过的事
+recap.total = {sessions} 段对话 · {turns} 轮
+recap.turns = {n} 轮
+recap.empty = 这段时间没有记录。
+recap.work = 推进的事
+recap.asked = 问过的
+recap.then = 后来：{what}
+recap.no_words = （没有文字）
+recap.more_sessions = 还有 {n} 段对话没列出
+recap.learned = 记下的
+recap.hint = 想要写成一段话，在任何客户端里说「总结一下今天」。
 
 # 待你点头
 nods.loading = 正在读取待你点头的建议

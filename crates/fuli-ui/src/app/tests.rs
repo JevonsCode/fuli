@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use super::FuliApp;
 use crate::daemon::{Daemon, Service, UiError};
-use crate::pages::Page;
+use crate::pages::board::recap::Stretch;
+use crate::pages::{Opened, Page};
 use crate::shell::Shell;
 use crate::ui::Ui;
 
@@ -104,6 +105,13 @@ fn manage(action: &str, args: &Value, waiting: u64) -> Value {
             "source": {"kind": "client", "name": "claude-code"},
             "waiting": [{"project": "Shop", "turns": 7}],
             "last_run": {"status": "done", "turns": 12, "proposals": 2, "ended_at": AT}}),
+        "summary.facts" => json!({"sessions": 2, "turns": 9, "projects": [
+            {"project": "Shop", "turns": 9, "session_count": 2,
+             "sessions": [{"client": "Codex", "bot": "Mira", "turns": 7, "to": AT,
+                           "asked": "Build the checkout page", "then": "Now add PayPal"}],
+             "work": [{"title": "Checkout page", "status": "doing", "state": "Card form done"}],
+             "learned": ["Test database port"]},
+        ]}),
         "client.list" => json!({"clients": [
             {"id": "claude-code", "name": "Claude Code", "installed": true, "records_turns": true,
              "tools": true, "can_be_woken": true, "can_tidy": true},
@@ -279,6 +287,31 @@ fn a_board_left_open_reads_again_when_the_service_wrote_something(cx: &mut TestA
         assert_eq!(app.counts.suggestions_waiting, 2);
         assert!(app.opened().is_some_and(|o| o.ready(cx)));
     });
+}
+
+#[gpui_kit::test]
+fn looking_back_opens_a_drawer_with_what_was_done(cx: &mut TestAppContext) {
+    let (window, app) = open(cx, Arc::default(), Page::Board);
+    cx.run_until_parked();
+    let board = cx.read(|cx| match app.read(cx).opened() {
+        Some(Opened::Board(board)) => board.clone(),
+        _ => panic!("the board is open"),
+    });
+    board.update(cx, |page, cx| page.look_back(Stretch::Week, cx));
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let overlay = app.update(cx, |app, cx| {
+            app.opened().and_then(|o| o.overlay(window, cx))
+        });
+        assert!(overlay.is_some(), "回顾 is a drawer over the board");
+        let page = board.read(cx);
+        let recap = page.looked_back().expect("the stretch was read");
+        assert_eq!((recap.sessions, recap.turns), (2, 9));
+        assert_eq!(recap.projects[0].sessions[0].client, "Codex");
+        assert_eq!(recap.projects[0].work[0].title, "Checkout page");
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

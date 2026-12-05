@@ -4,9 +4,9 @@
 use chrono::Utc;
 use fuli_domain::WorkStatus;
 use fuli_ui_kit::{
-    ControlSize, DrawerParts, Tone, badge, card, checkbox, colors, divider, drawer, empty_line,
-    field, group_label, icon_button, icons, page, page_header, row_card, row_meta, row_title,
-    stagger, stat_tile, typography,
+    ButtonKind, ControlSize, DrawerParts, Tone, badge, button, card, checkbox, colors, divider,
+    drawer, empty_line, field, group_label, icon_button, icons, page, page_header, row_card,
+    row_meta, row_title, stagger, stat_tile, tab, typography,
 };
 use gpui_kit::{
     AnyElement, Context, IntoElement, ParentElement, Render, SharedString,
@@ -24,8 +24,10 @@ use crate::ui::{Loaded, Ui};
 use crate::when::ago;
 
 pub mod model;
+pub mod recap;
 
 use model::{ProjectGroup, WorkRow, group, parse_rows, waits_for_person};
+use recap::{Recap, Stretch};
 
 /// The three numbers at the top of the board.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,6 +64,9 @@ pub struct BoardPage {
     /// The row whose drawer is open.
     open: Option<String>,
     open_first: bool,
+    /// 回顾 is open, looking this far back.
+    looking_back: Option<Stretch>,
+    recap: Loaded<Recap>,
 }
 
 impl BoardPage {
@@ -74,6 +79,8 @@ impl BoardPage {
             filter: ChoiceFilter::new(l.s("filter.all_projects"), 200.0),
             open: None,
             open_first,
+            looking_back: None,
+            recap: Loaded::default(),
         };
         page.reload(cx);
         page
@@ -109,6 +116,90 @@ impl BoardPage {
             },
         );
         cx.notify();
+    }
+
+    /// Opens 回顾 on `stretch`, or moves it there. What was shown stays until the new
+    /// stretch is read, except when the drawer was closed in between.
+    pub(crate) fn look_back(&mut self, stretch: Stretch, cx: &mut Context<Self>) {
+        if self.looking_back.is_none() {
+            self.recap = Loaded::default();
+        }
+        self.looking_back = Some(stretch);
+        self.open = None;
+        let generation = self.recap.start();
+        self.ui.run(
+            cx,
+            move |daemon| {
+                let args = serde_json::json!({ "since": stretch.since(), "limit": 12 });
+                Ok(recap::parse(&daemon.manage("summary.facts", args)?))
+            },
+            move |page, result, cx| {
+                page.recap.finish(generation, result);
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// What 回顾 shows, once read.
+    #[cfg(test)]
+    pub(crate) fn looked_back(&self) -> Option<&Recap> {
+        self.looking_back.and(self.recap.data.as_ref())
+    }
+
+    fn recap_drawer(&self, stretch: Stretch, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.ui.l;
+        let tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(16.0))
+            .children(Stretch::ALL.map(|s| {
+                tab(
+                    SharedString::from(format!("recap-{}", s.since())),
+                    s.label(l),
+                    s == stretch,
+                )
+                .on_click(cx.listener(move |page, _, _, cx| page.look_back(s, cx)))
+            }));
+        let content = body(
+            &self.recap,
+            l,
+            l.s("recap.loading"),
+            cx.listener(move |page, _, _, cx| page.look_back(stretch, cx)),
+            |data| recap::body(data, Utc::now(), l),
+        );
+        let close = cx.listener(|page, _, _, cx| {
+            page.looking_back = None;
+            cx.notify();
+        });
+        let dismiss = cx.listener(|page, _: &(), _, cx| {
+            page.looking_back = None;
+            cx.notify();
+        });
+        let subtitle = match &self.recap.data {
+            Some(data) => l.f(
+                "recap.total",
+                &[("sessions", &data.sessions), ("turns", &data.turns)],
+            ),
+            None => l.s("recap.subtitle").to_string(),
+        };
+        drawer(
+            "recap-drawer",
+            DrawerParts {
+                title: l.s("recap.title").into(),
+                subtitle: Some(subtitle.into()),
+                close: close_button(close),
+                body: div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(tabs)
+                    .child(content)
+                    .into_any_element(),
+                footer: None,
+            },
+            Rc::new(move |window, cx| dismiss(&(), window, cx)),
+        )
     }
 
     fn stat_tiles(&self, data: &BoardData, cx: &mut Context<Self>) -> AnyElement {
@@ -366,7 +457,10 @@ impl PageView for BoardPage {
     }
 
     fn overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.drawer(cx)
+        match self.looking_back {
+            Some(stretch) => Some(self.recap_drawer(stretch, cx)),
+            None => self.drawer(cx),
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -393,11 +487,24 @@ impl Render for BoardPage {
         }
         let refresh = icon_button("board-refresh", icons::REFRESH, ControlSize::Md)
             .on_click(cx.listener(|page, _, _, cx| page.reload(cx)));
+        let look_back = button(
+            "board-recap",
+            ButtonKind::Secondary,
+            l.s("board.recap"),
+            ControlSize::Md,
+        )
+        .on_click(cx.listener(|page, _, _, cx| page.look_back(Stretch::Today, cx)));
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(look_back)
+            .child(refresh);
         let header = page_header(
             l.s("nav.board"),
             Some(header_right(
                 self.loaded.pending,
-                Some(refresh.into_any_element()),
+                Some(actions.into_any_element()),
             )),
         );
         let content = match &self.loaded.data {

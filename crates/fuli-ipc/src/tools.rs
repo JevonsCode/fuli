@@ -119,7 +119,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: TOOL_MANAGE,
-            description: "Everything else in FULI (projects, bots, what waits for the person, knowledge, habits, call log, tidying, settings). Call with action `help` to list actions; `help` with `args.action` explains one.",
+            description: "Everything else in FULI (projects, bots, what waits for the person, knowledge, habits, a summary of past work, call log, tidying, settings). Call with action `help` to list actions; `help` with `args.action` explains one.",
             input_schema: json!({
                 "type": "object",
                 "properties": {

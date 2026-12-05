@@ -11,6 +11,7 @@ mod memory;
 mod past;
 mod projects;
 mod proposals;
+mod recap;
 mod records;
 mod sources;
 mod system;
@@ -42,6 +43,7 @@ fn all() -> impl Iterator<Item = &'static Action> {
         .chain(proposals::ACTIONS)
         .chain(memory::ACTIONS)
         .chain(past::ACTIONS)
+        .chain(recap::ACTIONS)
         .chain(records::ACTIONS)
         .chain(sources::ACTIONS)
         .chain(system::ACTIONS)

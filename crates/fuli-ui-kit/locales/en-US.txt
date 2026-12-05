@@ -54,6 +54,26 @@ board.decide_label = For you to decide
 board.state_label = Where it stands
 board.next_label = Next
 board.status_label = Status
+board.recap = Look back
+
+# Looking back: what was done in a stretch of time
+recap.title = Looking back
+recap.subtitle = What was done, in every client
+recap.today = Today
+recap.yesterday = Yesterday
+recap.week = 7 days
+recap.month = 30 days
+recap.loading = Reading what was done in this stretch
+recap.total = {sessions} sessions · {turns} turns
+recap.turns = {n} turns
+recap.empty = Nothing was recorded in this stretch.
+recap.work = Work that moved
+recap.asked = What was asked
+recap.then = Later: {what}
+recap.no_words = (no words)
+recap.more_sessions = {n} more sessions not listed
+recap.learned = Learned
+recap.hint = For a written summary, say "summarize today" in any client.
 
 # Your nod
 nods.loading = Reading the suggestions that wait for you
