@@ -2,22 +2,16 @@
 //! hosted APIs and local servers such as Ollama or LM Studio alike.
 
 use std::fmt;
-use std::io::ErrorKind;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use ureq::http::Response;
-use ureq::{Agent, Body};
 
-use crate::extract::{extract_json, snippet};
+use crate::extract::extract_json;
+use crate::http::{Exchange, JsonPost, REDACTED, agent, redact};
 use crate::port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
 
 /// The schema name sent with `response_format: json_schema`.
 const SCHEMA_NAME: &str = "decisions";
-/// How many characters of an error body an `Http` error quotes.
-const BODY_SNIPPET_CHARS: usize = 200;
-/// Replaces the API key wherever it could leak into error text.
-const REDACTED: &str = "[redacted]";
 
 /// Settings for one OpenAI-compatible endpoint. An empty `api_key` sends no
 /// `Authorization` header, which is what local servers expect.
@@ -57,13 +51,6 @@ enum Format {
     JsonObject,
 }
 
-/// What one HTTP exchange produced before it is turned into a decision.
-enum Exchange {
-    Answer(Value),
-    /// The endpoint rejected the request shape (400 or 422).
-    Rejected,
-}
-
 impl OpenAiCompatible {
     /// The full `chat/completions` URL. The base may end with `/v1`, a slash,
     /// or even `/chat/completions`; nothing is doubled.
@@ -73,12 +60,17 @@ impl OpenAiCompatible {
         format!("{}/chat/completions", base.trim_end_matches('/'))
     }
 
-    fn agent(&self) -> Agent {
-        let config = Agent::config_builder()
-            .timeout_global(Some(self.timeout))
-            .http_status_as_error(false)
-            .build();
-        Agent::new_with_config(config)
+    /// Where every attempt goes. An empty key sends no `Authorization` header.
+    fn post(&self) -> JsonPost<'_> {
+        let mut headers = Vec::new();
+        if !self.api_key.is_empty() {
+            headers.push(("Authorization", format!("Bearer {}", self.api_key)));
+        }
+        JsonPost {
+            url: self.endpoint_url(),
+            headers,
+            secret: &self.api_key,
+        }
     }
 
     /// Builds the request body for one attempt.
@@ -91,13 +83,7 @@ impl OpenAiCompatible {
                     "json_schema": { "name": SCHEMA_NAME, "schema": req.json_schema, "strict": true }
                 }),
             ),
-            Format::JsonObject => (
-                format!(
-                    "{}\n\nAnswer with a single JSON value that matches this JSON Schema:\n{}",
-                    req.system, req.json_schema
-                ),
-                json!({ "type": "json_object" }),
-            ),
+            Format::JsonObject => (req.system_with_schema(), json!({ "type": "json_object" })),
         };
         json!({
             "model": self.model,
@@ -111,72 +97,6 @@ impl OpenAiCompatible {
         })
     }
 
-    /// Sends one attempt and classifies the HTTP outcome.
-    fn exchange(&self, agent: &Agent, body: &Value) -> Result<Exchange, LlmError> {
-        let mut request = agent
-            .post(self.endpoint_url())
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json");
-        if !self.api_key.is_empty() {
-            request = request.header("Authorization", format!("Bearer {}", self.api_key));
-        }
-        let bytes = serde_json::to_vec(body).map_err(|e| LlmError::BadOutput(e.to_string()))?;
-        let mut response = request
-            .send(&bytes[..])
-            .map_err(|e| self.transport_error(e))?;
-        let status = response.status().as_u16();
-        match status {
-            200..=299 => {
-                let text = self.read_body(&mut response)?;
-                serde_json::from_str(&text)
-                    .map(Exchange::Answer)
-                    .map_err(|_| {
-                        LlmError::BadOutput(format!(
-                            "response is not JSON: {}",
-                            self.redact(&snippet(&text, BODY_SNIPPET_CHARS))
-                        ))
-                    })
-            }
-            400 | 422 => Ok(Exchange::Rejected),
-            401 | 403 => Err(LlmError::Auth),
-            429 => Err(LlmError::RateLimited {
-                retry_after_secs: retry_after(&response),
-            }),
-            _ => {
-                let text = self.read_body(&mut response).unwrap_or_default();
-                Err(LlmError::Http {
-                    status,
-                    body_snippet: self.redact(&snippet(&text, BODY_SNIPPET_CHARS)),
-                })
-            }
-        }
-    }
-
-    fn read_body(&self, response: &mut Response<Body>) -> Result<String, LlmError> {
-        response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| self.transport_error(e))
-    }
-
-    /// Maps a ureq transport failure to a key-free error.
-    fn transport_error(&self, error: ureq::Error) -> LlmError {
-        match error {
-            ureq::Error::Timeout(_) => LlmError::Timeout,
-            ureq::Error::Io(io) if io.kind() == ErrorKind::TimedOut => LlmError::Timeout,
-            other => LlmError::Network(self.redact(&other.to_string())),
-        }
-    }
-
-    /// Removes the API key from text that may end up in an error message.
-    fn redact(&self, text: &str) -> String {
-        if self.api_key.is_empty() {
-            text.to_string()
-        } else {
-            text.replace(&self.api_key, REDACTED)
-        }
-    }
-
     /// Turns a successful `chat/completions` answer into a decision.
     fn to_decision(&self, answer: &Value) -> Result<DecisionResponse, LlmError> {
         let choice = &answer["choices"][0];
@@ -187,7 +107,7 @@ impl OpenAiCompatible {
             LlmError::BadOutput(message) if choice["finish_reason"] == "length" => {
                 LlmError::BadOutput(format!("answer was cut off at the token limit; {message}"))
             }
-            LlmError::BadOutput(message) => LlmError::BadOutput(self.redact(&message)),
+            LlmError::BadOutput(message) => LlmError::BadOutput(redact(&self.api_key, &message)),
             other => other,
         })?;
         let usage = &answer["usage"];
@@ -204,18 +124,6 @@ impl OpenAiCompatible {
     }
 }
 
-/// Reads `Retry-After` as whole seconds. HTTP-date values are ignored.
-fn retry_after(response: &Response<Body>) -> Option<u64> {
-    response
-        .headers()
-        .get("retry-after")?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
 impl DecisionModel for OpenAiCompatible {
     fn name(&self) -> String {
         format!("{} at {}", self.model, self.base_url.trim_end_matches('/'))
@@ -229,9 +137,9 @@ impl DecisionModel for OpenAiCompatible {
                 "the endpoint address or model is not set".to_string(),
             ));
         }
-        let agent = self.agent();
+        let (agent, post) = (agent(self.timeout), self.post());
         for format in [Format::StrictSchema, Format::JsonObject] {
-            match self.exchange(&agent, &self.body(req, format))? {
+            match post.send(&agent, &self.body(req, format))? {
                 Exchange::Answer(answer) => return self.to_decision(&answer),
                 Exchange::Rejected if format == Format::StrictSchema => continue,
                 Exchange::Rejected => break,
@@ -481,7 +389,7 @@ mod tests {
             } => {
                 assert_eq!(status, 500);
                 assert!(body_snippet.starts_with("overloaded"));
-                assert!(body_snippet.chars().count() <= BODY_SNIPPET_CHARS + 3);
+                assert!(body_snippet.chars().count() <= crate::http::BODY_SNIPPET_CHARS + 3);
             }
             other => panic!("expected Http, got {other:?}"),
         }

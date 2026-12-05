@@ -9,7 +9,7 @@ use serde_json::Value;
 use fuli_clients::OneShotRequest;
 use fuli_domain::{ModelSourceKind, paths};
 use fuli_llm::{
-    ClientBacked, ClientCandidate, DecisionModel, NoSourceReason, OneShotRunner, OpenAiCompatible,
+    ClientBacked, ClientCandidate, DecisionModel, ModelEndpoint, NoSourceReason, OneShotRunner,
     SourceChoice, SourceInputs, pick_source,
 };
 use fuli_store::{Store, StoreResult};
@@ -59,7 +59,7 @@ pub fn build(store: &Store, data_dir: &Path, choice: &SourceChoice) -> StoreResu
     Ok(match choice {
         SourceChoice::ApiKey => Some(Picked {
             kind: ModelSourceKind::ApiKey,
-            model: Box::new(OpenAiCompatible {
+            model: Box::new(ModelEndpoint {
                 base_url: settings::text(store, settings::MODEL_BASE_URL)?,
                 model: settings::text(store, settings::MODEL_NAME)?,
                 api_key: settings::text(store, settings::MODEL_API_KEY)?,

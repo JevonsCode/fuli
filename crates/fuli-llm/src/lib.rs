@@ -4,9 +4,12 @@
 //! in a fixed JSON shape: one call, no tools. Every model source implements
 //! [`DecisionModel`]; [`pick_source`] chooses which source to use.
 
+pub mod anthropic;
 pub mod backoff;
 pub mod client_backed;
+pub mod endpoint;
 pub mod extract;
+mod http;
 pub mod openai_compat;
 pub mod port;
 pub mod presets;
@@ -15,8 +18,10 @@ pub mod source;
 #[cfg(test)]
 mod mock_http;
 
+pub use anthropic::AnthropicMessages;
 pub use backoff::{PERMANENT_WAIT, is_permanent, next_attempt_after};
 pub use client_backed::{ClientBacked, OneShotRunner};
+pub use endpoint::ModelEndpoint;
 pub use extract::extract_json;
 pub use openai_compat::OpenAiCompatible;
 pub use port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};

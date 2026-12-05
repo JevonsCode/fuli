@@ -50,7 +50,7 @@ pub const KNOWN: &[Known] = &[
     Known {
         key: MODEL_BASE_URL,
         default: "",
-        about: "An OpenAI-compatible endpoint for tidying. Empty: use an installed client instead.",
+        about: "An OpenAI- or Anthropic-compatible endpoint for tidying. Empty: use an installed client instead.",
     },
     Known {
         key: MODEL_NAME,

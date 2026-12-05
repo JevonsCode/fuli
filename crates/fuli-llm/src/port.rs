@@ -13,6 +13,17 @@ pub struct DecisionRequest {
     pub max_output_tokens: u32,
 }
 
+impl DecisionRequest {
+    /// The instructions with the answer's shape spelled out, for endpoints that cannot
+    /// enforce a schema themselves.
+    pub fn system_with_schema(&self) -> String {
+        format!(
+            "{}\n\nAnswer with a single JSON value that matches this JSON Schema:\n{}",
+            self.system, self.json_schema
+        )
+    }
+}
+
 /// The parsed JSON answer plus who answered and what it cost.
 /// Token counts are 0 when the source cannot report them.
 #[derive(Debug, Clone, PartialEq)]

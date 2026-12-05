@@ -74,7 +74,7 @@ pub struct CallQuery {
 text_enum! {
     /// Where the model for a tidying run came from.
     pub enum ModelSourceKind {
-        /// A key the person entered (any OpenAI-compatible endpoint, local ones included).
+        /// An endpoint the person entered (OpenAI- or Anthropic-compatible, local ones included).
         ApiKey => "api_key",
         /// One headless run of a client the person installed.
         Client => "client",
