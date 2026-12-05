@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Package FULI NEXT native macOS FULI.app bundle + compressed .dmg
+# Package FULI NEXT native macOS FULI NEXT.app bundle + compressed .dmg
 # Usage: bash packaging/macos/build-app-and-dmg.sh [version] [out_dir]
 
-VERSION="${1:-1.0.0-next.0}"
+VERSION="${1:-1.0.0-next.2}"
 OUT_DIR="${2:-dist-next}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 REL_DIR="$REPO_ROOT/target/release"
 DIST_ROOT="$REPO_ROOT/$OUT_DIR"
-APP_DIR="$DIST_ROOT/FULI.app"
-DMG_PATH="$DIST_ROOT/FULI-${VERSION}-macos.dmg"
+APP_DIR="$DIST_ROOT/FULI NEXT.app"
+DMG_PATH="$DIST_ROOT/FULI-NEXT-${VERSION}-macos.dmg"
 
-for bin in fuli-context fuli fuli-ui; do
+for bin in fuli-daemon fuli fuli-ui; do
   if [[ ! -f "$REL_DIR/$bin" ]]; then
     echo "Missing release binary $REL_DIR/$bin — run 'cargo build --release --workspace' first." >&2
     exit 1
@@ -22,10 +22,10 @@ done
 rm -rf "$APP_DIR" "$DMG_PATH"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
-cp "$REL_DIR/fuli-context" "$APP_DIR/Contents/MacOS/fuli-context"
+cp "$REL_DIR/fuli-daemon" "$APP_DIR/Contents/MacOS/fuli-daemon"
 cp "$REL_DIR/fuli"         "$APP_DIR/Contents/MacOS/fuli"
 cp "$REL_DIR/fuli-ui"      "$APP_DIR/Contents/MacOS/fuli-ui"
-chmod +x "$APP_DIR/Contents/MacOS/fuli-context" "$APP_DIR/Contents/MacOS/fuli" "$APP_DIR/Contents/MacOS/fuli-ui"
+chmod +x "$APP_DIR/Contents/MacOS/fuli-daemon" "$APP_DIR/Contents/MacOS/fuli" "$APP_DIR/Contents/MacOS/fuli-ui"
 cp "$REPO_ROOT/LICENSE" "$APP_DIR/Contents/Resources/LICENSE"
 
 # Generate native macOS .icns icon from official 1024px brand icon when sips + iconutil exist
@@ -48,9 +48,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>FULI</string>
+  <string>FULI NEXT</string>
   <key>CFBundleDisplayName</key>
-  <string>FULI</string>
+  <string>FULI NEXT</string>
   <key>CFBundleIdentifier</key>
   <string>com.fuli.desktop.next</string>
   <key>CFBundleVersion</key>
@@ -58,7 +58,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleExecutable</key>
-  <string>fuli-context</string>
+  <string>fuli-daemon</string>
   <key>CFBundleIconFile</key>
   <string>FULI.icns</string>
   <key>CFBundlePackageType</key>
@@ -87,9 +87,9 @@ EOF
 # Build compressed .dmg when hdiutil is available (macOS)
 if command -v hdiutil >/dev/null 2>&1; then
   DMG_STAGE="$(mktemp -d)"
-  cp -R "$APP_DIR" "$DMG_STAGE/FULI.app"
+  cp -R "$APP_DIR" "$DMG_STAGE/FULI NEXT.app"
   ln -s /Applications "$DMG_STAGE/Applications"
-  hdiutil create -volname "FULI ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+  hdiutil create -volname "FULI NEXT ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
   rm -rf "$DMG_STAGE"
   ls -lh "$DMG_PATH"
 else

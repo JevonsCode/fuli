@@ -1,133 +1,226 @@
-use gpui_kit::{FontWeight, Pixels, Rgba, px, rgb, rgba};
+//! Design tokens: the only place colours, sizes and type steps are written down.
+//! Pages never use a raw colour or a raw control height; they ask for these.
 
-/// FULI light minimalist palette:
-/// warm neutral canvas, pure white hairline-bordered cards, near-black ink
-/// for primary actions, muted gold for compounding & progress, crimson strictly
-/// for hard-rule conflicts or destructive actions.
+use gpui_kit::{BoxShadow, FontWeight, Pixels, Rgba, hsla, point, px, rgb, rgba};
+
+/// One full set of colours. Only the light set exists today; a dark set would be a
+/// second `Palette` value read through [`active`], with no change to any page.
+pub struct Palette {
+    pub canvas: u32,
+    pub surface: u32,
+    pub ink: u32,
+    pub ink_hover: u32,
+    pub secondary: u32,
+    pub muted: u32,
+    pub gold: u32,
+    pub success: u32,
+    pub success_bg: u32,
+    pub warning: u32,
+    pub warning_bg: u32,
+    pub danger: u32,
+    pub danger_bg: u32,
+    pub danger_border: u32,
+}
+
+/// Glass: a cool, see-through window with panels of translucent white layered on it,
+/// each layer a little brighter than the one under it. Near-black ink for the main
+/// action, muted gold for what grows, crimson only for hard rules and erasing. Fills
+/// that sit on glass (hover, insets, hairlines) are thin washes of ink, so they read the
+/// same whatever shows through.
+pub const LIGHT: Palette = Palette {
+    canvas: 0xf1f2f5,
+    surface: 0xffffff,
+    ink: 0x17171a,
+    ink_hover: 0x2c2c31,
+    secondary: 0x4b4b52,
+    muted: 0x66666d,
+    gold: 0xa8824a,
+    success: 0x087b63,
+    success_bg: 0xe6f4ef,
+    warning: 0x92400e,
+    warning_bg: 0xfef3c7,
+    danger: 0xb42318,
+    danger_bg: 0xfef2f2,
+    danger_border: 0xfecdca,
+};
+
+/// The palette in use. The window exposes no switch; this is where one would read it.
+pub fn active() -> &'static Palette {
+    &LIGHT
+}
+
+/// Whether the system blurs what is behind the window. Where it does, the window itself
+/// is glass; elsewhere it is the plain canvas and only the panels are layered.
+pub fn glass_window() -> bool {
+    cfg!(any(target_os = "windows", target_os = "macos"))
+}
+
 pub mod colors {
     use super::*;
 
-    pub const CANVAS_HEX: u32 = 0xf2f2ef;
-    pub const SURFACE_HEX: u32 = 0xffffff;
-    pub const SUBTLE_HEX: u32 = 0xf7f7f4;
-    pub const HOVER_HEX: u32 = 0xededec;
-    pub const INK_HEX: u32 = 0x17171a;
-    pub const MUTED_HEX: u32 = 0x66666d;
-    pub const GOLD_HEX: u32 = 0xa8824a;
-    pub const BORDER_HEX: u32 = 0xe6e6e1;
-    pub const CONTROL_BORDER_HEX: u32 = 0xc4c4bd;
-    pub const SUCCESS_HEX: u32 = 0x087b63;
-    pub const SUCCESS_BG_HEX: u32 = 0xe6f4ef;
-    pub const WARNING_HEX: u32 = 0x92400e;
-    pub const WARNING_BG_HEX: u32 = 0xfef3c7;
-    pub const DANGER_HEX: u32 = 0xb42318;
-    pub const DANGER_BG_HEX: u32 = 0xfef2f2;
-    pub const DANGER_BORDER_HEX: u32 = 0xfecdca;
+    /// `hex` at `alpha` of 255.
+    fn wash(hex: u32, alpha: u32) -> Rgba {
+        rgba((hex << 8) | alpha)
+    }
 
-    pub fn canvas() -> Rgba {
-        rgb(CANVAS_HEX)
+    /// What fills the window behind everything: a see-through wash where the system
+    /// blurs what is behind the window, the plain canvas elsewhere.
+    pub fn window() -> Rgba {
+        match glass_window() {
+            true => wash(active().canvas, 0xc7),
+            false => rgb(active().canvas),
+        }
     }
+    /// The sheet the current page lies on: the first layer of glass over the window.
+    pub fn sheet() -> Rgba {
+        wash(active().surface, 0x8c)
+    }
+    /// Cards and rows: the second layer, brighter than the sheet under them.
+    pub fn card() -> Rgba {
+        wash(active().surface, 0xc2)
+    }
+    /// Solid white: text on ink, the switch knob, menus that must hide what is under them.
     pub fn surface() -> Rgba {
-        rgb(SURFACE_HEX)
+        rgb(active().surface)
     }
+    /// A quiet inset (quoted words, a neutral badge).
     pub fn subtle() -> Rgba {
-        rgb(SUBTLE_HEX)
+        wash(active().ink, 0x0b)
     }
     pub fn hover() -> Rgba {
-        rgb(HOVER_HEX)
+        wash(active().ink, 0x12)
+    }
+    pub fn pressed() -> Rgba {
+        wash(active().ink, 0x1c)
     }
     pub fn ink() -> Rgba {
-        rgb(INK_HEX)
+        rgb(active().ink)
     }
     pub fn ink_hover() -> Rgba {
-        rgb(0x2c2c31)
+        rgb(active().ink_hover)
+    }
+    /// Text that is not the point of its row but still has to read on bare glass
+    /// (navigation that is not the current page).
+    pub fn secondary() -> Rgba {
+        rgb(active().secondary)
     }
     pub fn muted() -> Rgba {
-        rgb(MUTED_HEX)
+        rgb(active().muted)
     }
     pub fn gold() -> Rgba {
-        rgb(GOLD_HEX)
+        rgb(active().gold)
     }
     pub fn gold_soft() -> Rgba {
-        rgba(0xa8824a24)
+        wash(active().gold, 0x24)
     }
+    /// The hairline between things on one surface.
     pub fn border() -> Rgba {
-        rgb(BORDER_HEX)
+        wash(active().ink, 0x14)
     }
+    /// The edge of a control (a field, an outlined button).
     pub fn control_border() -> Rgba {
-        rgb(CONTROL_BORDER_HEX)
+        wash(active().ink, 0x2b)
     }
     pub fn success() -> Rgba {
-        rgb(SUCCESS_HEX)
+        rgb(active().success)
     }
     pub fn success_bg() -> Rgba {
-        rgb(SUCCESS_BG_HEX)
+        rgb(active().success_bg)
     }
     pub fn warning() -> Rgba {
-        rgb(WARNING_HEX)
+        rgb(active().warning)
     }
     pub fn warning_bg() -> Rgba {
-        rgb(WARNING_BG_HEX)
+        rgb(active().warning_bg)
     }
     pub fn danger() -> Rgba {
-        rgb(DANGER_HEX)
+        rgb(active().danger)
     }
     pub fn danger_bg() -> Rgba {
-        rgb(DANGER_BG_HEX)
+        rgb(active().danger_bg)
     }
     pub fn danger_border() -> Rgba {
-        rgb(DANGER_BORDER_HEX)
+        rgb(active().danger_border)
     }
-    pub fn dock_surface() -> Rgba {
-        rgba(0xfffffff2)
-    }
+    /// The dim layer behind a dialog or drawer.
     pub fn backdrop() -> Rgba {
-        rgba(0x17171a38)
+        wash(active().ink, 0x24)
+    }
+    /// What floats over the page: toasts, drawers, dialogs. GPUI blurs only what is
+    /// behind the window, not what is under a panel inside it, and see-through there
+    /// would put text over text. So these panels are solid; their glass is the bright
+    /// rim, the large corners and the shadow.
+    pub fn glass() -> Rgba {
+        rgb(0xfbfbfd)
+    }
+    /// The bright rim of a glass panel, as if light caught its edge.
+    pub fn glass_border() -> Rgba {
+        rgba(0xffffffd9)
+    }
+    /// Fully transparent, for layers that only carry hover state.
+    pub fn clear() -> Rgba {
+        rgba(0x00000000)
     }
 }
 
-/// Shared 4px spacing scale and corner radii.
+/// Corner radii and the 4px spacing steps pages use.
 pub mod layout {
     use super::*;
 
     pub fn radius_control() -> Pixels {
-        px(8.0)
+        px(10.0)
     }
     pub fn radius_card() -> Pixels {
-        px(14.0)
+        px(16.0)
+    }
+    /// The page sheet and the drawer: the large panels of the window.
+    pub fn radius_sheet() -> Pixels {
+        px(18.0)
     }
     pub fn radius_dialog() -> Pixels {
-        px(20.0)
+        px(24.0)
     }
     pub fn radius_pill() -> Pixels {
         px(999.0)
     }
+    /// Space around page content.
+    pub fn page_pad() -> Pixels {
+        px(24.0)
+    }
+    /// Space between cards and groups.
+    pub fn gap_group() -> Pixels {
+        px(16.0)
+    }
+    /// The gap between the window edge and the panels floating in it.
+    pub fn frame_gap() -> Pixels {
+        px(8.0)
+    }
+    /// Width of the left navigation.
+    pub fn sidebar_width() -> Pixels {
+        px(204.0)
+    }
+    /// Width of the right-hand drawer.
+    pub fn drawer_width() -> Pixels {
+        px(480.0)
+    }
 }
 
-/// Type hierarchy: headings 600, controls 500, body 400. Never 700.
+/// The type ladder: page title 18/600 > row 14/500 > group label 12 muted. Body text is
+/// 13/400 and never bolder than 600.
 pub mod typography {
     use super::*;
 
-    pub fn title_size() -> Pixels {
-        px(22.0)
+    pub fn page_title_size() -> Pixels {
+        px(18.0)
     }
-    pub fn section_size() -> Pixels {
-        px(16.0)
-    }
-    pub fn card_title_size() -> Pixels {
-        px(15.0)
-    }
-    pub fn body_size() -> Pixels {
+    pub fn row_size() -> Pixels {
         px(14.0)
     }
-    pub fn control_size() -> Pixels {
+    pub fn body_size() -> Pixels {
         px(13.0)
     }
-    pub fn meta_size() -> Pixels {
+    pub fn group_size() -> Pixels {
         px(12.0)
-    }
-    pub fn headline_figure_size() -> Pixels {
-        px(60.0)
     }
 
     pub const WEIGHT_REGULAR: FontWeight = FontWeight::NORMAL;
@@ -135,8 +228,39 @@ pub mod typography {
     pub const WEIGHT_STRONG: FontWeight = FontWeight::SEMIBOLD;
 }
 
-/// Unified three-step control size scale (`sm 30 / md 36 / lg 44`) so controls
-/// placed side-by-side in any row always share exact height and alignment.
+/// Shadows for floating surfaces, from a light lift to a dialog.
+pub mod elevation {
+    use super::*;
+
+    fn shadow(alpha: f32, y: f32, blur: f32) -> BoxShadow {
+        BoxShadow {
+            inset: false,
+            color: hsla(0.0, 0.0, 0.09, alpha),
+            offset: point(px(0.0), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(0.0),
+        }
+    }
+
+    /// A panel floating over the page: a wide soft shadow with a tight one at its edge.
+    pub fn float() -> Vec<BoxShadow> {
+        vec![shadow(0.16, 16.0, 48.0), shadow(0.06, 2.0, 6.0)]
+    }
+
+    /// What is picked or hovered rises a little.
+    pub fn lift() -> Vec<BoxShadow> {
+        vec![shadow(0.07, 3.0, 10.0), shadow(0.05, 0.0, 1.0)]
+    }
+
+    /// The faint edge of a card on glass. A shadow also darkens what is see-through
+    /// above it, so this one stays barely there.
+    pub fn card() -> Vec<BoxShadow> {
+        vec![shadow(0.04, 1.0, 3.0)]
+    }
+}
+
+/// Three control heights (`sm 30 / md 36 / lg 44`). Controls side by side in one row
+/// use the same size, so they share one height and one centre line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlSize {
     Sm,
@@ -163,9 +287,17 @@ impl ControlSize {
 
     pub fn font_size(self) -> Pixels {
         match self {
-            Self::Sm => typography::meta_size(),
-            Self::Md => typography::control_size(),
-            Self::Lg => typography::body_size(),
+            Self::Sm => typography::group_size(),
+            Self::Md => typography::body_size(),
+            Self::Lg => typography::row_size(),
+        }
+    }
+
+    pub fn icon_size(self) -> f32 {
+        match self {
+            Self::Sm => 14.0,
+            Self::Md => 16.0,
+            Self::Lg => 18.0,
         }
     }
 }
@@ -175,18 +307,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn control_sizes_follow_strict_30_36_44_scale() {
+    fn control_sizes_follow_the_30_36_44_scale() {
         assert_eq!(ControlSize::Sm.height(), px(30.0));
         assert_eq!(ControlSize::Md.height(), px(36.0));
         assert_eq!(ControlSize::Lg.height(), px(44.0));
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            assert!(size.font_size() < size.height());
+            assert!(px(size.icon_size()) < size.height());
+        }
     }
 
     #[test]
-    fn palette_constants_match_light_minimalist_design() {
-        assert_eq!(colors::CANVAS_HEX, 0xf2f2ef);
-        assert_eq!(colors::SURFACE_HEX, 0xffffff);
-        assert_eq!(colors::INK_HEX, 0x17171a);
-        assert_eq!(colors::GOLD_HEX, 0xa8824a);
-        assert_eq!(colors::DANGER_HEX, 0xb42318);
+    fn the_type_ladder_steps_down_from_title_to_group_label() {
+        assert_eq!(typography::page_title_size(), px(18.0));
+        assert_eq!(typography::row_size(), px(14.0));
+        assert_eq!(typography::group_size(), px(12.0));
+        assert!(typography::page_title_size() > typography::row_size());
+        assert!(typography::row_size() > typography::body_size());
+        assert!(typography::body_size() > typography::group_size());
+        const { assert!(typography::WEIGHT_STRONG.0 <= 600.0) };
+    }
+
+    #[test]
+    fn the_light_palette_keeps_its_brand_colours_and_readable_ink() {
+        assert_eq!(LIGHT.ink, 0x17171a);
+        assert_eq!(LIGHT.gold, 0xa8824a);
+        assert_eq!(LIGHT.danger, 0xb42318);
+        // Ink on the canvas has to stay far apart in lightness.
+        let lightness = |hex: u32| {
+            let (r, g, b) = ((hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff);
+            (r + g + b) as f32 / (3.0 * 255.0)
+        };
+        assert!(lightness(LIGHT.canvas) - lightness(LIGHT.ink) > 0.8);
+        assert!(lightness(LIGHT.surface) - lightness(LIGHT.muted) > 0.5);
+        assert!(lightness(LIGHT.muted) > lightness(LIGHT.secondary));
+        // What floats over the page is solid, so text under it never shows through.
+        assert_eq!(colors::glass().a, 1.0);
+        // The layers on the window are see-through, each brighter than the one under it.
+        assert!(colors::window().a <= 1.0);
+        assert!(colors::sheet().a < colors::card().a);
+        assert!(colors::card().a < 1.0);
+        // A wash of ink stays a wash: it tints the glass, it never covers it.
+        for wash in [
+            colors::subtle(),
+            colors::hover(),
+            colors::pressed(),
+            colors::border(),
+        ] {
+            assert!(wash.a < 0.15);
+        }
+        assert_eq!(colors::gold_soft().a, 0x24 as f32 / 255.0);
     }
 }

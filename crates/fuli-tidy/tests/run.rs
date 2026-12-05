@@ -1,0 +1,454 @@
+//! A whole tidying run against a real (in-memory) store and a scripted model.
+//! Synthetic data only.
+
+use std::cell::RefCell;
+
+use serde_json::{Value, json};
+
+use fuli_domain::{
+    ApplyPolicy, EpisodeOrigin, HabitAuthority, HabitScope, HabitStatus, KnowledgeStatus,
+    ModelSourceKind, ProposalOp, ProposalStatus, TargetKind, TidyStatus,
+};
+use fuli_llm::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
+use fuli_store::{EpisodeStart, HabitInput, KnowledgeInput, Store};
+use fuli_tidy::{BY_HUMAN, TidyError, TidySettings, apply_proposal, tidy_project, undo_proposal};
+
+/// Answers with a fixed JSON value and remembers what it was shown.
+struct Scripted {
+    answer: Result<Value, LlmError>,
+    shown: RefCell<Vec<String>>,
+}
+
+impl Scripted {
+    fn answering(ops: Value) -> Self {
+        Self {
+            answer: Ok(json!({ "ops": ops })),
+            shown: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl DecisionModel for Scripted {
+    fn name(&self) -> String {
+        "scripted".into()
+    }
+
+    fn decide(&self, req: &DecisionRequest) -> Result<DecisionResponse, LlmError> {
+        self.shown.borrow_mut().push(req.user.clone());
+        self.answer.clone().map(|json| DecisionResponse {
+            json,
+            model: "small-model".into(),
+            tokens_in: 800,
+            tokens_out: 90,
+        })
+    }
+}
+
+fn turn(store: &Store, session: &str, project: Option<&str>, prompt: &str, reply: &str) {
+    store
+        .begin_episode(&EpisodeStart {
+            client_id: "claude-code".into(),
+            session_id: session.into(),
+            project_id: project.map(str::to_string),
+            prompt: prompt.into(),
+            origin: EpisodeOrigin::User,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .finish_episode("claude-code", session, reply, &[], None)
+        .unwrap();
+}
+
+fn run(store: &Store, model: &Scripted, project: Option<&str>) -> fuli_tidy::TidyOutcome {
+    tidy_project(
+        store,
+        model,
+        ModelSourceKind::ApiKey,
+        project,
+        &TidySettings::default(),
+    )
+    .unwrap()
+    .expect("something was waiting")
+}
+
+const HABIT: &str = "发版前一定要先跑端到端测试，以后都这样。";
+
+fn stated_habit() -> Value {
+    json!({
+        "op": "add_habit", "scope": "project", "habit_class": "hard_rule",
+        "habit_key": "release.checks", "body": "发版前先跑端到端测试",
+        "spans": ["S1"], "excerpt": "发版前一定要先跑端到端测试", "basis": "stated", "reason": "你明确说过",
+    })
+}
+
+#[test]
+fn a_stated_habit_and_a_quoted_fact_take_effect_and_a_guess_waits() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "示例项目").unwrap().id;
+    turn(
+        &store,
+        "s1",
+        Some(&p),
+        HABIT,
+        "好的，测试环境在 staging.example.test。",
+    );
+
+    let model = Scripted::answering(json!([
+        stated_habit(),
+        {
+            "op": "add_knowledge", "scope": "project", "kind": "fact", "title": "测试环境地址",
+            "body": "测试环境在 staging.example.test", "aliases": ["staging"],
+            "spans": ["S2"], "excerpt": "测试环境在 staging.example.test", "basis": "stated", "reason": "回答里给出的地址",
+        },
+        {
+            "op": "add_knowledge", "scope": "project", "kind": "experience", "title": "发版节奏",
+            "body": "大概每周发一版", "spans": ["S1"], "excerpt": "", "basis": "inferred", "reason": "猜的",
+        },
+        { "op": "add_knowledge", "title": "没有出处", "body": "x", "spans": ["S42"], "basis": "stated" },
+    ]));
+    let outcome = run(&store, &model, Some(&p));
+
+    assert_eq!(outcome.turns_read, 1);
+    assert_eq!(outcome.turns_left, 0);
+    assert_eq!(outcome.applied.len(), 2);
+    assert_eq!(outcome.waiting.len(), 1);
+    assert_eq!(outcome.rejected.len(), 1);
+    assert!(model.shown.borrow()[0].contains("PROJECT: alpha"));
+
+    let run_row = &outcome.run;
+    assert_eq!(run_row.status, TidyStatus::Done);
+    assert_eq!(run_row.model, "small-model");
+    assert_eq!(
+        (
+            run_row.episodes_seen,
+            run_row.proposals_made,
+            run_row.auto_applied,
+            run_row.rejected_by_checks
+        ),
+        (1, 3, 2, 1)
+    );
+    assert_eq!((run_row.tokens_in, run_row.tokens_out), (800, 90));
+
+    // The habit is in effect as the person's own, with their words as evidence.
+    let habits = store
+        .list_habits(
+            Some(HabitScope::Project),
+            Some(&p),
+            Some(HabitStatus::Active),
+        )
+        .unwrap();
+    assert_eq!(habits.len(), 1);
+    assert_eq!(habits[0].authority, HabitAuthority::HumanExplicit);
+    assert!(habits[0].in_effect());
+    let evidence = store
+        .evidence_for(TargetKind::Habit, &habits[0].id)
+        .unwrap();
+    assert_eq!(evidence[0].quote, HABIT);
+
+    // The fact is active; the guess is stored but changes nothing yet.
+    let active = store
+        .list_knowledge(&fuli_store::KnowledgeFilter {
+            status: Some(KnowledgeStatus::Active),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].title, "测试环境地址");
+    assert_eq!(active[0].created_by, "tidy");
+    let pending = store
+        .list_proposals(Some(ProposalStatus::Pending), None, 10)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].payload["title"], "发版节奏");
+    assert!(
+        outcome
+            .applied
+            .iter()
+            .all(|a| a.auto_applied && a.decided_by == "policy")
+    );
+
+    // The turn is read: a second run has nothing to do and asks no model.
+    let again = tidy_project(
+        &store,
+        &model,
+        ModelSourceKind::ApiKey,
+        Some(&p),
+        &TidySettings::default(),
+    )
+    .unwrap();
+    assert!(again.is_none());
+    assert_eq!(model.shown.borrow().len(), 1);
+}
+
+#[test]
+fn what_was_applied_can_be_taken_back_and_what_waits_can_be_approved() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    let old = store
+        .save_habit(&HabitInput {
+            scope: HabitScope::Project,
+            scope_id: p.clone(),
+            key: "release.checks".into(),
+            content: "发版前不用测试".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    turn(&store, "s1", Some(&p), HABIT, "好的。");
+    let model = Scripted::answering(json!([
+        stated_habit(),
+        {
+            "op": "add_workflow", "scope": "project", "title": "发版", "body": "每次发版的步骤",
+            "steps": ["跑端到端测试", "打标签", "发版"], "spans": ["S1"], "basis": "inferred", "reason": "看起来是固定步骤",
+        },
+    ]));
+    let outcome = run(&store, &model, Some(&p));
+
+    // The new habit replaced the old one about the same thing.
+    let new_id = outcome.applied[0].applied_id.clone().unwrap();
+    assert_eq!(
+        store.get_habit(&old.id).unwrap().unwrap().status,
+        HabitStatus::Disabled
+    );
+    assert_eq!(
+        store.get_habit(&new_id).unwrap().unwrap().status,
+        HabitStatus::Active
+    );
+    assert!(
+        model.shown.borrow()[0].contains("release.checks"),
+        "the model saw the known habit"
+    );
+
+    // Taking it back switches the new one off and the old one on again.
+    let undone = undo_proposal(&store, &outcome.applied[0].id).unwrap();
+    assert_eq!(undone.status, ProposalStatus::Undone);
+    assert_eq!(
+        store.get_habit(&new_id).unwrap().unwrap().status,
+        HabitStatus::Disabled
+    );
+    assert_eq!(
+        store.get_habit(&old.id).unwrap().unwrap().status,
+        HabitStatus::Active
+    );
+    assert!(
+        undo_proposal(&store, &outcome.applied[0].id).is_err(),
+        "only once"
+    );
+
+    // The workflow waited; the person approves it.
+    let waiting = &outcome.waiting[0];
+    assert_eq!(waiting.op, ProposalOp::AddWorkflow);
+    let approved = apply_proposal(&store, &waiting.id, BY_HUMAN).unwrap();
+    assert_eq!(approved.status, ProposalStatus::Applied);
+    assert!(!approved.auto_applied);
+    let workflow = store
+        .get_workflow(approved.applied_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(workflow.steps.len(), 3);
+    assert!(
+        apply_proposal(&store, &waiting.id, BY_HUMAN).is_err(),
+        "not twice"
+    );
+}
+
+#[test]
+fn an_update_keeps_the_old_text_and_undo_puts_it_back() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    let known = store
+        .save_knowledge(&KnowledgeInput {
+            project_id: Some(p.clone()),
+            title: "测试环境地址".into(),
+            body: "测试环境在 old.example.test".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    turn(
+        &store,
+        "s1",
+        Some(&p),
+        "测试环境地址换了吗",
+        "换了，测试环境现在在 staging.example.test。",
+    );
+    let model = Scripted::answering(json!([{
+        "op": "update_knowledge", "target_id": known.id, "title": "", "body": "测试环境在 staging.example.test",
+        "spans": ["S2"], "excerpt": "测试环境现在在 staging.example.test", "basis": "stated", "reason": "地址换了",
+    }]));
+    let outcome = run(&store, &model, Some(&p));
+    assert_eq!(outcome.applied.len(), 1, "{:?}", outcome.rejected);
+
+    let updated = store.get_knowledge(&known.id).unwrap().unwrap();
+    assert_eq!(updated.body, "测试环境在 staging.example.test");
+    assert_eq!(
+        updated.title, "测试环境地址",
+        "an empty title keeps the old one"
+    );
+    assert_eq!(store.knowledge_versions(&known.id).unwrap().len(), 1);
+
+    undo_proposal(&store, &outcome.applied[0].id).unwrap();
+    let restored = store.get_knowledge(&known.id).unwrap().unwrap();
+    assert_eq!(restored.body, "测试环境在 old.example.test");
+    assert_eq!(restored.status, KnowledgeStatus::Active);
+}
+
+#[test]
+fn ask_all_applies_nothing_and_turns_outside_a_project_only_propose_global() {
+    let store = Store::open_in_memory().unwrap();
+    turn(&store, "s1", None, HABIT, "好的。");
+    let model = Scripted::answering(json!([stated_habit()]));
+    let outcome = run(&store, &model, None);
+    assert!(outcome.applied.is_empty(), "a global habit always waits");
+    assert_eq!(outcome.waiting[0].project_id, None);
+    assert!(model.shown.borrow()[0].contains("PROJECT: none"));
+
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s2", Some(&p), HABIT, "好的。");
+    let settings = TidySettings {
+        policy: ApplyPolicy::AskAll,
+        ..Default::default()
+    };
+    let outcome = tidy_project(&store, &model, ModelSourceKind::Client, Some(&p), &settings)
+        .unwrap()
+        .unwrap();
+    assert!(outcome.applied.is_empty());
+    assert_eq!(outcome.waiting.len(), 1);
+}
+
+#[test]
+fn the_next_run_is_shown_what_already_waits_for_the_person() {
+    let store = Store::open_in_memory().unwrap();
+    turn(&store, "s1", None, HABIT, "好的。");
+    let model = Scripted::answering(json!([stated_habit()]));
+    let first = run(&store, &model, None);
+    assert_eq!(first.waiting.len(), 1, "a global habit waits");
+    assert!(!model.shown.borrow()[0].contains("ALREADY SUGGESTED"));
+
+    // A later run in a project sees the suggestion that waits for everything the person
+    // does; a suggestion waiting in another project is not its business.
+    let other = store.create_project("beta", "").unwrap().id;
+    turn(
+        &store,
+        "s2",
+        Some(&other),
+        "测试库的端口是 17699。",
+        "记下了。",
+    );
+    let fact = json!({"op": "add_knowledge", "scope": "project", "kind": "fact",
+        "title": "测试库端口", "body": "测试库的端口是 17699", "spans": ["S1"],
+        "excerpt": "测试库的端口是 17699", "basis": "inferred"});
+    let guess = Scripted::answering(json!([fact]));
+    assert_eq!(run(&store, &guess, Some(&other)).waiting.len(), 1);
+
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s3", Some(&p), HABIT, "好的。");
+    let quiet = Scripted::answering(json!([]));
+    run(&store, &quiet, Some(&p));
+    let shown = quiet.shown.borrow();
+    let line = shown[0]
+        .lines()
+        .skip_while(|l| !l.starts_with("ALREADY SUGGESTED"))
+        .nth(1)
+        .expect("the waiting suggestion is listed");
+    assert!(line.starts_with("- add_habit: "), "{line}");
+    assert!(!shown[0].contains("测试库端口"));
+}
+
+#[test]
+fn a_habit_now_active_in_two_projects_is_offered_for_global_once() {
+    let store = Store::open_in_memory().unwrap();
+    let model = Scripted::answering(json!([stated_habit()]));
+    let a = store.create_project("alpha", "").unwrap().id;
+    let b = store.create_project("beta", "").unwrap().id;
+
+    turn(&store, "s1", Some(&a), HABIT, "好的。");
+    let first = run(&store, &model, Some(&a));
+    assert!(first.waiting.is_empty(), "one project is not a pattern");
+
+    turn(&store, "s2", Some(&b), HABIT, "好的。");
+    let second = run(&store, &model, Some(&b));
+    assert_eq!(second.applied.len(), 1);
+    let offer = &second.waiting[0];
+    assert_eq!(offer.op, ProposalOp::PromoteHabit);
+    assert_eq!(offer.payload["projects"], 2);
+    assert_eq!(offer.project_id, None);
+
+    // Approving makes a global habit; both project habits stay as they are.
+    let approved = apply_proposal(&store, &offer.id, BY_HUMAN).unwrap();
+    let global = store
+        .list_habits(Some(HabitScope::Global), None, Some(HabitStatus::Active))
+        .unwrap();
+    assert_eq!(global.len(), 1);
+    assert_eq!(Some(global[0].id.as_str()), approved.applied_id.as_deref());
+    assert_eq!(global[0].authority, HabitAuthority::HumanConfirmed);
+
+    // With the setting, the same pattern is lifted without asking.
+    let store = Store::open_in_memory().unwrap();
+    let a = store.create_project("alpha", "").unwrap().id;
+    let b = store.create_project("beta", "").unwrap().id;
+    let settings = TidySettings {
+        promote_global_after: 2,
+        ..Default::default()
+    };
+    turn(&store, "s1", Some(&a), HABIT, "好的。");
+    tidy_project(&store, &model, ModelSourceKind::ApiKey, Some(&a), &settings).unwrap();
+    turn(&store, "s2", Some(&b), HABIT, "好的。");
+    let outcome = tidy_project(&store, &model, ModelSourceKind::ApiKey, Some(&b), &settings)
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.applied.len(), 2);
+    assert!(outcome.waiting.is_empty());
+}
+
+#[test]
+fn a_model_that_cannot_answer_leaves_the_turns_waiting_and_records_the_failure() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s1", Some(&p), HABIT, "好的。");
+    let model = Scripted {
+        answer: Err(LlmError::RateLimited {
+            retry_after_secs: Some(30),
+        }),
+        shown: RefCell::new(Vec::new()),
+    };
+    let err = tidy_project(
+        &store,
+        &model,
+        ModelSourceKind::Client,
+        Some(&p),
+        &TidySettings::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        TidyError::Model(LlmError::RateLimited { .. })
+    ));
+    assert_eq!(store.episodes_waiting(Some(&p), 10).unwrap().len(), 1);
+    let last = store.last_tidy_run().unwrap().unwrap();
+    assert_eq!(last.status, TidyStatus::Failed);
+    assert_eq!(last.episodes_seen, 1);
+    assert!(store.list_proposals(None, None, 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_run_reads_only_as_many_turns_as_the_cap_and_says_how_many_are_left() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    for n in 0..5 {
+        turn(
+            &store,
+            &format!("s{n}"),
+            Some(&p),
+            &format!("第 {n} 轮"),
+            "好",
+        );
+    }
+    let mut settings = TidySettings::default();
+    settings.caps.max_turns_per_run = 3;
+    let model = Scripted::answering(json!([]));
+    let outcome = tidy_project(&store, &model, ModelSourceKind::ApiKey, Some(&p), &settings)
+        .unwrap()
+        .unwrap();
+    assert_eq!((outcome.turns_read, outcome.turns_left), (3, 2));
+    assert_eq!(store.episodes_waiting(Some(&p), 10).unwrap().len(), 2);
+}

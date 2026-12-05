@@ -1,51 +1,38 @@
+//! The tokens and components every FULI page is built from. Pages use these and
+//! nothing else for colour, size, type and motion.
+
 pub mod brand;
 pub mod controls;
 pub mod i18n;
-pub mod layout_kit;
+pub mod icons;
+pub mod inline_edit;
+pub mod loading_mark;
 pub mod motion;
-pub mod orb;
 pub mod overlays;
+pub mod page;
 pub mod primitives;
 pub mod theme;
+pub mod title_bar;
 pub mod tokens;
 
-pub use brand::{
-    FuliAssets, LoadingSize, fuli_app_icon, fuli_brand_lockup, fuli_icon, fuli_loading,
-    fuli_loading_mark, fuli_logo_mark, fuli_wordmark_en, fuli_wordmark_zh,
+pub use brand::{FuliAssets, icon, loading_row, logo_mark, wordmark};
+pub use i18n::Locale;
+pub use inline_edit::InlineEdit;
+pub use loading_mark::{LoadingSize, loading_mark};
+pub use motion::{stagger, view_transition};
+pub use overlays::{DialogParts, Dismiss, DrawerParts, dialog, drawer, toast};
+pub use page::{page, page_header, sidebar_layout};
+pub use primitives::badges::{Tone, badge, stat_tile};
+pub use primitives::buttons::{ButtonKind, button, icon_button};
+pub use primitives::inputs::{
+    InputEvent, InputState, TextareaState, checkbox, control_row, form_field, switch, tab,
+    text_area, text_input,
 };
-pub use controls::{
-    ComboboxEvent, IndexPath, MultiSelectState, SelectEvent, SingleSelectState,
-    StringSelectDelegate, checkbox_group, checkbox_item, radio_group, radio_item, search_input_box,
-    select_multi, select_options, select_searchable, select_single,
-};
-pub use gpui_kit::component::combobox::ComboboxState;
-pub use gpui_kit::component::input::{InputEvent, InputState};
-pub use gpui_kit::component::scroll::ScrollableElement;
-pub use gpui_kit::component::select::SelectState;
-pub use i18n::{CopyKey, Locale};
-pub use layout_kit::{
-    AvatarPresence, AvatarSize, FuliTitleBar, avatar_group, fuli_avatar, fuli_window_options,
-    sidebar_content_layout, sidebar_group_label, sidebar_panel, split_workbench_layout,
-    spring_dock_slot, spring_floating_dock, spring_segment_slot, spring_segmented_control,
-};
-pub use motion::{
-    FuliSpring, apple_ease_out, apple_stagger_card, apple_view_transition, backdrop_fade,
-    collapsible_reveal, lerp_px, live_pulse_dot, progress_bar_animated, sheet_spring_entrance,
-    spring_dock_indicator, spring_entrance, spring_segmented_pill, toast_countdown_bar,
-    working_ring_wrap,
-};
-pub use orb::{OrbState, fuli_concierge_orb, orb_mini_indicator};
-pub use overlays::{
-    ToastPlacement, TourAnchor, alert_dialog, floating_toast_overlay, guided_tour_popover,
-};
-pub use primitives::{
-    BadgeTone, conflict_split_card, copy_button, danger_button, detail_drawer, divider,
-    dock_icon_item, dock_item, empty_state, floating_dock, form_field, fuli_shell, ghost_button,
-    growth_loading, inset_list_row, inset_panel, kbd_chip, kv_row, modal_overlay, notice_banner,
-    primary_button, progress_bar, scroll_area, search_bar, secondary_button, section_card,
-    section_header, segmented_tab, setting_toggle_row, sidebar_nav_item, skeleton_card,
-    skeleton_line, sparkline_bars, sparkline_line, stat_tile, status_badge, status_pill_button,
-    tag_chip, text_input, toast_pill, toggle_switch, top_icon_button,
+pub use primitives::nav::nav_item;
+pub use primitives::surfaces::{
+    card, divider, empty_line, field, group_label, labelled_row, quote, row_card, row_meta,
+    row_title, scroll_area, text_block,
 };
 pub use theme::apply_fuli_theme;
+pub use title_bar::{TitleBar, window_options};
 pub use tokens::{ControlSize, colors, layout, typography};

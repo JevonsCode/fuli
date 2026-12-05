@@ -93,19 +93,19 @@ pub fn normalize_dir_path(raw: &str) -> String {
         }
         s.pop();
     }
-    // Fold Windows drive letter to lowercase (`T:/workspace/fuli` -> `t:/workspace/fuli`)
+    // Windows does not tell `T:/Work` from `t:/work`, so a path with a drive letter is
+    // folded to lowercase whole. Other paths keep their case.
     if s.len() >= 2 && s.as_bytes()[1] == b':' {
-        let drive = (s.as_bytes()[0] as char).to_ascii_lowercase();
-        let rest = &s[1..];
-        return format!("{drive}{rest}");
+        return s.to_lowercase();
     }
     s
 }
 
 /// Extract the final path segment (directory name) cleanly across `/` and `\`.
 pub fn path_basename(raw: &str) -> Option<String> {
-    let norm = normalize_dir_path(raw);
-    let last = norm.rsplit('/').find(|seg| !seg.is_empty())?;
+    // Not from the folded path: a folder's name is shown to the person as they wrote it.
+    let cleaned = raw.trim().replace('\\', "/");
+    let last = cleaned.rsplit('/').find(|seg| !seg.is_empty())?;
     if last.ends_with(':') {
         return None;
     }
@@ -166,6 +166,12 @@ pub fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+/// RFC 3339 timestamp `hours` before now, in the same format as [`now_rfc3339`].
+pub fn rfc3339_hours_ago(hours: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::hours(hours))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,9 +208,14 @@ mod tests {
             "/Users/jevons/fuli"
         );
         assert_eq!(
-            path_basename(r"T:\workspace\fuli\").as_deref(),
-            Some("fuli")
+            normalize_dir_path(r"T:\Workspace\FULI"),
+            normalize_dir_path("t:/workspace/fuli/")
         );
+        assert_eq!(
+            path_basename(r"T:\workspace\Fuli\").as_deref(),
+            Some("Fuli")
+        );
+        assert_eq!(path_basename("T:/"), None);
     }
 
     #[test]

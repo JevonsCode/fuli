@@ -8,6 +8,8 @@ license.workspace = true
 name = "fuli-ui"
 path = "src/main.rs"
 
+# The window never opens the database: it asks the background service, with the same
+# tool calls a bot uses. Never add rusqlite or fuli-store here.
 [dependencies]
 fuli-domain.workspace = true
 fuli-ipc.workspace = true
@@ -15,9 +17,7 @@ fuli-ui-kit.workspace = true
 gpui-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+chrono.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

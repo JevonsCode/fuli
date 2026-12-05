@@ -1,128 +1,141 @@
-//! Apple-calibrated native GPUI physics spring & fluid transition system for FULI.
-//!
-//! Built directly on GPUI's velocity-preserving `SpringAnimation` (`with_spring`)
-//! and `gpui_kit::base::motion` (`Easing::cubic_bezier`, `MotionReveal`), automatically
-//! honoring OS `prefers-reduced-motion` (`App::reduce_motion`).
+//! Motion: restrained but present. Entrances for pages, cards, drawers and toasts, and
+//! hover fades on controls. Built on GPUI's springs and timed animations, which only
+//! change opacity, offset and colour (cheap to paint) and honour the system's
+//! reduce-motion setting. Nothing here blocks input.
 
-use std::f32::consts::PI;
 use std::time::Duration;
 
-use gpui_kit::base::motion::{Easing, MotionReveal};
+use gpui_kit::base::motion::Easing;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, ElementId, Hsla, IntoElement, ParentElement, Pixels,
-    SpringAnimation, SpringConfig, Styled, div, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, SpringAnimation, SpringConfig, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, div, px, relative,
 };
 
 use crate::tokens::{colors, layout};
 
-/// Apple SwiftUI-calibrated spring physics presets tuned for silky, magnetic desktop motion
-/// (high initial responsiveness, whisper-smooth asymptotic settle, zero cartoon jitter).
+/// Spring presets.
 pub struct FuliSpring;
 
 impl FuliSpring {
-    /// Crisp Apple `.snappy` feel for toggles, buttons, checkmarks, and chips (~210ms settle).
+    /// Toggles, buttons and hover fades (~210 ms to settle).
     pub fn snappy() -> SpringConfig {
         SpringConfig::new(430.0, 32.0, 1.0)
     }
 
-    /// Signature fluid spring glide for the bottom-left Dock & segmented pickers
-    /// (preserves mid-flight velocity when rapidly switching targets, ported from v0.29 AppDock).
-    pub fn dock_glide() -> SpringConfig {
-        SpringConfig::new(360.0, 27.0, 1.0)
-    }
-
-    /// Apple `.smooth` critically-damped feel for page switches, modals, drawers, and dropdowns.
+    /// Pages, dialogs and drawers coming in.
     pub fn surface_enter() -> SpringConfig {
         SpringConfig::new(280.0, 29.0, 1.0)
     }
 
-    /// Delicate floating sheet spring for toasts & guided tour popovers.
+    /// Toasts: a little livelier.
     pub fn sheet_float() -> SpringConfig {
         SpringConfig::new(330.0, 27.0, 1.0)
     }
-
-    /// Gentle spring for expanding accordions, progress bars, and collapsible panels.
-    pub fn gentle() -> SpringConfig {
-        SpringConfig::new(230.0, 26.0, 1.0)
-    }
 }
 
-/// Apple signature fast-out, long-silky-tail cubic-bezier easing (`[0.22, 1.0, 0.36, 1.0]`).
-#[inline]
-pub fn apple_ease_out(t: f32) -> f32 {
+/// Fast-out, long-tail ease (`cubic-bezier(0.22, 1, 0.36, 1)`).
+pub fn ease_out(t: f32) -> f32 {
     let clamped = t.clamp(0.0, 1.0);
     Easing::cubic_bezier(0.22, 1.0, 0.36, 1.0)
         .map(|e| e.sample(clamped))
         .unwrap_or_else(|_| 1.0 - (1.0 - clamped).powi(4))
 }
 
-/// Natural Apple spring entrance wrapper: animates subtle offset (`from_x`, `from_y`) -> `(0, 0)`
-/// plus smooth opacity `0.0 -> 1.0` with real physics and automatic `reduce_motion` compliance.
+fn entrance(
+    id: ElementId,
+    config: SpringConfig,
+    from_x: f32,
+    from_y: f32,
+    fill_height: bool,
+    child: AnyElement,
+) -> AnyElement {
+    let spring = SpringAnimation::new(config).to(1.0_f32).from(0.0_f32);
+    let base = match fill_height {
+        true => div().h_full().flex().flex_col(),
+        false => div(),
+    };
+    base.with_spring(id, spring, move |el, p| {
+        el.opacity(p.clamp(0.0, 1.0))
+            .ml(px(from_x * (1.0 - p)))
+            .mt(px(from_y * (1.0 - p)))
+            .child(child)
+    })
+    .into_any_element()
+}
+
+/// Slides and fades `child` in from an offset.
 pub fn spring_entrance(
     id: impl Into<ElementId>,
     from_x: f32,
     from_y: f32,
     child: AnyElement,
 ) -> AnyElement {
-    let spring = SpringAnimation::new(FuliSpring::surface_enter())
-        .to(1.0_f32)
-        .from(0.0_f32);
-    div()
-        .with_spring(id.into(), spring, move |el, p| {
-            let clamped = p.clamp(0.0, 1.0);
-            let dx = from_x * (1.0 - p);
-            let dy = from_y * (1.0 - p);
-            el.opacity(clamped).ml(px(dx)).mt(px(dy)).child(child)
-        })
-        .into_any_element()
+    entrance(
+        id.into(),
+        FuliSpring::surface_enter(),
+        from_x,
+        from_y,
+        false,
+        child,
+    )
 }
 
-/// Floating toast / popover entrance with slightly livelier Apple sheet physics.
-pub fn sheet_spring_entrance(
+/// [`spring_entrance`] for a panel that fills its parent's height (so a scroll area
+/// inside keeps a bounded height).
+pub fn spring_entrance_fill(
     id: impl Into<ElementId>,
     from_x: f32,
     from_y: f32,
     child: AnyElement,
 ) -> AnyElement {
-    let spring = SpringAnimation::new(FuliSpring::sheet_float())
-        .to(1.0_f32)
-        .from(0.0_f32);
-    div()
-        .with_spring(id.into(), spring, move |el, p| {
-            let clamped = p.clamp(0.0, 1.0);
-            let dx = from_x * (1.0 - p);
-            let dy = from_y * (1.0 - p);
-            el.opacity(clamped).ml(px(dx)).mt(px(dy)).child(child)
-        })
-        .into_any_element()
+    entrance(
+        id.into(),
+        FuliSpring::surface_enter(),
+        from_x,
+        from_y,
+        true,
+        child,
+    )
 }
 
-/// Silky Apple-style view / tab / detail-panel transition (`flex_1`, `min_w_0`, `min_h_0`).
-/// Key the `id` by the active tab or selection so switching triggers a fresh fluid glide-in.
-pub fn apple_view_transition(id: impl Into<ElementId>, child: AnyElement) -> AnyElement {
+/// The livelier entrance for toasts.
+pub fn sheet_entrance(id: impl Into<ElementId>, from_y: f32, child: AnyElement) -> AnyElement {
+    entrance(
+        id.into(),
+        FuliSpring::sheet_float(),
+        0.0,
+        from_y,
+        false,
+        child,
+    )
+}
+
+/// A page coming in. Key `id` by the page so switching pages plays it again.
+pub fn view_transition(id: impl Into<ElementId>, child: AnyElement) -> AnyElement {
     let spring = SpringAnimation::new(FuliSpring::surface_enter())
         .to(1.0_f32)
         .from(0.0_f32);
     div()
-        .flex_1()
+        .size_full()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex()
         .flex_col()
         .with_spring(id.into(), spring, move |el, p| {
-            let alpha = (p * 1.15).clamp(0.0, 1.0);
-            let dy = 8.0 * (1.0 - p).max(-0.2);
-            el.opacity(alpha).mt(px(dy)).child(child)
+            el.opacity((p * 1.15).clamp(0.0, 1.0))
+                .mt(px(6.0 * (1.0 - p).max(-0.2)))
+                .child(child)
         })
         .into_any_element()
 }
 
-/// Subtle staggered cascade entrance for cards & list rows (capped at 5 steps so lists stay instant).
-pub fn apple_stagger_card(id: impl Into<ElementId>, index: usize, child: AnyElement) -> AnyElement {
+/// Rows of a list coming in one after another. Capped at five steps so long lists are
+/// as quick as short ones.
+pub fn stagger(id: impl Into<ElementId>, index: usize, child: AnyElement) -> AnyElement {
     let step = index.min(5) as f32;
-    let total_ms = 240 + (step as u64) * 42;
+    let total_ms = 220 + (step as u64) * 36;
     let delay_ratio = (step * 0.11).min(0.45);
-
     div()
         .w_full()
         .min_w(px(0.0))
@@ -131,223 +144,35 @@ pub fn apple_stagger_card(id: impl Into<ElementId>, index: usize, child: AnyElem
             id.into(),
             Animation::new(Duration::from_millis(total_ms)),
             move |el, raw_t| {
-                let local_t = if raw_t <= delay_ratio {
-                    0.0
-                } else {
-                    ((raw_t - delay_ratio) / (1.0 - delay_ratio)).clamp(0.0, 1.0)
+                let local = match raw_t <= delay_ratio {
+                    true => 0.0,
+                    false => ((raw_t - delay_ratio) / (1.0 - delay_ratio)).clamp(0.0, 1.0),
                 };
-                let eased = apple_ease_out(local_t);
-                let dy = 8.0 * (1.0 - eased);
-                el.opacity(eased).mt(px(dy))
+                let eased = ease_out(local);
+                el.opacity(eased).mt(px(6.0 * (1.0 - eased)))
             },
         )
         .into_any_element()
 }
 
-/// Smooth translucent scrim fade for modals, alerts, and right-hand drawers (180ms Apple ease-out).
-pub fn backdrop_fade(
+/// The dim layer behind a dialog or drawer fading in (180 ms).
+pub fn backdrop_fade<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
     target_bg: impl Into<Hsla>,
-    child: gpui_kit::Div,
+    child: E,
 ) -> AnyElement {
     let base: Hsla = target_bg.into();
     child
         .with_animation(
             id.into(),
             Animation::new(Duration::from_millis(180)),
-            move |el, t| {
-                let eased = apple_ease_out(t);
-                el.bg(base.opacity(base.a * eased))
-            },
+            move |el, t| el.bg(faded(base, ease_out(t))),
         )
         .into_any_element()
 }
 
-/// Smooth measured-height collapsible container powered by GPUI `SpringAnimation` + `MotionReveal`.
-pub fn collapsible_reveal(id: impl Into<ElementId>, open: bool, child: AnyElement) -> AnyElement {
-    let elem_id: ElementId = id.into();
-    let reveal_id = ElementId::NamedChild(elem_id.clone().into(), "reveal".into());
-    let target = if open { 1.0_f32 } else { 0.0_f32 };
-    let spring = SpringAnimation::new(FuliSpring::gentle()).to(target);
-
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .with_spring(elem_id, spring, move |el, progress| {
-            let p = progress.clamp(0.0, 1.0);
-            el.opacity(p).child(MotionReveal::new(reveal_id, p, child))
-        })
-        .into_any_element()
-}
-
-/// Smooth spring-animated horizontal progress / budget bar (`ratio` clamped to `0.0..=1.0`).
-pub fn progress_bar_animated(
-    id: impl Into<ElementId>,
-    ratio: f32,
-    fill_color: impl Into<Hsla>,
-) -> AnyElement {
-    let clamped = ratio.clamp(0.0, 1.0);
-    let fill: Hsla = fill_color.into();
-    let spring = SpringAnimation::new(FuliSpring::gentle()).to(clamped);
-
-    div()
-        .w_full()
-        .h(px(8.0))
-        .rounded(layout::radius_pill())
-        .bg(colors::subtle())
-        .border_1()
-        .border_color(colors::border())
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .rounded(layout::radius_pill())
-                .bg(fill)
-                .with_spring(id.into(), spring, |el, p| el.w(relative(p.clamp(0.0, 1.0)))),
-        )
-        .into_any_element()
-}
-
-/// Soft breathing pulse dot (ported from legacy `FlaNow.vue` `@keyframes now-dot`).
-pub fn live_pulse_dot(
-    id: impl Into<ElementId>,
-    size_px: f32,
-    color: impl Into<Hsla>,
-) -> AnyElement {
-    let base_color: Hsla = color.into();
-    div()
-        .size(px(size_px))
-        .rounded(layout::radius_pill())
-        .flex_shrink_0()
-        .with_animation(
-            id.into(),
-            Animation::new(Duration::from_millis(2400)).repeat_synced(),
-            move |el, t| {
-                let wave = 0.5 - 0.5 * (t * 2.0 * PI).cos();
-                let opacity = 0.42 + 0.58 * wave;
-                el.bg(base_color.opacity(opacity))
-            },
-        )
-        .into_any_element()
-}
-
-/// Breathing halo ring around an active working Agent's avatar
-/// (ported from legacy `agent-profile.css` `@keyframes agent-working-ring`).
-pub fn working_ring_wrap(
-    id: impl Into<ElementId>,
-    outer_px: f32,
-    ring_color: impl Into<Hsla>,
-    child: AnyElement,
-) -> AnyElement {
-    let base: Hsla = ring_color.into();
-    div()
-        .size(px(outer_px))
-        .rounded(layout::radius_pill())
-        .flex()
-        .items_center()
-        .justify_center()
-        .relative()
-        .flex_shrink_0()
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(layout::radius_pill())
-                .border_2()
-                .with_animation(
-                    id.into(),
-                    Animation::new(Duration::from_millis(2200)).repeat_synced(),
-                    move |el, t| {
-                        let wave = 0.5 - 0.5 * (t * 2.0 * PI).cos();
-                        let alpha = 0.25 + 0.65 * wave;
-                        el.border_color(base.opacity(alpha))
-                    },
-                ),
-        )
-        .child(child)
-        .into_any_element()
-}
-
-/// Smooth horizontal spring-gliding active pill + gold indicator dot for the bottom-left Dock
-/// (ported from legacy `AppDock.vue` `<motion.span layout-id="app-dock-active" :transition="SPRING" />`).
-pub fn spring_dock_indicator(
-    id: impl Into<ElementId>,
-    active_index: usize,
-    slot_size_px: f32,
-    gap_px: f32,
-) -> AnyElement {
-    let target_x = (active_index as f32) * (slot_size_px + gap_px);
-    let spring = SpringAnimation::new(FuliSpring::dock_glide()).to(target_x);
-
-    div()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .size(px(slot_size_px))
-        .with_spring(id.into(), spring, move |el, x| {
-            el.ml(px(x))
-                .rounded(layout::radius_pill())
-                .bg(colors::surface())
-                .border_1()
-                .border_color(colors::border())
-                .shadow(vec![gpui_kit::BoxShadow {
-                    inset: false,
-                    color: gpui_kit::hsla(0.08, 0.12, 0.10, 0.08),
-                    offset: gpui_kit::point(px(0.0), px(2.0)),
-                    blur_radius: px(8.0),
-                    spread_radius: px(0.0),
-                }])
-                .flex()
-                .items_end()
-                .justify_center()
-                .pb(px(5.0))
-                .child(
-                    div()
-                        .size(px(4.5))
-                        .rounded(layout::radius_pill())
-                        .bg(colors::gold()),
-                )
-        })
-        .into_any_element()
-}
-
-/// Apple-style spring-gliding segmented control pill background.
-/// Slides smoothly across equal-width segment buttons while preserving velocity on rapid clicks.
-pub fn spring_segmented_pill(
-    id: impl Into<ElementId>,
-    active_index: usize,
-    segment_width_px: f32,
-    gap_px: f32,
-    height_px: f32,
-) -> AnyElement {
-    let target_x = (active_index as f32) * (segment_width_px + gap_px);
-    let spring = SpringAnimation::new(FuliSpring::dock_glide()).to(target_x);
-
-    div()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .w(px(segment_width_px))
-        .h(px(height_px))
-        .with_spring(id.into(), spring, move |el, x| {
-            el.ml(px(x))
-                .rounded(px(7.0))
-                .bg(colors::surface())
-                .border_1()
-                .border_color(colors::border())
-                .shadow(vec![gpui_kit::BoxShadow {
-                    inset: false,
-                    color: gpui_kit::hsla(0.0, 0.0, 0.08, 0.07),
-                    offset: gpui_kit::point(px(0.0), px(1.0)),
-                    blur_radius: px(4.0),
-                    spread_radius: px(0.0),
-                }])
-        })
-        .into_any_element()
-}
-
-/// Animated auto-dismiss countdown bar rendered along the bottom of temporary toasts.
-pub fn toast_countdown_bar(
+/// A thin bar along the bottom of a toast that runs out while it is shown.
+pub fn countdown_bar(
     id: impl Into<ElementId>,
     duration: Duration,
     color: impl Into<Hsla>,
@@ -355,47 +180,243 @@ pub fn toast_countdown_bar(
     let fill: Hsla = color.into();
     div()
         .w_full()
-        .h(px(2.5))
+        .h(px(2.0))
         .rounded(layout::radius_pill())
         .bg(colors::border())
         .overflow_hidden()
         .child(div().h_full().bg(fill).with_animation(
             id.into(),
             Animation::new(duration),
-            |el, t| {
-                let rem = (1.0 - t).clamp(0.0, 1.0);
-                el.w(relative(rem))
-            },
+            |el, t| el.w(relative((1.0 - t).clamp(0.0, 1.0))),
         ))
         .into_any_element()
 }
 
-/// Helper to interpolate pixel offsets cleanly in custom motion builders.
-#[inline]
-pub fn lerp_px(from: f32, to: f32, t: f32) -> Pixels {
-    px(from + (to - from) * t)
+/// Hover with a transition instead of an instant colour swap. `build` receives the
+/// element and the hover progress `0.0..=1.0`.
+fn hover_transition(
+    id: impl Into<ElementId>,
+    build: impl Fn(Stateful<gpui_kit::Div>, f32) -> Stateful<gpui_kit::Div> + 'static,
+) -> HoverTransition {
+    HoverTransition {
+        id: id.into(),
+        build: Box::new(build),
+    }
+}
+
+type HoverBuild = Box<dyn Fn(Stateful<gpui_kit::Div>, f32) -> Stateful<gpui_kit::Div>>;
+
+#[derive(IntoElement)]
+struct HoverTransition {
+    id: ElementId,
+    build: HoverBuild,
+}
+
+/// Hover flag shared by every hover helper rendered with the same `key` under the same
+/// parent, so a [`hover_fill`] and a [`hover_text`] move together.
+fn hover_flag(key: &ElementId, window: &mut Window, cx: &mut App) -> Entity<bool> {
+    window.use_keyed_state((key.clone(), "hover-t"), cx, |_, _| false)
+}
+
+fn hover_spring(hovered: bool) -> SpringAnimation<f32> {
+    SpringAnimation::new(FuliSpring::snappy()).to(if hovered { 1.0_f32 } else { 0.0 })
+}
+
+impl RenderOnce for HoverTransition {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = hover_flag(&self.id, window, cx);
+        let hovered = *state.read(cx);
+        let build = self.build;
+        div()
+            .id(self.id.clone())
+            .on_hover(move |h, _, cx| {
+                state.update(cx, |s, cx| {
+                    if *s != *h {
+                        *s = *h;
+                        cx.notify();
+                    }
+                })
+            })
+            .with_spring((self.id, "hover-s"), hover_spring(hovered), move |el, p| {
+                build(el, p.clamp(0.0, 1.0))
+            })
+    }
+}
+
+/// Hover fill for a control. Make the control `.relative()` and add this as its first
+/// child: it fades `bg` in on hover and the children added after it paint on top.
+/// `.border(c)` also fades a 1px border; `.pressed(c)` is the fill while pressed.
+pub fn hover_fill(key: impl Into<ElementId>, radius: Pixels, bg: impl Into<Hsla>) -> HoverFill {
+    HoverFill {
+        key: key.into(),
+        radius,
+        bg: bg.into(),
+        border: None,
+        pressed: None,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct HoverFill {
+    key: ElementId,
+    radius: Pixels,
+    bg: Hsla,
+    border: Option<Hsla>,
+    pressed: Option<Hsla>,
+}
+
+impl HoverFill {
+    pub fn border(mut self, color: impl Into<Hsla>) -> Self {
+        self.border = Some(color.into());
+        self
+    }
+
+    pub fn pressed(mut self, color: impl Into<Hsla>) -> Self {
+        self.pressed = Some(color.into());
+        self
+    }
+}
+
+impl RenderOnce for HoverFill {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let HoverFill {
+            key,
+            radius,
+            bg,
+            border,
+            pressed,
+        } = self;
+        hover_transition(key, move |el, h| {
+            let el = el.absolute().rounded(radius).bg(faded(bg, h));
+            // Absolute children sit inside the border, so a bordered layer reaches 1px
+            // out to recolour the control's own border.
+            let el = match border {
+                Some(b) => el
+                    .top(px(-1.0))
+                    .left(px(-1.0))
+                    .right(px(-1.0))
+                    .bottom(px(-1.0))
+                    .border_1()
+                    .border_color(faded(b, h)),
+                None => el.inset_0(),
+            };
+            match pressed {
+                Some(p) => el.active(move |s| s.bg(p)),
+                None => el,
+            }
+        })
+    }
+}
+
+/// Text colour that follows a sibling [`hover_fill`] with the same `key`.
+pub fn hover_text(
+    key: impl Into<ElementId>,
+    from: impl Into<Hsla>,
+    to: impl Into<Hsla>,
+    child: impl IntoElement,
+) -> HoverText {
+    HoverText {
+        key: key.into(),
+        from: from.into(),
+        to: to.into(),
+        child: child.into_any_element(),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct HoverText {
+    key: ElementId,
+    from: Hsla,
+    to: Hsla,
+    child: AnyElement,
+}
+
+impl RenderOnce for HoverText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hovered = *hover_flag(&self.key, window, cx).read(cx);
+        let (from, to, child) = (self.from, self.to, self.child);
+        div().with_spring(
+            (self.key, "hover-text"),
+            hover_spring(hovered),
+            move |el, p| {
+                el.text_color(mix_hsla(from, to, p.clamp(0.0, 1.0)))
+                    .child(child)
+            },
+        )
+    }
+}
+
+/// `color` on its way in: clear at `t = 0`, exactly itself at `t = 1`. A see-through
+/// colour arrives at its own alpha, so a wash fades in as a wash.
+pub fn faded(color: Hsla, t: f32) -> Hsla {
+    color.opacity(t)
+}
+
+/// Linear blend of two colours in RGB space, alpha included (`t = 0` gives `a`).
+pub fn mix_hsla(a: impl Into<Hsla>, b: impl Into<Hsla>, t: f32) -> Hsla {
+    let (a, b) = (a.into().to_rgb(), b.into().to_rgb());
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    gpui_kit::Rgba {
+        r: l(a.r, b.r),
+        g: l(a.g, b.g),
+        b: l(a.b, b.b),
+        a: l(a.a, b.a),
+    }
+    .into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::rgb;
 
     #[test]
-    fn spring_presets_and_apple_curve_are_well_behaved() {
+    fn springs_settle_and_the_ease_runs_from_zero_to_one() {
         for cfg in [
             FuliSpring::snappy(),
-            FuliSpring::dock_glide(),
             FuliSpring::surface_enter(),
             FuliSpring::sheet_float(),
-            FuliSpring::gentle(),
         ] {
             assert!(cfg.stiffness > 100.0);
             assert!(cfg.damping > 10.0);
             assert!(cfg.mass > 0.0);
         }
-        assert!(apple_ease_out(0.0) <= 0.01);
-        assert!(apple_ease_out(0.5) > 0.75);
-        assert!((apple_ease_out(1.0) - 1.0).abs() < 0.01);
-        assert_eq!(lerp_px(0.0, 40.0, 0.5), px(20.0));
+        assert!(ease_out(0.0) <= 0.01);
+        assert!(ease_out(0.5) > 0.75);
+        assert!((ease_out(1.0) - 1.0).abs() < 0.01);
+        assert!((ease_out(7.0) - 1.0).abs() < 0.01, "clamped past the end");
+    }
+
+    #[test]
+    fn colours_mix_from_one_end_to_the_other() {
+        let a: Hsla = rgb(0x000000).into();
+        let b: Hsla = rgb(0xffffff).into();
+        assert_eq!(mix_hsla(a, b, 0.0).to_rgb().r, 0.0);
+        assert!((mix_hsla(a, b, 1.0).to_rgb().r - 1.0).abs() < 1e-4);
+        assert!((mix_hsla(a, b, 0.5).to_rgb().g - 0.5).abs() < 1e-3);
+        let clear = Hsla::from(rgb(0x000000)).opacity(0.0);
+        assert!((mix_hsla(clear, b, 0.5).a - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_see_through_colour_fades_in_to_its_own_alpha() {
+        let wash = Hsla::from(rgb(0x17171a)).opacity(0.08);
+        assert_eq!(faded(wash, 0.0).a, 0.0);
+        assert!((faded(wash, 0.5).a - 0.04).abs() < 1e-6);
+        assert!((faded(wash, 1.0).a - 0.08).abs() < 1e-6, "not its square");
+        let solid: Hsla = rgb(0xffffff).into();
+        assert_eq!(faded(solid, 1.0).a, 1.0);
+    }
+
+    #[test]
+    fn hover_border_and_pressed_are_opt_in() {
+        let plain = hover_fill("hover", px(8.0), rgb(0xededec));
+        assert!(plain.border.is_none() && plain.pressed.is_none());
+        let full = hover_fill("hover", px(8.0), rgb(0xededec))
+            .border(rgb(0x17171a))
+            .pressed(rgb(0xe4e1d8));
+        assert_eq!(full.border, Some(Hsla::from(rgb(0x17171a))));
+        assert_eq!(full.pressed, Some(Hsla::from(rgb(0xe4e1d8))));
     }
 }

@@ -1,0 +1,217 @@
+//! Where tidying's model comes from on this computer: an endpoint the person configured,
+//! or one headless run of a client they already installed and logged into.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use fuli_clients::OneShotRequest;
+use fuli_domain::{ModelSourceKind, paths};
+use fuli_llm::{
+    ClientBacked, ClientCandidate, DecisionModel, ModelEndpoint, NoSourceReason, OneShotRunner,
+    SourceChoice, SourceInputs, pick_source,
+};
+use fuli_store::{Store, StoreResult};
+
+use crate::settings;
+
+/// The order clients are tried in when the person named none.
+const CLIENT_ORDER: [&str; 3] = ["codex", "claude-code", "antigravity"];
+
+/// A model ready to be asked.
+pub struct Picked {
+    pub kind: ModelSourceKind,
+    pub model: Box<dyn DecisionModel>,
+}
+
+/// Decides the source from the settings and the clients found on this computer.
+pub fn choose(store: &Store, installed: &[String]) -> StoreResult<SourceChoice> {
+    let base_url = settings::text(store, settings::MODEL_BASE_URL)?;
+    let model = settings::text(store, settings::MODEL_NAME)?;
+    let mut clients = Vec::new();
+    for id in CLIENT_ORDER {
+        let Some(client) = fuli_clients::get(id) else {
+            continue;
+        };
+        let info = client.info();
+        clients.push(ClientCandidate {
+            id: id.to_string(),
+            installed: installed.iter().any(|i| i == id),
+            one_shot_json: info.capabilities.one_shot_json && client.one_shot().is_some(),
+            needs_opt_in: info.needs_opt_in_for_one_shot,
+            opted_in: opted_in(store, id)?,
+        });
+    }
+    Ok(pick_source(&SourceInputs {
+        // A local server needs no key, so an address and a model name are enough.
+        api_key_configured: !base_url.is_empty() && !model.is_empty(),
+        clients,
+        preferred_client: Some(settings::text(store, settings::TIDY_CLIENT)?)
+            .filter(|c| !c.is_empty()),
+        allow_clients: settings::flag(store, settings::TIDY_ALLOW_CLIENTS, true)?,
+    }))
+}
+
+/// Builds the model for a choice. `None` when there is no source.
+pub fn build(store: &Store, data_dir: &Path, choice: &SourceChoice) -> StoreResult<Option<Picked>> {
+    let timeout = Duration::from_secs(settings::tidy_settings(store)?.caps.timeout_secs);
+    Ok(match choice {
+        SourceChoice::ApiKey => Some(Picked {
+            kind: ModelSourceKind::ApiKey,
+            model: Box::new(ModelEndpoint {
+                base_url: settings::text(store, settings::MODEL_BASE_URL)?,
+                model: settings::text(store, settings::MODEL_NAME)?,
+                api_key: settings::text(store, settings::MODEL_API_KEY)?,
+                timeout,
+            }),
+        }),
+        SourceChoice::Client(id) => Some(Picked {
+            kind: ModelSourceKind::Client,
+            model: Box::new(ClientBacked::new(ClientRunner {
+                client_id: id.clone(),
+                cwd: paths::sandbox_dir(data_dir),
+                timeout,
+                opted_in: opted_in(store, id)?,
+            })),
+        }),
+        SourceChoice::None { .. } => None,
+    })
+}
+
+/// Why there is no source, in words a person can act on.
+pub fn why_none(reason: NoSourceReason) -> &'static str {
+    match reason {
+        NoSourceReason::NothingConfigured => {
+            "no model address is set and no installed client can tidy"
+        }
+        NoSourceReason::ClientsNotAllowed => {
+            "no model address is set and tidying with installed clients is switched off"
+        }
+        NoSourceReason::NoUsableClient => {
+            "the installed clients cannot tidy (or need your permission first)"
+        }
+    }
+}
+
+fn opted_in(store: &Store, client_id: &str) -> StoreResult<bool> {
+    settings::flag(
+        store,
+        &format!("{}{client_id}", settings::TIDY_OPT_IN_PREFIX),
+        false,
+    )
+}
+
+/// Ids of the clients whose program is on this computer.
+pub fn installed_clients() -> Vec<String> {
+    fuli_clients::installed()
+        .iter()
+        .map(|c| c.info().id.to_string())
+        .collect()
+}
+
+/// Runs one prompt in an installed client, inside FULI's own folder so the run can reach
+/// no project and its hooks know not to record it.
+pub struct ClientRunner {
+    client_id: String,
+    cwd: PathBuf,
+    timeout: Duration,
+    opted_in: bool,
+}
+
+impl OneShotRunner for ClientRunner {
+    fn id(&self) -> String {
+        self.client_id.clone()
+    }
+
+    fn run_json(&self, prompt: &str, json_schema: &Value) -> Result<String, String> {
+        let one_shot = fuli_clients::get(&self.client_id)
+            .and_then(|c| c.one_shot())
+            .ok_or_else(|| format!("{} cannot answer a single prompt", self.client_id))?;
+        std::fs::create_dir_all(&self.cwd).map_err(|e| e.to_string())?;
+        one_shot
+            .one_shot_json(&OneShotRequest {
+                prompt: prompt.to_string(),
+                json_schema: json_schema.clone(),
+                timeout: self.timeout,
+                model: None,
+                cwd: self.cwd.clone(),
+                opted_in: self.opted_in,
+            })
+            .map(|out| out.text)
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_configured_address_wins_then_codex_then_claude_code() {
+        let store = Store::open_in_memory().unwrap();
+        let both = installed(&["claude-code", "codex", "antigravity"]);
+        assert_eq!(
+            choose(&store, &both).unwrap(),
+            SourceChoice::Client("codex".into())
+        );
+        assert_eq!(
+            choose(&store, &installed(&["claude-code"])).unwrap(),
+            SourceChoice::Client("claude-code".into())
+        );
+        store
+            .set_setting(settings::TIDY_CLIENT, "claude-code")
+            .unwrap();
+        assert_eq!(
+            choose(&store, &both).unwrap(),
+            SourceChoice::Client("claude-code".into())
+        );
+        store
+            .set_setting(settings::MODEL_BASE_URL, "http://127.0.0.1:9/v1")
+            .unwrap();
+        store.set_setting(settings::MODEL_NAME, "small").unwrap();
+        assert_eq!(choose(&store, &both).unwrap(), SourceChoice::ApiKey);
+        let picked = build(&store, Path::new("unused"), &SourceChoice::ApiKey)
+            .unwrap()
+            .unwrap();
+        assert_eq!(picked.kind, ModelSourceKind::ApiKey);
+    }
+
+    #[test]
+    fn a_client_that_needs_permission_is_used_only_after_it_was_given() {
+        let store = Store::open_in_memory().unwrap();
+        let only = installed(&["antigravity"]);
+        assert_eq!(
+            choose(&store, &only).unwrap(),
+            SourceChoice::None {
+                reason: NoSourceReason::NoUsableClient
+            }
+        );
+        store
+            .set_setting("tidy.opt_in.antigravity", "true")
+            .unwrap();
+        assert_eq!(
+            choose(&store, &only).unwrap(),
+            SourceChoice::Client("antigravity".into())
+        );
+        store
+            .set_setting(settings::TIDY_ALLOW_CLIENTS, "false")
+            .unwrap();
+        assert_eq!(
+            choose(&store, &only).unwrap(),
+            SourceChoice::None {
+                reason: NoSourceReason::ClientsNotAllowed
+            }
+        );
+        assert_eq!(
+            choose(&store, &[]).unwrap(),
+            SourceChoice::None {
+                reason: NoSourceReason::NothingConfigured
+            }
+        );
+    }
+}
