@@ -42,10 +42,13 @@ pub fn run(args: Args) {
             .detach();
             let bounds = Bounds::centered(None, size(px(1180.0), px(780.0)), cx);
             let options = window_options(bounds, size(px(900.0), px(620.0)));
-            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            let opened = cx.open_window(options, move |window, cx| {
                 let shell = cx.new(|_| Shell::default());
                 let ui = Ui { daemon, l, shell };
-                cx.new(|cx| FuliApp::new(ui, args.page, args.open_first, window, cx))
+                let app = cx.new(|cx| FuliApp::new(ui, args.page, args.open_first, window, cx));
+                // The kit paints the window root white. Ours is clear, so the window
+                // itself can be glass; the frame lays its own wash over it.
+                cx.new(|cx| gpui_kit::base::Root::new(app, window, cx).bg(colors::clear()))
             });
             if let Err(err) = opened {
                 eprintln!("fuli-ui: the window could not open: {err}");
@@ -251,7 +254,7 @@ impl Render for FuliApp {
         div()
             .size_full()
             .relative()
-            .bg(colors::canvas())
+            .bg(colors::window())
             .text_color(colors::ink())
             .flex()
             .flex_col()

@@ -166,7 +166,7 @@ pub fn backdrop_fade<E: IntoElement + Styled + 'static>(
         .with_animation(
             id.into(),
             Animation::new(Duration::from_millis(180)),
-            move |el, t| el.bg(base.opacity(base.a * ease_out(t))),
+            move |el, t| el.bg(faded(base, ease_out(t))),
         )
         .into_any_element()
 }
@@ -287,7 +287,7 @@ impl RenderOnce for HoverFill {
             pressed,
         } = self;
         hover_transition(key, move |el, h| {
-            let el = el.absolute().rounded(radius).bg(bg.opacity(bg.a * h));
+            let el = el.absolute().rounded(radius).bg(faded(bg, h));
             // Absolute children sit inside the border, so a bordered layer reaches 1px
             // out to recolour the control's own border.
             let el = match border {
@@ -297,7 +297,7 @@ impl RenderOnce for HoverFill {
                     .right(px(-1.0))
                     .bottom(px(-1.0))
                     .border_1()
-                    .border_color(b.opacity(b.a * h)),
+                    .border_color(faded(b, h)),
                 None => el.inset_0(),
             };
             match pressed {
@@ -346,6 +346,12 @@ impl RenderOnce for HoverText {
     }
 }
 
+/// `color` on its way in: clear at `t = 0`, exactly itself at `t = 1`. A see-through
+/// colour arrives at its own alpha, so a wash fades in as a wash.
+pub fn faded(color: Hsla, t: f32) -> Hsla {
+    color.opacity(t)
+}
+
 /// Linear blend of two colours in RGB space, alpha included (`t = 0` gives `a`).
 pub fn mix_hsla(a: impl Into<Hsla>, b: impl Into<Hsla>, t: f32) -> Hsla {
     let (a, b) = (a.into().to_rgb(), b.into().to_rgb());
@@ -391,6 +397,16 @@ mod tests {
         assert!((mix_hsla(a, b, 0.5).to_rgb().g - 0.5).abs() < 1e-3);
         let clear = Hsla::from(rgb(0x000000)).opacity(0.0);
         assert!((mix_hsla(clear, b, 0.5).a - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_see_through_colour_fades_in_to_its_own_alpha() {
+        let wash = Hsla::from(rgb(0x17171a)).opacity(0.08);
+        assert_eq!(faded(wash, 0.0).a, 0.0);
+        assert!((faded(wash, 0.5).a - 0.04).abs() < 1e-6);
+        assert!((faded(wash, 1.0).a - 0.08).abs() < 1e-6, "not its square");
+        let solid: Hsla = rgb(0xffffff).into();
+        assert_eq!(faded(solid, 1.0).a, 1.0);
     }
 
     #[test]

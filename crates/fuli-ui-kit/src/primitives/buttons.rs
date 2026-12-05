@@ -1,5 +1,5 @@
-//! Buttons on the `ControlSize` scale. Every button keeps its size when its label is
-//! pressed or hovered, so nothing beside it moves.
+//! Buttons on the `ControlSize` scale, all capsules. Every button keeps its size when
+//! its label is pressed or hovered, so nothing beside it moves.
 
 use gpui_kit::{
     Div, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba,
@@ -15,7 +15,7 @@ use crate::tokens::{ControlSize, colors, layout, typography};
 pub enum ButtonKind {
     /// The one main action of a page or a dialog: ink.
     Primary,
-    /// A plain action: outlined.
+    /// A plain action: a capsule of glass.
     Secondary,
     /// A quiet action inside a row: text only.
     Ghost,
@@ -41,11 +41,11 @@ fn look(kind: ButtonKind) -> Look {
             pressed: colors::ink(),
         },
         ButtonKind::Secondary => Look {
-            bg: colors::surface(),
+            bg: colors::card(),
             fg: colors::ink(),
-            border: Some(colors::control_border()),
-            hover: colors::subtle(),
-            pressed: colors::hover(),
+            border: Some(colors::border()),
+            hover: colors::surface(),
+            pressed: colors::subtle(),
         },
         ButtonKind::Ghost => Look {
             bg: colors::clear(),
@@ -71,7 +71,7 @@ fn frame(id: ElementId, size: ControlSize, look: &Look) -> Stateful<Div> {
         .id(id)
         .h(size.height())
         .flex_shrink_0()
-        .rounded(layout::radius_control())
+        .rounded(layout::radius_pill())
         .bg(look.bg)
         .flex()
         .items_center()
@@ -84,7 +84,7 @@ fn frame(id: ElementId, size: ControlSize, look: &Look) -> Stateful<Div> {
     if let Some(border) = look.border {
         el = el.border_1().border_color(border);
     }
-    el.child(hover_fill("hover", layout::radius_control(), look.hover).pressed(look.pressed))
+    el.child(hover_fill("hover", layout::radius_pill(), look.hover).pressed(look.pressed))
 }
 
 /// A text button.
@@ -110,7 +110,7 @@ pub fn button(
         .child(text)
 }
 
-/// A square icon-only button for icons everyone reads (close, refresh).
+/// A round icon-only button for icons everyone reads (close, refresh).
 pub fn icon_button(id: impl Into<ElementId>, icon_name: &str, size: ControlSize) -> Stateful<Div> {
     let look = look(ButtonKind::Ghost);
     frame(id.into(), size, &look).w(size.height()).child(icon(

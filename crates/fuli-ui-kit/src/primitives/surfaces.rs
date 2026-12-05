@@ -11,15 +11,16 @@ use gpui_kit::{
 use crate::motion::hover_fill;
 use crate::tokens::{colors, elevation, layout, typography};
 
-/// A white card with a hairline border and no decorative shadow.
+/// A card: a brighter layer of glass with a bright rim and the faintest edge.
 pub fn card() -> Div {
     div()
         .w_full()
         .min_w(px(0.0))
-        .bg(colors::surface())
+        .bg(colors::card())
         .border_1()
-        .border_color(colors::border())
+        .border_color(colors::glass_border())
         .rounded(layout::radius_card())
+        .shadow(elevation::card())
         .p(px(16.0))
         .flex()
         .flex_col()
@@ -34,12 +35,13 @@ pub fn row_card(id: impl Into<ElementId>) -> Stateful<Div> {
         .id(id.into())
         .w_full()
         .min_w(px(0.0))
-        .px(px(14.0))
-        .py(px(10.0))
-        .bg(colors::surface())
+        .px(px(16.0))
+        .py(px(12.0))
+        .bg(colors::card())
         .border_1()
-        .border_color(colors::border())
-        .rounded(layout::radius_control())
+        .border_color(colors::glass_border())
+        .rounded(layout::radius_card())
+        .shadow(elevation::card())
         .flex()
         .items_center()
         .gap(px(12.0))
@@ -48,9 +50,7 @@ pub fn row_card(id: impl Into<ElementId>) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .hover(|s| s.shadow(elevation::lift()))
         .child(
-            hover_fill("hover", layout::radius_control(), colors::subtle())
-                .border(colors::control_border())
-                .pressed(colors::hover()),
+            hover_fill("hover", layout::radius_card(), colors::surface()).pressed(colors::subtle()),
         )
 }
 
@@ -192,8 +192,6 @@ pub fn text_block(text: impl Into<SharedString>) -> Div {
         .min_w(px(0.0))
         .p(px(12.0))
         .bg(colors::subtle())
-        .border_1()
-        .border_color(colors::border())
         .rounded(layout::radius_control())
         .text_size(typography::group_size())
         .text_color(colors::ink())

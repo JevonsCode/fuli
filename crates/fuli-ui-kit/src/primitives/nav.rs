@@ -7,11 +7,11 @@ use gpui_kit::{
 
 use crate::brand::icon;
 use crate::motion::{hover_fill, hover_text};
-use crate::tokens::{colors, layout, typography};
+use crate::tokens::{colors, elevation, layout, typography};
 
-/// A navigation item. The current page shows only by its text and icon turning ink and
-/// its label 600: no box, no side bar. `count`, when given, sits in a badge laid over
-/// the right end, so the label never moves when it appears.
+/// A navigation item. The current page lifts as a piece of glass with ink text; the
+/// others lie flat on the window. No side bar. `count`, when given, sits in a badge laid
+/// over the right end, so the label never moves when it appears.
 pub fn nav_item(
     id: impl Into<ElementId>,
     icon_name: &str,
@@ -21,12 +21,12 @@ pub fn nav_item(
 ) -> Stateful<Div> {
     let (color, weight) = match active {
         true => (colors::ink(), typography::WEIGHT_STRONG),
-        false => (colors::muted(), typography::WEIGHT_REGULAR),
+        false => (colors::secondary(), typography::WEIGHT_REGULAR),
     };
-    let mut item = div()
+    let item = div()
         .id(id.into())
         .w_full()
-        .h(px(34.0))
+        .h(px(36.0))
         .px(px(10.0))
         .rounded(layout::radius_control())
         .flex()
@@ -34,7 +34,12 @@ pub fn nav_item(
         .gap(px(10.0))
         .cursor_pointer()
         .relative()
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+    let item = match active {
+        true => item.bg(colors::card()).shadow(elevation::lift()),
+        false => item,
+    };
+    let mut item = item
         .child(hover_fill(
             "hover",
             layout::radius_control(),
@@ -55,7 +60,7 @@ pub fn nav_item(
             div()
                 .absolute()
                 .right(px(8.0))
-                .top(px(8.0))
+                .top(px(9.0))
                 .h(px(18.0))
                 .min_w(px(18.0))
                 .px(px(5.0))

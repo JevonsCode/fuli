@@ -1,7 +1,7 @@
 //! Things that float over the page: the right-hand drawer with details, the centred
 //! dialog (forms, and the one question asked before erasing), and the toast that names
-//! what just happened. All float on the frosted-glass surface and spring in; none of
-//! them pushes page content.
+//! what just happened. All are panels of glass floating clear of the window edge, and
+//! spring in; none of them pushes page content.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -74,15 +74,14 @@ pub struct DrawerParts {
     pub footer: Option<AnyElement>,
 }
 
-/// A sheet from the right edge with the details of one thing. The header floats on
-/// glass over the scrolling body.
+/// A panel of glass on the right with the details of one thing: its heading fixed at
+/// the top, the body scrolling under it.
 pub fn drawer(id: impl Into<ElementId>, parts: DrawerParts, dismiss: Dismiss) -> AnyElement {
     let id: ElementId = id.into();
     let header = div()
         .flex_shrink_0()
         .px(px(20.0))
         .py(px(14.0))
-        .bg(colors::glass())
         .border_b_1()
         .border_color(colors::border())
         .flex()
@@ -105,10 +104,12 @@ pub fn drawer(id: impl Into<ElementId>, parts: DrawerParts, dismiss: Dismiss) ->
             .id(ElementId::NamedChild(id.clone().into(), "sheet".into()))
             .w(layout::drawer_width())
             .h_full()
-            .bg(colors::surface())
-            .border_l_1()
-            .border_color(colors::border())
+            .bg(colors::glass())
+            .border_1()
+            .border_color(colors::glass_border())
+            .rounded(layout::radius_sheet())
             .shadow(elevation::float())
+            .overflow_hidden()
             .flex()
             .flex_col()
             .child(header)
@@ -118,7 +119,6 @@ pub fn drawer(id: impl Into<ElementId>, parts: DrawerParts, dismiss: Dismiss) ->
                     .flex_shrink_0()
                     .px(px(20.0))
                     .py(px(12.0))
-                    .bg(colors::glass())
                     .border_t_1()
                     .border_color(colors::border())
                     .flex()
@@ -131,12 +131,16 @@ pub fn drawer(id: impl Into<ElementId>, parts: DrawerParts, dismiss: Dismiss) ->
     scrim(
         &id,
         dismiss,
-        div().flex().justify_end().child(spring_entrance_fill(
-            ElementId::NamedChild(id.clone().into(), "in".into()),
-            36.0,
-            0.0,
-            sheet.into_any_element(),
-        )),
+        div()
+            .flex()
+            .justify_end()
+            .p(layout::frame_gap())
+            .child(spring_entrance_fill(
+                ElementId::NamedChild(id.clone().into(), "in".into()),
+                36.0,
+                0.0,
+                sheet.into_any_element(),
+            )),
     )
 }
 
@@ -173,9 +177,9 @@ pub fn dialog(id: impl Into<ElementId>, parts: DialogParts, dismiss: Dismiss) ->
             .id(ElementId::NamedChild(id.clone().into(), "card".into()))
             .w(px(500.0))
             .max_h(relative_height())
-            .bg(colors::surface())
+            .bg(colors::glass())
             .border_1()
-            .border_color(colors::border())
+            .border_color(colors::glass_border())
             .rounded(layout::radius_dialog())
             .shadow(elevation::float())
             .p(px(22.0))
@@ -239,10 +243,10 @@ pub fn toast(
         .bg(colors::glass())
         .border_1()
         .border_color(colors::glass_border())
-        .rounded(layout::radius_card())
+        .rounded(layout::radius_sheet())
         .shadow(elevation::float())
-        .px(px(14.0))
-        .pt(px(10.0))
+        .px(px(16.0))
+        .pt(px(12.0))
         .pb(px(8.0))
         .flex()
         .flex_col()

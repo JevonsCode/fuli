@@ -6,7 +6,7 @@ use gpui_kit::{
 };
 
 use crate::motion::hover_fill;
-use crate::tokens::{colors, layout, typography};
+use crate::tokens::{colors, elevation, layout, typography};
 
 /// What a badge says about its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,12 +61,14 @@ pub fn stat_tile(
         .id(id.into())
         .flex_1()
         .min_w(px(0.0))
-        .h(px(64.0))
-        .px(px(14.0))
-        .bg(colors::surface())
+        .h(px(68.0))
+        .px(px(16.0))
+        .bg(colors::card())
         .border_1()
-        .border_color(colors::border())
-        .rounded(layout::radius_control())
+        .border_color(colors::glass_border())
+        .rounded(layout::radius_card())
+        .shadow(elevation::card())
+        .hover(|s| s.shadow(elevation::lift()))
         .flex()
         .flex_col()
         .justify_center()
@@ -74,10 +76,11 @@ pub fn stat_tile(
         .cursor_pointer()
         .relative()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(
-            hover_fill("hover", layout::radius_control(), colors::subtle())
-                .border(colors::control_border()),
-        )
+        .child(hover_fill(
+            "hover",
+            layout::radius_card(),
+            colors::surface(),
+        ))
         .child(
             div()
                 .text_size(typography::page_title_size())

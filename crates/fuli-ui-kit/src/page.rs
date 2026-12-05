@@ -1,11 +1,11 @@
 //! Page frame: every page has one headline with at most one main action on its right,
 //! then its content using the full width. The window frame puts a fixed navigation on
-//! the left and lets the page on the right scroll.
+//! the bare glass of the window and the page on a sheet of glass floating beside it.
 
 use gpui_kit::{AnyElement, Div, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 use crate::primitives::surfaces::scroll_area;
-use crate::tokens::{ControlSize, colors, layout, typography};
+use crate::tokens::{ControlSize, colors, elevation, layout, typography};
 
 /// The headline row. Its height is the control height whether or not an action is
 /// given, so content under it never moves when the action appears.
@@ -48,7 +48,7 @@ pub fn page(
             div()
                 .flex_shrink_0()
                 .px(layout::page_pad())
-                .pt(px(8.0))
+                .pt(px(16.0))
                 .pb(px(12.0))
                 .flex()
                 .flex_col()
@@ -94,12 +94,19 @@ pub fn sidebar_layout(sidebar: impl IntoElement, content: impl IntoElement) -> D
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
-                .bg(colors::subtle())
-                .border_l_1()
-                .border_t_1()
-                .border_color(colors::border())
-                .rounded_tl(layout::radius_card())
-                .relative()
-                .child(content),
+                .pr(layout::frame_gap())
+                .pb(layout::frame_gap())
+                .child(
+                    div()
+                        .size_full()
+                        .bg(colors::sheet())
+                        .border_1()
+                        .border_color(colors::glass_border())
+                        .rounded(layout::radius_sheet())
+                        .shadow(elevation::card())
+                        .overflow_hidden()
+                        .relative()
+                        .child(content),
+                ),
         )
 }

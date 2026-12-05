@@ -5,19 +5,21 @@
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Decorations, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, RenderOnce, Rgba, Size, StatefulInteractiveElement as _, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowOptions,
     component::{Icon, IconName, Sizable as _},
     div, point, px, rgb,
 };
 
 use crate::motion::{hover_fill, hover_text};
-use crate::tokens::{colors, layout};
+use crate::tokens::{colors, glass_window, layout};
 
 /// Height of the title bar.
 pub const TITLE_BAR_HEIGHT: f32 = 48.0;
 
 /// Frameless window: no system title bar, native corners, shadow, resize borders and
-/// Snap on Windows; traffic lights inside our bar on macOS.
+/// Snap on Windows; traffic lights inside our bar on macOS. Where the system can blur
+/// what is behind the window, the window is glass.
 pub fn window_options(bounds: Bounds<Pixels>, min_size: Size<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -28,6 +30,10 @@ pub fn window_options(bounds: Bounds<Pixels>, min_size: Size<Pixels>) -> WindowO
             traffic_light_position: Some(point(px(16.0), px(16.0))),
         }),
         app_owns_titlebar_drag: true,
+        window_background: match glass_window() {
+            true => WindowBackgroundAppearance::Blurred,
+            false => WindowBackgroundAppearance::Opaque,
+        },
         ..WindowOptions::default()
     }
 }
@@ -114,7 +120,6 @@ impl RenderOnce for TitleBar {
             } else {
                 layout::page_pad()
             })
-            .bg(colors::canvas())
             .flex()
             .items_center()
             .flex_shrink_0();
