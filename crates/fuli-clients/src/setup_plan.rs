@@ -73,7 +73,8 @@ impl CommandStep {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SetupNote {
-    /// Codex runs a new or changed hook only after the person trusts it (`/hooks` in Codex).
+    /// Codex runs a new or changed hook only after the person trusts it (Settings → Hooks in
+    /// the desktop app, `/hooks` in the CLI).
     CodexTrustNewHooks,
     /// OpenCode loads the plugin on its next start; an open OpenCode needs a restart.
     RestartOpenCode,
@@ -284,6 +285,32 @@ pub fn hook_command(fuli_bin: &str, client_id: &str, event: &str) -> String {
     )
 }
 
+/// The shell a client hands a hook command to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HookShell {
+    /// `sh`, `cmd` and the like: a quoted program followed by its arguments.
+    Plain,
+    /// PowerShell, where a quoted program is only a string unless the call operator
+    /// stands before it.
+    PowerShell,
+}
+
+/// The hook command in the form `shell` can run.
+pub(crate) fn hook_command_in(
+    shell: HookShell,
+    fuli_bin: &str,
+    client_id: &str,
+    event: &str,
+) -> String {
+    match shell {
+        HookShell::Plain => hook_command(fuli_bin, client_id, event),
+        HookShell::PowerShell => format!(
+            "& '{}' hook --client {client_id} --event {event}",
+            normalize_bin(fuli_bin).replace('\'', "''")
+        ),
+    }
+}
+
 /// Whether a hook command is one FULI installed for this client.
 pub(crate) fn is_fuli_hook_for(command: &str, client_id: &str) -> bool {
     command.contains(&format!(" hook --client {client_id} "))
@@ -442,6 +469,22 @@ mod tests {
         assert!(is_fuli_hook_for(&c, "codex"));
         assert!(!is_fuli_hook_for(&c, "cursor"));
         assert!(!is_fuli_hook_for("node lifecycle-hook.js", "codex"));
+        assert_eq!(
+            hook_command_in(HookShell::Plain, r"C:\bin\fuli.exe", "codex", "prompt"),
+            c
+        );
+        // PowerShell runs a quoted program only behind `&`; a quote in the path is doubled.
+        let p = hook_command_in(
+            HookShell::PowerShell,
+            r"C:\Users\O'Neil\FULI NEXT\fuli.exe",
+            "codex",
+            "stop",
+        );
+        assert_eq!(
+            p,
+            "& 'C:/Users/O''Neil/FULI NEXT/fuli.exe' hook --client codex --event stop"
+        );
+        assert!(is_fuli_hook_for(&p, "codex"));
         assert_eq!(mcp_args("pi"), ["mcp", "--client", "pi"]);
     }
 }

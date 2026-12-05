@@ -77,34 +77,42 @@ fn plan_settings(
     let raw = read_optional(&path)?;
     let root = parse_object(&path, raw.as_deref())?;
     let mut updated = root.clone();
-    set_hooks(&path, &mut updated, ID, EVENTS, fuli_bin)?;
+    let command = fuli_bin.map(|bin| move |flag: &str| hook_command(bin, ID, flag));
+    set_hooks(
+        &path,
+        &mut updated,
+        ID,
+        EVENTS,
+        command.as_ref().map(|c| c as &dyn Fn(&str) -> String),
+    )?;
     let after = render(raw.as_deref(), &root, updated);
     plan.change_file(path, raw, after);
     Ok(())
 }
 
-/// Adds (with `fuli_bin`) or removes (without) FULI's hooks in a Claude Code style `hooks`
-/// object: `{ "<Event>": [{ "hooks": [{ "type": "command", "command": … }] }] }`. Codex uses
-/// the same layout. Only entries whose command is FULI's hook for `client_id` are changed.
+/// Adds (with `command`, which gives the hook command for an event flag) or removes (without)
+/// FULI's hooks in a Claude Code style `hooks` object:
+/// `{ "<Event>": [{ "hooks": [{ "type": "command", "command": … }] }] }`. Codex uses the same
+/// layout. Only entries whose command is FULI's hook for `client_id` are changed.
 pub(crate) fn set_hooks(
     path: &Path,
     root: &mut Map<String, Value>,
     client_id: &str,
     events: &[(&str, &str)],
-    fuli_bin: Option<&str>,
+    command: Option<&dyn Fn(&str) -> String>,
 ) -> Result<(), ClientError> {
     let is_ours = |e: &Value| {
         e.pointer("/hooks/0/command")
             .and_then(Value::as_str)
             .is_some_and(|c| is_fuli_hook_for(c, client_id))
     };
-    match fuli_bin {
-        Some(bin) => {
+    match command {
+        Some(command) => {
             let hooks = object_entry(path, root, "hooks")?;
             for (event, flag) in events {
                 let entries = array_entry(path, hooks, event)?;
                 let desired = json!({
-                    "hooks": [{ "type": "command", "command": hook_command(bin, client_id, flag) }]
+                    "hooks": [{ "type": "command", "command": command(flag) }]
                 });
                 upsert_own_entry(entries, is_ours, desired);
             }

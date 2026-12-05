@@ -363,8 +363,8 @@ impl Strings {
     pub fn setup_note(&self, note: SetupNote) -> String {
         match note {
             SetupNote::CodexTrustNewHooks => self.pick(
-                "Codex 要你先信任新的钩子才会运行它：在 Codex 里输入 /hooks 并允许 FULI 的钩子。",
-                "Codex runs a new hook only after you trust it: type /hooks in Codex and allow FULI's hooks.",
+                "Codex 要你先信任新的钩子才会运行它：桌面端在 设置 → Hooks 里点 Trust，命令行里输入 /hooks。",
+                "Codex runs a new hook only after you trust it: Settings → Hooks → Trust in the app, /hooks in the CLI.",
             ),
             SetupNote::RestartOpenCode => self.pick(
                 "OpenCode 下次启动时才会加载 FULI；已打开的 OpenCode 需要重启。",

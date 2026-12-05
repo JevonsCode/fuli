@@ -2,7 +2,8 @@
 //!
 //! - Hooks: `~/.codex/hooks.json` in Claude Code's layout (`UserPromptSubmit`, `Stop`,
 //!   `PreCompact`); Codex runs hooks only with `[features] hooks = true` in `config.toml`, and a
-//!   new or changed hook only after the person trusts it with `/hooks`.
+//!   new or changed hook only after the person trusts it: Settings → Hooks in the desktop app,
+//!   `/hooks` in the CLI. On Windows the command runs in PowerShell.
 //! - MCP: `[mcp_servers.fuli-next]` in `~/.codex/config.toml`.
 //! - Wake: `codex app-server` (JSON-RPC over stdio) (`wake.rs`).
 //! - One-shot JSON: `codex exec --output-schema <file> --json --ephemeral …` (`one_shot.rs`).

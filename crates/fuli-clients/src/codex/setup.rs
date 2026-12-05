@@ -1,5 +1,6 @@
 //! Installing FULI into Codex: `[mcp_servers.fuli-next]` and `[features] hooks = true` in
-//! `~/.codex/config.toml`, hooks in `~/.codex/hooks.json`.
+//! `~/.codex/config.toml`, hooks in `~/.codex/hooks.json`. On Windows Codex runs a hook
+//! command in PowerShell, so the command is written the way PowerShell runs a program.
 //!
 //! An explicit `hooks = false` is the person's choice and stays. The older FULI v1
 //! `[mcp_servers.fuli]` table is never touched.
@@ -13,7 +14,8 @@ use crate::config_json::{parse_object, render};
 use crate::hook_event::EVENT_PRE_COMPACT;
 use crate::registry::ClientSetup;
 use crate::setup_plan::{
-    MCP_SERVER_KEY, SetupAction, SetupNote, SetupPlan, normalize_bin, read_optional,
+    HookShell, MCP_SERVER_KEY, SetupAction, SetupNote, SetupPlan, hook_command_in, normalize_bin,
+    read_optional,
 };
 
 /// Codex hook events FULI installs (Claude Code's names), with FULI's `--event` flag.
@@ -29,6 +31,15 @@ pub fn config_path(home: &Path) -> PathBuf {
 
 pub fn hooks_path(home: &Path) -> PathBuf {
     home.join(".codex").join("hooks.json")
+}
+
+/// The shell Codex runs hook commands in on this system.
+fn hook_shell() -> HookShell {
+    if cfg!(windows) {
+        HookShell::PowerShell
+    } else {
+        HookShell::Plain
+    }
 }
 
 impl ClientSetup for Codex {
@@ -47,7 +58,7 @@ pub fn install_plan(home: &Path, fuli_bin: &str) -> Result<SetupPlan, ClientErro
     let with_feature = ensure_hooks_feature(raw.as_deref().unwrap_or(""));
     let after = upsert_mcp_block(&with_feature, fuli_bin);
     plan.change_file(path, raw, Some(after));
-    let hooks_changed = plan_hooks(&mut plan, home, Some(fuli_bin))?;
+    let hooks_changed = plan_hooks(&mut plan, home, Some((fuli_bin, hook_shell())))?;
     if hooks_changed {
         plan.notes.push(SetupNote::CodexTrustNewHooks);
     }
@@ -65,20 +76,29 @@ pub fn uninstall_plan(home: &Path) -> Result<SetupPlan, ClientError> {
     Ok(plan)
 }
 
-/// Returns whether the hooks file changes.
+/// Adds FULI's hooks (with the binary and the shell that will run them) or removes them
+/// (without). Returns whether the hooks file changes.
 fn plan_hooks(
     plan: &mut SetupPlan,
     home: &Path,
-    fuli_bin: Option<&str>,
+    install: Option<(&str, HookShell)>,
 ) -> Result<bool, ClientError> {
     let path = hooks_path(home);
     let raw = read_optional(&path)?;
-    if fuli_bin.is_none() && raw.is_none() {
+    if install.is_none() && raw.is_none() {
         return Ok(false);
     }
     let root = parse_object(&path, raw.as_deref())?;
     let mut updated = root.clone();
-    set_hooks(&path, &mut updated, ID, EVENTS, fuli_bin)?;
+    let command =
+        install.map(|(bin, shell)| move |flag: &str| hook_command_in(shell, bin, ID, flag));
+    set_hooks(
+        &path,
+        &mut updated,
+        ID,
+        EVENTS,
+        command.as_ref().map(|c| c as &dyn Fn(&str) -> String),
+    )?;
     let after = render(raw.as_deref(), &root, updated);
     let changed = after != raw;
     plan.change_file(path, raw, after);
@@ -315,6 +335,29 @@ mod tests {
         assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
         assert!(v["hooks"].get("UserPromptSubmit").is_none());
         assert!(uninstall_plan(h).unwrap().is_noop());
+    }
+
+    #[test]
+    fn a_powershell_hook_command_replaces_the_plain_one_in_place() {
+        let home = TempDir::new("codex-shell");
+        let h = home.path();
+        let mut plan = SetupPlan::new(ID, SetupAction::Install);
+        plan_hooks(&mut plan, h, Some(("/opt/my fuli", HookShell::Plain))).unwrap();
+        apply(&plan, &FakeRunner::default()).unwrap();
+        let mut plan = SetupPlan::new(ID, SetupAction::Install);
+        let changed =
+            plan_hooks(&mut plan, h, Some(("/opt/my fuli", HookShell::PowerShell))).unwrap();
+        assert!(changed);
+        apply(&plan, &FakeRunner::default()).unwrap();
+        let v = read_json(&hooks_path(h));
+        for (event, flag) in EVENTS {
+            let entries = v["hooks"][*event].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{event}");
+            assert_eq!(
+                entries[0]["hooks"][0]["command"],
+                format!("& '/opt/my fuli' hook --client codex --event {flag}")
+            );
+        }
     }
 
     #[test]
