@@ -49,7 +49,7 @@ fn manage(action: &str, args: &Value, waiting: u64) -> Value {
         ]}),
         "bot.get" => {
             json!({"id": "b1", "name": "Mira", "duty": "Builds the shop", "reply_lang": "zh",
-            "archived": false, "read_only": false, "can_manage": true,
+            "archived": false, "read_only": false, "can_manage": true, "owns": ["feishu"],
             "projects": [{"id": "p1", "name": "Shop", "role": "lead"}]})
         }
         "note.list" => {

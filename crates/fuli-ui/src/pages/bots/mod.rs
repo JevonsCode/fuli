@@ -48,6 +48,8 @@ pub struct BotDetail {
     pub row: BotRow,
     pub read_only: bool,
     pub can_manage: bool,
+    /// Things only this bot handles; other bots are told to ask it.
+    pub owns: Vec<String>,
     pub projects: Vec<BotProject>,
     pub notes: Vec<Note>,
 }
@@ -67,6 +69,11 @@ pub fn parse_detail(bot: &Value, notes: &Value) -> BotDetail {
         row: parse_row(bot),
         read_only: flag(bot, "read_only"),
         can_manage: flag(bot, "can_manage"),
+        owns: list(bot, "owns")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
         projects: list(bot, "projects")
             .iter()
             .map(|p| BotProject {
@@ -107,6 +114,7 @@ pub struct DrawerFields {
     built_for: u64,
     name: Entity<InlineEdit>,
     duty: Entity<InlineEdit>,
+    owns: Entity<InlineEdit>,
 }
 
 pub struct BotsPage {

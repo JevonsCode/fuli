@@ -5,7 +5,7 @@
 ; its own sign-in entry, so neither replaces the other.
 
 #define MyAppName "FULI NEXT"
-#define MyAppVersion "1.0.0-next.2"
+#define MyAppVersion "1.0.0-next.3"
 #define MyAppPublisher "FULI"
 ; The background service: it shows the tray icon and opens the window on a click.
 #define MyAppExeName "fuli-daemon.exe"

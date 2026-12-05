@@ -39,11 +39,17 @@ pub fn run(env: &Env<'_>) -> ToolResult {
 
     let habits = store.resolved_habits_for(project_id, bot_id, None)?;
     let mut data = json!({
-        "you": bot.as_ref().map(|b| json!({
-            "name": b.name,
-            "duty": b.duty,
-            "reply_lang": b.reply_lang,
-        })),
+        "you": bot.as_ref().map(|b| {
+            let mut you = json!({
+                "name": b.name,
+                "duty": b.duty,
+                "reply_lang": b.reply_lang,
+            });
+            if !b.permissions.owns.is_empty() {
+                you["owns"] = json!(b.permissions.owns);
+            }
+            you
+        }),
         "project": ctx.project.as_ref().map(|p| json!({
             "id": p.id,
             "name": p.name,
@@ -92,6 +98,21 @@ pub fn run(env: &Env<'_>) -> ToolResult {
                     .map(|b| b.name.as_str())
                     .collect::<Vec<_>>()
             ),
+        );
+    }
+
+    // Things one bot alone handles, whatever the project: the others hand that work over.
+    let owned: Vec<Value> = store
+        .list_bots(false)?
+        .iter()
+        .filter(|other| Some(other.id.as_str()) != bot_id && !other.permissions.owns.is_empty())
+        .map(|other| json!({ "bot": other.name, "owns": other.permissions.owns }))
+        .collect();
+    if !owned.is_empty() {
+        extra.insert("owned_by_others".into(), json!(owned));
+        extra.insert(
+            "owned_note".into(),
+            json!("Work on these belongs to that bot: hand it over with fuli_message (ask) instead of doing it yourself."),
         );
     }
 
@@ -177,9 +198,72 @@ fn resume(
 mod tests {
     use super::super::testing::*;
     use fuli_domain::{HabitClass, HabitScope};
-    use fuli_ipc::tools::TOOL_START;
+    use fuli_ipc::tools::{TOOL_MANAGE, TOOL_START};
     use fuli_store::{CheckpointInput, HabitInput};
     use serde_json::json;
+
+    #[test]
+    fn a_bot_is_told_what_another_bot_alone_handles() {
+        let app = app("start-owns");
+        shop_with_mira(&app);
+        // Before anyone owns anything, the answer does not mention it.
+        let plain = bot_call(&app, TOOL_START, json!({"task": "post the release note"})).unwrap();
+        assert!(plain.get("owned_by_others").is_none());
+
+        window_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "bot.create", "args": {"name": "Lark", "duty": "sends Feishu messages"}}),
+        )
+        .unwrap();
+        let lark = window_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "bot.update", "args": {"bot": "Lark", "owns": "feishu, 飞书，Feishu"}}),
+        )
+        .unwrap();
+        assert_eq!(lark["owns"], json!(["feishu", "飞书"]), "each thing once");
+
+        // Mira is told to hand Feishu work to Lark, in a project Lark is not even on.
+        let mira = bot_call(&app, TOOL_START, json!({"task": "post the release note"})).unwrap();
+        assert_eq!(
+            mira["owned_by_others"],
+            json!([{"bot": "Lark", "owns": ["feishu", "飞书"]}])
+        );
+        assert!(
+            mira["owned_note"]
+                .as_str()
+                .unwrap()
+                .contains("fuli_message")
+        );
+        assert!(mira["you"].get("owns").is_none());
+
+        // Lark sees its own part, and is not told to ask itself.
+        let as_lark = bot_call(
+            &app,
+            TOOL_START,
+            json!({"task": "send the note", "bot": "Lark"}),
+        )
+        .unwrap();
+        assert_eq!(as_lark["you"]["owns"], json!(["feishu", "飞书"]));
+        assert!(as_lark.get("owned_by_others").is_none());
+
+        // A bot cannot claim work for itself; the person does that.
+        let (code, _) = bot_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "bot.update", "args": {"bot": "Lark", "owns": ["everything"]}}),
+        )
+        .unwrap_err();
+        assert_eq!(code, "not_allowed");
+        let cleared = window_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "bot.update", "args": {"bot": "Lark", "owns": []}}),
+        )
+        .unwrap();
+        assert_eq!(cleared["owns"], json!([]));
+    }
 
     #[test]
     fn start_tells_a_bot_who_it_is_the_rules_and_the_open_work() {

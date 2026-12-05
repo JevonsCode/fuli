@@ -35,7 +35,7 @@ impl BotsPage {
         }
         let l = self.ui.l;
         let weak = cx.entity().downgrade();
-        let (rename, reduty) = (weak.clone(), weak);
+        let (rename, reduty, reown) = (weak.clone(), weak.clone(), weak);
         let name = cx.new(|cx| {
             InlineEdit::new(
                 "bot-name",
@@ -60,10 +60,23 @@ impl BotsPage {
                 let _ = reduty.update(cx, |page, cx| page.update_field("duty", value, cx));
             })
         });
+        let owns = cx.new(|cx| {
+            InlineEdit::new(
+                "bot-owns",
+                detail.owns.join(l.s("bots.owns_between")),
+                l.s("bots.owns_hint"),
+                window,
+                cx,
+            )
+            .on_commit(move |value, _, cx| {
+                let _ = reown.update(cx, |page, cx| page.update_field("owns", value, cx));
+            })
+        });
         self.fields = Some(DrawerFields {
             built_for: self.detail_version,
             name,
             duty,
+            owns,
         });
     }
 
@@ -83,6 +96,7 @@ impl BotsPage {
             "duty" => json!(d.row.duty),
             "reply_lang" => json!(d.row.reply_lang),
             "read_only" => json!(d.read_only),
+            "owns" => json!(d.owns),
             _ => json!(d.can_manage),
         };
         if field == "name" && value.is_empty() {
@@ -90,6 +104,8 @@ impl BotsPage {
         }
         let new: Value = match field {
             "read_only" | "can_manage" => json!(value == "true"),
+            // The service splits the text into things; an empty text clears them.
+            "owns" if value.trim().is_empty() => json!([]),
             _ => json!(value),
         };
         let name = match field {
@@ -301,6 +317,7 @@ impl BotsPage {
             .gap(px(16.0))
             .child(field(l.s("bots.name"), fields.name.clone()))
             .child(field(l.s("bots.duty"), fields.duty.clone()))
+            .child(field(l.s("bots.owns"), fields.owns.clone()))
             .child(field(
                 l.s("bots.language"),
                 self.language_tabs(&d.row.reply_lang, cx),

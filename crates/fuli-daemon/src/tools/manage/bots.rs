@@ -33,8 +33,8 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "bot.update",
         tier: Tier::Write,
-        about: "Change a bot's name, duty, language, or what it may do.",
-        args: "bot, name, duty, persona_note, reply_lang, home_client, read_only (bool), can_manage (bool)",
+        about: "Change a bot's name, duty, language, what it may do, or what only it handles.",
+        args: "bot, name, duty, persona_note, reply_lang, home_client, read_only (bool), can_manage (bool), owns (list of things only this bot handles, like feishu; other bots are told to ask it; empty clears)",
         run: update,
     },
     Action {
@@ -126,6 +126,7 @@ fn describe(env: &Env<'_>, bot: &Bot) -> Result<Value, ToolError> {
     data["persona_note"] = json!(bot.persona_note);
     data["read_only"] = json!(bot.permissions.read_only);
     data["can_manage"] = json!(bot.permissions.can_manage);
+    data["owns"] = json!(bot.permissions.owns);
     data["projects"] = env
         .store
         .projects_of_bot(&bot.id)?
@@ -171,7 +172,10 @@ fn create(env: &Env<'_>, a: &Value) -> ToolResult {
 
 fn update(env: &Env<'_>, a: &Value) -> ToolResult {
     let bot = args::need_bot(env, a, "bot")?;
-    let changes_rights = a.get("read_only").is_some() || a.get("can_manage").is_some();
+    // What only this bot handles sends other bots' work its way, so it is a right too.
+    let changes_rights = ["read_only", "can_manage", "owns"]
+        .iter()
+        .any(|field| a.get(*field).is_some());
     let caller_may_manage = env
         .ctx
         .bot
@@ -190,6 +194,9 @@ fn update(env: &Env<'_>, a: &Value) -> ToolResult {
         }
         if a.get("can_manage").is_some() {
             permissions.can_manage = args::flag(a, "can_manage");
+        }
+        if a.get("owns").is_some() {
+            permissions.owns = owned_things(a);
         }
         permissions
     });
@@ -210,6 +217,25 @@ fn update(env: &Env<'_>, a: &Value) -> ToolResult {
         },
     )?;
     Ok(Outcome::noted(describe(env, &updated)?, "bot updated"))
+}
+
+/// The things named in `owns`: a list, or one text with commas or lines between them.
+/// Each is kept once, as written.
+fn owned_things(a: &Value) -> Vec<String> {
+    let given: Vec<String> = match a.get("owns") {
+        Some(Value::String(text)) => text
+            .split([',', '，', '、', '\n'])
+            .map(str::to_string)
+            .collect(),
+        _ => args::list(a, "owns"),
+    };
+    let mut things: Vec<String> = Vec::new();
+    for thing in given.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        if !things.iter().any(|kept| kept.eq_ignore_ascii_case(thing)) {
+            things.push(thing.to_string());
+        }
+    }
+    things
 }
 
 fn join(env: &Env<'_>, a: &Value) -> ToolResult {
