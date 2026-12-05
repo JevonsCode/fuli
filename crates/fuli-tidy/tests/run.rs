@@ -316,6 +316,45 @@ fn ask_all_applies_nothing_and_turns_outside_a_project_only_propose_global() {
 }
 
 #[test]
+fn the_next_run_is_shown_what_already_waits_for_the_person() {
+    let store = Store::open_in_memory().unwrap();
+    turn(&store, "s1", None, HABIT, "好的。");
+    let model = Scripted::answering(json!([stated_habit()]));
+    let first = run(&store, &model, None);
+    assert_eq!(first.waiting.len(), 1, "a global habit waits");
+    assert!(!model.shown.borrow()[0].contains("ALREADY SUGGESTED"));
+
+    // A later run in a project sees the suggestion that waits for everything the person
+    // does; a suggestion waiting in another project is not its business.
+    let other = store.create_project("beta", "").unwrap().id;
+    turn(
+        &store,
+        "s2",
+        Some(&other),
+        "测试库的端口是 17699。",
+        "记下了。",
+    );
+    let fact = json!({"op": "add_knowledge", "scope": "project", "kind": "fact",
+        "title": "测试库端口", "body": "测试库的端口是 17699", "spans": ["S1"],
+        "excerpt": "测试库的端口是 17699", "basis": "inferred"});
+    let guess = Scripted::answering(json!([fact]));
+    assert_eq!(run(&store, &guess, Some(&other)).waiting.len(), 1);
+
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s3", Some(&p), HABIT, "好的。");
+    let quiet = Scripted::answering(json!([]));
+    run(&store, &quiet, Some(&p));
+    let shown = quiet.shown.borrow();
+    let line = shown[0]
+        .lines()
+        .skip_while(|l| !l.starts_with("ALREADY SUGGESTED"))
+        .nth(1)
+        .expect("the waiting suggestion is listed");
+    assert!(line.starts_with("- add_habit: "), "{line}");
+    assert!(!shown[0].contains("测试库端口"));
+}
+
+#[test]
 fn a_habit_now_active_in_two_projects_is_offered_for_global_once() {
     let store = Store::open_in_memory().unwrap();
     let model = Scripted::answering(json!([stated_habit()]));

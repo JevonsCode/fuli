@@ -76,6 +76,9 @@ pub struct TidyOutcome {
 const PROMOTION_MIN_PROJECTS: usize = 2;
 const KNOWN_SEARCH_SPANS: usize = 24;
 const KNOWN_PER_SPAN: usize = 3;
+/// Waiting suggestions looked at, and how many of them the model is shown.
+const WAITING_SCAN: usize = 200;
+const WAITING_SHOWN: usize = 30;
 
 /// Tidies the waiting turns of one project (`None` = turns outside any project).
 /// Returns `None` when nothing is waiting. The caller has already asked `gate::should_run`.
@@ -98,16 +101,18 @@ pub fn tidy_project(
         .find(|b| b.project_id.as_deref() == project_id)
         .map_or(0, |b| b.turns.saturating_sub(turns_read));
     let existing = known_memory(store, project_id, &sheet, settings.max_known)?;
-    let batch = match project_id {
+    let mut batch = match project_id {
         Some(id) => store
             .get_project(id)?
             .map(|p| BatchContext {
                 project_name: Some(p.name),
                 project_description: p.description,
+                waiting: Vec::new(),
             })
             .unwrap_or_default(),
         None => BatchContext::default(),
     };
+    batch.waiting = waiting_suggestions(store, project_id)?;
 
     let run = store.start_tidy_run(source_kind, &model.name(), "")?;
     let result = |status, note: String| TidyRunResult {
@@ -290,6 +295,29 @@ fn promotion_proposals(
         })?);
     }
     Ok(out)
+}
+
+/// What already waits for the person's answer, for this project or for everything they
+/// do, one line each. Without it a second run suggests again what the first one did.
+fn waiting_suggestions(store: &Store, project_id: Option<&str>) -> StoreResult<Vec<String>> {
+    let pending = store.list_proposals(Some(ProposalStatus::Pending), None, WAITING_SCAN)?;
+    Ok(pending
+        .iter()
+        .filter(|p| p.project_id.is_none() || p.project_id.as_deref() == project_id)
+        .filter_map(|p| {
+            let text = |name: &str| p.payload[name].as_str().unwrap_or("").trim();
+            let (name, rest) = match p.op {
+                ProposalOp::AddHabit => (text("key"), text("content")),
+                ProposalOp::AddKnowledge | ProposalOp::UpdateKnowledge => {
+                    (text("title"), text("body"))
+                }
+                ProposalOp::AddWorkflow => (text("title"), text("summary")),
+                _ => return None,
+            };
+            (!name.is_empty() || !rest.is_empty()).then(|| format!("{}: {name} | {rest}", p.op))
+        })
+        .take(WAITING_SHOWN)
+        .collect())
 }
 
 /// Memory that already exists and is close to what the turns talk about, found by
