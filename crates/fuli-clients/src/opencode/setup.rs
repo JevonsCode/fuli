@@ -34,7 +34,11 @@ pub fn plugin_path(home: &Path) -> PathBuf {
 /// The plugin with the FULI binary filled in.
 pub fn plugin_source(fuli_bin: &str) -> String {
     let bin = serde_json::to_string(&normalize_bin(fuli_bin)).unwrap_or_else(|_| "\"fuli\"".into());
-    PLUGIN_TEMPLATE.replace("\"__FULI_BIN__\"", &bin)
+    PLUGIN_TEMPLATE
+        .replace("\"__FULI_BIN__\"", &bin)
+        // The same name as the MCP server, so this plugin never takes the place of the
+        // plugin another FULI install put beside it.
+        .replace("__FULI_PLUGIN_ID__", MCP_SERVER_KEY)
 }
 
 impl ClientSetup for OpenCode {
@@ -107,6 +111,10 @@ mod tests {
         assert!(src.starts_with(PLUGIN_MARK));
         assert!(src.contains(r#""/opt/my fuli/fuli""#));
         assert!(!src.contains("__FULI_BIN__"));
+        // Its own id, and nothing OpenCode would have to resolve from a package.
+        assert!(src.contains(&format!("id: \"{MCP_SERVER_KEY}\"")));
+        assert!(!src.contains("__FULI_PLUGIN_ID__"));
+        assert!(!src.contains("@opencode/plugin"));
         // Windows paths are written with forward slashes, like the hook commands.
         assert!(plugin_source(r"C:\Tools\fuli.exe").contains(r#""C:/Tools/fuli.exe""#));
     }

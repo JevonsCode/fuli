@@ -133,12 +133,32 @@ pub(crate) fn parse_claude_style(client_id: &str, event_flag: &str, v: &Value) -
         client_id: client_id.to_string(),
         event: event_of(event_flag, v),
         session_id: non_empty_str(v, "session_id"),
-        cwd: non_empty_str(v, "cwd").unwrap_or_default(),
+        cwd: folder_as_this_system_names_it(
+            &non_empty_str(v, "cwd").unwrap_or_default(),
+            cfg!(windows),
+        ),
         prompt: non_empty_str(v, "prompt"),
         last_reply: non_empty_str(v, "last_assistant_message"),
         transcript_path: non_empty_str(v, "transcript_path"),
         model: model_of(v),
         fuli_internal: false,
+    }
+}
+
+/// A client running inside WSL that calls the Windows `fuli` names a Windows drive as
+/// `/mnt/<letter>/...`. On Windows that becomes `<LETTER>:/...`, so the folder matches the
+/// project the person registered. Everything else is left as it is.
+pub(crate) fn folder_as_this_system_names_it(cwd: &str, on_windows: bool) -> String {
+    let drive_and_rest = cwd.strip_prefix("/mnt/").and_then(|rest| {
+        let mut chars = rest.chars();
+        let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+        matches!(chars.next(), None | Some('/')).then(|| (drive, chars.as_str()))
+    });
+    match drive_and_rest {
+        Some((drive, rest)) if on_windows => {
+            format!("{}:/{}", drive.to_ascii_uppercase(), rest)
+        }
+        _ => cwd.to_string(),
     }
 }
 
@@ -161,6 +181,24 @@ pub(crate) fn render_additional_context(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wsl_view_of_a_windows_drive_is_named_the_windows_way_on_windows_only() {
+        let on_windows = |cwd| folder_as_this_system_names_it(cwd, true);
+        assert_eq!(on_windows("/mnt/t/work/shop"), "T:/work/shop");
+        assert_eq!(on_windows("/mnt/c"), "C:/");
+        assert_eq!(on_windows("/mnt/c/"), "C:/");
+        // Not a drive: WSL's own shared folder, a Linux home, an ordinary Windows path.
+        assert_eq!(on_windows("/mnt/wsl/data"), "/mnt/wsl/data");
+        assert_eq!(on_windows("/home/mira/shop"), "/home/mira/shop");
+        assert_eq!(on_windows("T:\\work\\shop"), "T:\\work\\shop");
+        assert_eq!(on_windows(""), "");
+        // On Linux `/mnt/t` is a real folder and stays one.
+        assert_eq!(
+            folder_as_this_system_names_it("/mnt/t/work/shop", false),
+            "/mnt/t/work/shop"
+        );
+    }
 
     #[test]
     fn fuli_internal_marker_is_read_from_its_value() {

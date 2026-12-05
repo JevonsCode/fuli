@@ -3,7 +3,6 @@
 // and the final reply is recorded when the turn ends. If FULI is not running, nothing changes.
 // What the model was given (system prompt, tools) is kept per turn in OpenCode's data folder,
 // so FULI's run log can show it.
-import { Plugin } from "@opencode/plugin"
 import { spawn } from "node:child_process"
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -116,9 +115,13 @@ function contextFrom(out: string): string {
   }
 }
 
-export default Plugin.define({
-  id: "fuli",
-  async setup(ctx) {
+// A plain object, as OpenCode loads it: there is no package to resolve. The id is this
+// FULI's own, so the plugin of another FULI install keeps working beside it.
+export default {
+  id: "__FULI_PLUGIN_ID__",
+  async setup(ctx: any) {
+    // An OpenCode without session hooks gets nothing, not a crash.
+    if (typeof ctx?.session?.hook !== "function") return undefined
     const cwd = ctx.location.directory
     const open = new Set<string>() // sessions with a turn in progress
     const extra = new Map<string, string>() // FULI context for the current turn
@@ -188,4 +191,4 @@ export default Plugin.define({
     })()
     return () => ac.abort()
   },
-})
+}
