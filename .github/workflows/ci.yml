@@ -52,7 +52,8 @@ jobs:
       - name: Clippy across entire workspace (including Gallery & Recall Eval)
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run full workspace unit, recall-eval & E2E tests
-        run: cargo test --workspace
+        # Every crate runs even after one fails, so one round shows all that is broken.
+        run: cargo test --workspace --no-fail-fast
       - name: Build release binaries
         run: cargo build --release --workspace
       - name: Package Windows portable zip

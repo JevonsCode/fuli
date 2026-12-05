@@ -188,7 +188,23 @@ mod tests {
         format!("fuli-ipc-test-{tag}-{}-{nanos}", std::process::id())
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn a_live_listener_is_never_taken_over_and_its_name_is_free_once_it_is_gone() {
+        let ep = unique_endpoint("live");
+        let first = bind_listener(&ep).expect("first bind");
+        assert!(
+            bind_listener(&ep).is_err(),
+            "a live listener must not be taken over"
+        );
+        drop(first);
+        let again = bind_listener(&ep);
+        cleanup_endpoint(&ep);
+        assert!(again.is_ok(), "the name should be free: {:?}", again.err());
+    }
+
+    /// Only where the name is a file: on Linux it lives in the kernel and leaves with the
+    /// process that held it, so nothing stale can be left behind.
+    #[cfg(target_os = "macos")]
     #[test]
     fn stale_socket_left_by_a_dead_daemon_is_reclaimed_but_a_live_one_is_not() {
         let ep = format!("fuli-stale-{}", std::process::id());
