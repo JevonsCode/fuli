@@ -32,10 +32,12 @@ const REST: Duration = Duration::from_millis(250);
 
 /// While both the released app and this one are installed, the tooltip tells them apart.
 fn product_name() -> &'static str {
-    match env!("CARGO_PKG_VERSION").contains("-next") {
-        true => "FULI NEXT",
-        false => "FULI",
-    }
+    fuli_domain::version::product(env!("CARGO_PKG_VERSION"))
+}
+
+/// Product and build, so two FULIs in the tray can be told apart by hovering.
+fn build_name() -> String {
+    fuli_domain::version::full_name(env!("CARGO_PKG_VERSION"))
 }
 
 /// The few words the tray shows.
@@ -44,17 +46,17 @@ struct Words {
 }
 
 impl Words {
-    fn open(&self) -> &'static str {
+    fn open(&self) -> String {
         match self.lang {
-            Lang::Zh => "打开 FULI",
-            Lang::En => "Open FULI",
+            Lang::Zh => format!("打开 {}", product_name()),
+            Lang::En => format!("Open {}", product_name()),
         }
     }
 
-    fn quit(&self) -> &'static str {
+    fn quit(&self) -> String {
         match self.lang {
-            Lang::Zh => "退出 FULI",
-            Lang::En => "Quit FULI",
+            Lang::Zh => format!("退出 {}", product_name()),
+            Lang::En => format!("Quit {}", product_name()),
         }
     }
 
@@ -71,8 +73,8 @@ impl Words {
 
     fn tooltip(&self, waiting: usize) -> String {
         match waiting {
-            0 => product_name().to_string(),
-            n => format!("{} · {}", product_name(), self.status(n)),
+            0 => build_name(),
+            n => format!("{} · {}", build_name(), self.status(n)),
         }
     }
 }
@@ -450,10 +452,10 @@ mod tests {
         assert_eq!(zh.status(3), "有 3 件事等你点头");
         assert_eq!(en.status(1), "1 thing waits for you");
         assert_eq!(en.status(2), "2 things wait for you");
-        assert_eq!(zh.tooltip(0), product_name());
-        assert!(en.tooltip(2).starts_with(product_name()));
-        assert!(en.tooltip(2).contains('2'));
-        assert!(!zh.open().is_empty() && !en.quit().is_empty());
+        assert_eq!(zh.tooltip(0), build_name());
+        assert!(en.tooltip(2).starts_with(&build_name()));
+        assert!(en.tooltip(2).ends_with(&en.status(2)));
+        assert!(zh.open().ends_with(product_name()) && en.quit().ends_with(product_name()));
     }
 
     #[test]

@@ -4,8 +4,8 @@
 
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Decorations, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, Rgba, Size, StatefulInteractiveElement as _, Styled,
-    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    ParentElement, Pixels, RenderOnce, Rgba, SharedString, Size, StatefulInteractiveElement as _,
+    Styled, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
     WindowOptions,
     component::{Icon, IconName, Sizable as _},
     div, point, px, rgb,
@@ -20,12 +20,16 @@ pub const TITLE_BAR_HEIGHT: f32 = 48.0;
 /// Frameless window: no system title bar, native corners, shadow, resize borders and
 /// Snap on Windows; traffic lights inside our bar on macOS. Where the system can blur
 /// what is behind the window, the window is glass.
-pub fn window_options(bounds: Bounds<Pixels>, min_size: Size<Pixels>) -> WindowOptions {
+pub fn window_options(
+    title: impl Into<SharedString>,
+    bounds: Bounds<Pixels>,
+    min_size: Size<Pixels>,
+) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(min_size),
         titlebar: Some(TitlebarOptions {
-            title: Some("FULI".into()),
+            title: Some(title.into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(16.0), px(16.0))),
         }),

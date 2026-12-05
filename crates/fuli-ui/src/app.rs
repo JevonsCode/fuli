@@ -41,7 +41,8 @@ pub fn run(args: Args) {
             })
             .detach();
             let bounds = Bounds::centered(None, size(px(1180.0), px(780.0)), cx);
-            let options = window_options(bounds, size(px(900.0), px(620.0)));
+            let title = fuli_domain::version::full_name(env!("CARGO_PKG_VERSION"));
+            let options = window_options(title, bounds, size(px(900.0), px(620.0)));
             let opened = cx.open_window(options, move |window, cx| {
                 let shell = cx.new(|_| Shell::default());
                 let ui = Ui { daemon, l, shell };
@@ -250,6 +251,12 @@ impl Render for FuliApp {
             .pl(px(16.0))
             .child(logo_mark(20.0))
             .child(wordmark(13.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(colors::muted())
+                    .child(fuli_domain::version::name(env!("CARGO_PKG_VERSION"))),
+            )
             .into_any_element();
         div()
             .size_full()
