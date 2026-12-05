@@ -1,6 +1,6 @@
 //! The service's state and the one place a request from the pipe is answered.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -49,6 +49,9 @@ pub struct App {
     secrets: Arc<dyn SecretStore>,
     /// How each browser sign-in to an outside source is going, by its id.
     source_logins: Mutex<HashMap<String, serde_json::Value>>,
+    /// Sessions (client, session) in which a client began a turn by itself with no
+    /// person's turn to add it to: the end of that turn is not recorded either.
+    own_turns: Mutex<HashSet<(String, String)>>,
 }
 
 impl App {
@@ -101,6 +104,7 @@ impl App {
             wakes: Mutex::new(Vec::new()),
             secrets,
             source_logins: Mutex::new(HashMap::new()),
+            own_turns: Mutex::new(HashSet::new()),
         }
     }
 
@@ -135,6 +139,17 @@ impl App {
 
     pub(crate) fn set_source_login(&self, login_id: &str, state: serde_json::Value) {
         lock(&self.source_logins).insert(login_id.to_string(), state);
+    }
+
+    /// Remembers that the turn running in this session is the client's own and is not
+    /// recorded.
+    pub(crate) fn expect_own_turn_end(&self, client: &str, session_id: &str) {
+        lock(&self.own_turns).insert((client.to_string(), session_id.to_string()));
+    }
+
+    /// True once for a session whose running turn was the client's own.
+    pub(crate) fn own_turn_ended(&self, client: &str, session_id: &str) -> bool {
+        lock(&self.own_turns).remove(&(client.to_string(), session_id.to_string()))
     }
 
     pub(crate) fn source_login(&self, login_id: &str) -> Option<serde_json::Value> {

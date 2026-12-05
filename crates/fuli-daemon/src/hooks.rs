@@ -82,6 +82,15 @@ fn take(
     let when = Some(received_at).filter(|t| !t.trim().is_empty());
 
     match &event.event {
+        // A turn the client began by itself is not something the person asked. It goes on
+        // answering their last question, so its reply is added there; with no such
+        // question in the session (the client's side request) nothing is kept.
+        HookEventKind::PromptSubmit if event.client_started => {
+            if recording && !store.continue_episode(&ctx.client, session_id)? {
+                app.expect_own_turn_end(&ctx.client, session_id);
+            }
+            Ok((None, "the client's own turn"))
+        }
         HookEventKind::PromptSubmit => {
             let prompt = event.prompt.as_deref().unwrap_or("");
             let kept = clip_turn(prompt);
@@ -126,6 +135,9 @@ fn take(
         }
         HookEventKind::Stop => {
             let reply = clip_turn(event.last_reply.as_deref().unwrap_or(""));
+            if app.own_turn_ended(&ctx.client, session_id) {
+                return Ok((None, "the client's own turn"));
+            }
             if recording && nothing_to_close(store, &ctx.client, session_id, &reply)? {
                 return Ok((None, "nothing to close"));
             }
@@ -197,6 +209,7 @@ pub(crate) fn test_event(
         transcript_path: None,
         model: Some("test-model".into()),
         fuli_internal: false,
+        client_started: false,
     })
     .unwrap()
 }
@@ -215,6 +228,98 @@ mod tests {
             IpcResponse::HookReply { inject, note, .. } => (inject, note),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn what_the_client_starts_by_itself_adds_to_the_persons_turn() {
+        let app = app("own-turn");
+        let event = |kind, session: &str, text: &str, own: bool| {
+            let mut event = test_event("claude-code", kind, session, "/w", text);
+            event["client_started"] = json!(own);
+            event
+        };
+        send(
+            &app,
+            "e1",
+            event(HookEventKind::PromptSubmit, "s1", "build it", false),
+        );
+        send(
+            &app,
+            "e2",
+            event(
+                HookEventKind::Stop,
+                "s1",
+                "Building in the background.",
+                false,
+            ),
+        );
+        // The background task ends: the client begins a turn nobody typed.
+        let notice = event(
+            HookEventKind::PromptSubmit,
+            "s1",
+            "<task-notification>done",
+            true,
+        );
+        let (inject, note) = send(&app, "e3", notice);
+        assert_eq!((inject, note.as_str()), (None, "the client's own turn"));
+        send(
+            &app,
+            "e4",
+            event(HookEventKind::Stop, "s1", "Built: 3 files.", false),
+        );
+        {
+            let store = app.store();
+            let turns = store.episodes_of_session("claude-code", "s1", 10).unwrap();
+            assert_eq!(turns.len(), 1, "still the one thing the person asked");
+            assert_eq!(turns[0].prompt, "build it");
+            assert_eq!(
+                turns[0].reply,
+                "Building in the background.\n\nBuilt: 3 files."
+            );
+            assert!(!turns[0].ended_at.is_empty());
+        }
+
+        // A side request in a session of its own leaves nothing behind.
+        let side = event(
+            HookEventKind::PromptSubmit,
+            "s2",
+            "This is an app-generated request",
+            true,
+        );
+        send(&app, "e5", side);
+        let (_, note) = send(
+            &app,
+            "e6",
+            event(HookEventKind::Stop, "s2", "Try: add tests", false),
+        );
+        assert_eq!(note, "the client's own turn");
+        let store = app.store();
+        assert!(
+            store
+                .episodes_of_session("claude-code", "s2", 10)
+                .unwrap()
+                .is_empty()
+        );
+        drop(store);
+        // Only that one end is passed over.
+        send(
+            &app,
+            "e7",
+            event(
+                HookEventKind::Stop,
+                "s2",
+                "A reply with no prompt seen",
+                false,
+            ),
+        );
+        let store = app.store();
+        assert_eq!(
+            store
+                .episodes_of_session("claude-code", "s2", 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

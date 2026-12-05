@@ -40,6 +40,7 @@ pub(crate) fn parse_value(event_name: &str, v: &Value) -> HookEvent {
         last_reply: non_empty_str(v, "last_assistant_message").or_else(|| non_empty_str(v, "text")),
         model: model_of(v),
         fuli_internal: false,
+        client_started: false,
     }
 }
 

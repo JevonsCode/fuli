@@ -8,7 +8,9 @@
 //! ([`crate::cursor::setup::has_fuli_hooks`]).
 
 use super::{ClaudeCode, ID};
-use crate::hook_event::{HookEvent, parse_claude_style, payload_object, render_additional_context};
+use crate::hook_event::{
+    HookEvent, parse_claude_style, payload_object, prompt_opens_with, render_additional_context,
+};
 use crate::registry::ClientHooks;
 use crate::{ClientError, cursor};
 
@@ -17,8 +19,13 @@ pub fn parse(event_name: &str, payload: &str) -> Result<HookEvent, ClientError> 
     if cursor::hook::is_cursor_payload(&v) {
         return Ok(cursor::hook::parse_value(event_name, &v));
     }
-    Ok(parse_claude_style(ID, event_name, &v))
+    let mut event = parse_claude_style(ID, event_name, &v);
+    event.client_started = prompt_opens_with(&event, BACKGROUND_NOTICE);
+    Ok(event)
 }
+
+/// How Claude Code opens the turn it starts itself when a background task ends.
+const BACKGROUND_NOTICE: &str = "<task-notification>";
 
 pub fn render_injection(text: &str) -> String {
     render_additional_context(text)
@@ -38,6 +45,24 @@ mod tests {
     use super::*;
     use crate::HookEventKind;
     use serde_json::Value;
+
+    #[test]
+    fn a_background_notice_is_the_clients_own_turn() {
+        let typed = parse(
+            "",
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"fix <task-notification> handling"}"#,
+        )
+        .unwrap();
+        assert!(!typed.client_started);
+        let notice = parse(
+            "",
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"\n<task-notification>\n<task-id>b1</task-id>\n</task-notification>"}"#,
+        )
+        .unwrap();
+        assert!(notice.client_started);
+        let stop = parse("", r#"{"hook_event_name":"Stop","session_id":"s"}"#).unwrap();
+        assert!(!stop.client_started);
+    }
 
     #[test]
     fn prompt_payload_is_read_and_the_flag_names_the_event() {

@@ -126,7 +126,23 @@ impl Store {
             .ok_or_else(|| not_found("episode", &id))
     }
 
-    /// Stores the reply of the session's latest open turn and closes it. When no turn is
+    /// Takes up the session's last turn again: what a client goes on to do by itself (after
+    /// a background task ends, say) still answers what the person asked there. `false`
+    /// when the session has no turn. A turn already tidied stays tidied.
+    pub fn continue_episode(&self, client_id: &str, session_id: &str) -> StoreResult<bool> {
+        let client = normalize_client_id(client_id);
+        let session_id = require_text("session id", session_id)?;
+        let changed = self.conn.execute(
+            "UPDATE episodes SET ended_at = ''
+             WHERE client_id = ?1 AND session_id = ?2
+               AND seq = (SELECT MAX(seq) FROM episodes WHERE client_id = ?1 AND session_id = ?2)",
+            params![client, session_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Stores the reply of the session's latest open turn and closes it; a turn taken up
+    /// again keeps what it already answered and the new reply follows. When no turn is
     /// open, one is made with an empty prompt so a reply is never lost.
     pub fn finish_episode(
         &self,
@@ -167,7 +183,11 @@ impl Store {
                 }
             };
             s.conn.execute(
-                "UPDATE episodes SET reply = ?2, files_json = ?3, ended_at = ?4 WHERE id = ?1",
+                "UPDATE episodes
+                 SET reply = CASE WHEN reply = '' OR reply = ?2 THEN ?2
+                                  ELSE reply || char(10) || char(10) || ?2 END,
+                     files_json = ?3, ended_at = ?4
+                 WHERE id = ?1",
                 params![id, reply, serde_json::to_string(files)?, ended_at],
             )?;
             let episode = s.get_episode(&id)?.ok_or_else(|| not_found("episode", &id))?;

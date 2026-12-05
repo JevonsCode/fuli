@@ -68,6 +68,10 @@ pub struct HookEvent {
     /// caller sets it from [`is_fuli_internal`].
     #[serde(default)]
     pub fuli_internal: bool,
+    /// The client began this turn on its own (a background notice, a suggestion it asks
+    /// its model for): nobody typed the prompt. Each client's parser says so.
+    #[serde(default)]
+    pub client_started: bool,
 }
 
 /// Whether this process was started inside a FULI-internal session (reads
@@ -142,7 +146,16 @@ pub(crate) fn parse_claude_style(client_id: &str, event_flag: &str, v: &Value) -
         transcript_path: non_empty_str(v, "transcript_path"),
         model: model_of(v),
         fuli_internal: false,
+        client_started: false,
     }
+}
+
+/// True when a prompt opens with `mark`, leading blank space aside.
+pub(crate) fn prompt_opens_with(event: &HookEvent, mark: &str) -> bool {
+    event
+        .prompt
+        .as_deref()
+        .is_some_and(|prompt| prompt.trim_start().starts_with(mark))
 }
 
 /// A client running inside WSL that calls the Windows `fuli` names a Windows drive as
@@ -248,6 +261,7 @@ mod tests {
             transcript_path: None,
             model: None,
             fuli_internal: true,
+            client_started: false,
         };
         let v = serde_json::to_value(&ev).unwrap();
         assert_eq!(v["event"], "prompt_submit");

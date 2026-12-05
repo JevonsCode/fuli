@@ -4,16 +4,20 @@
 
 use super::{Codex, ID};
 use crate::ClientError;
-use crate::hook_event::{HookEvent, parse_claude_style, payload_object, render_additional_context};
+use crate::hook_event::{
+    HookEvent, parse_claude_style, payload_object, prompt_opens_with, render_additional_context,
+};
 use crate::registry::ClientHooks;
 
 pub fn parse(event_name: &str, payload: &str) -> Result<HookEvent, ClientError> {
-    Ok(parse_claude_style(
-        ID,
-        event_name,
-        &payload_object(payload)?,
-    ))
+    let mut event = parse_claude_style(ID, event_name, &payload_object(payload)?);
+    event.client_started = prompt_opens_with(&event, APP_REQUEST);
+    Ok(event)
 }
+
+/// How the Codex app opens a request it makes for itself, such as asking its model to
+/// suggest the person's next message.
+const APP_REQUEST: &str = "This is an app-generated request";
 
 pub fn render_injection(text: &str) -> String {
     render_additional_context(text)
@@ -51,6 +55,13 @@ mod tests {
         .unwrap();
         assert_eq!(stop.event, HookEventKind::Stop);
         assert_eq!(stop.last_reply.as_deref(), Some("ok"));
+        assert!(!ev.client_started);
+        let own = parse(
+            "",
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"t-2","prompt":"This is an app-generated request for a suggested next user message."}"#,
+        )
+        .unwrap();
+        assert!(own.client_started);
         assert!(render_injection("ctx").contains("additionalContext"));
         assert_eq!(render_injection(""), "");
     }
