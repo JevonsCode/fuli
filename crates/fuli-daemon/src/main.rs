@@ -24,7 +24,7 @@ fn main() -> ExitCode {
             "--data-dir" => data_dir = args.next().map(PathBuf::from),
             "--no-tray" => with_tray = false,
             "--version" => {
-                println!("{}", env!("CARGO_PKG_VERSION"));
+                println!("{}", fuli_domain::version::name(env!("CARGO_PKG_VERSION")));
                 return ExitCode::SUCCESS;
             }
             _ => {}

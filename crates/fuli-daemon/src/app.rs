@@ -234,7 +234,7 @@ impl App {
             IpcRequest::Ping => {
                 let ui = lock(&self.ui).status();
                 IpcResponse::Pong {
-                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    version: fuli_domain::version::name(env!("CARGO_PKG_VERSION")),
                     pid: std::process::id(),
                     memory: memory_probe::current_process_memory(),
                     ui_pid: ui.0,

@@ -23,6 +23,7 @@ pub mod recall;
 pub mod redact;
 pub mod source;
 pub mod text_enum;
+pub mod version;
 
 pub use board::{BoardQuery, Checkpoint, DecisionRecord, WorkItem, WorkStatus};
 pub use bot::{Bot, BotMemory, BotPermissions, BotProject, BotResolution, BotRole};

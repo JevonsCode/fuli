@@ -90,7 +90,10 @@ impl Strings {
     }
 
     pub fn version(&self) -> String {
-        format!("FULI {}", env!("CARGO_PKG_VERSION"))
+        format!(
+            "FULI {}",
+            fuli_domain::version::name(env!("CARGO_PKG_VERSION"))
+        )
     }
 
     // Wrong command lines.
