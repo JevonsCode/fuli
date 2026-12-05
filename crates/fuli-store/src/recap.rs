@@ -24,11 +24,13 @@ pub struct SessionRecap {
     pub last_prompt: String,
 }
 
-/// The prompt at one end of a session's stretch; `{order}` is `ASC` or `DESC`.
+/// The prompt at one end of a session's stretch in one project; `{order}` is `ASC` or
+/// `DESC`. A session that moved between projects says in each what was asked there.
 fn prompt_at(order: &str) -> String {
     format!(
         "COALESCE((SELECT f.prompt FROM episodes f
            WHERE f.client_id = e.client_id AND f.session_id = e.session_id
+             AND f.project_id IS e.project_id
              AND f.origin = 'user' AND f.started_at >= ?1 AND f.started_at < ?2
              AND LTRIM(f.prompt) <> '' AND LTRIM(f.prompt) NOT LIKE '<%'
            ORDER BY f.seq {order} LIMIT 1), '')"
@@ -182,5 +184,47 @@ mod tests {
             .unwrap();
         assert_eq!(only.len(), 1);
         assert_eq!(only[0].session_id, "s1");
+    }
+
+    #[test]
+    fn a_session_that_moved_into_a_project_says_what_was_asked_in_each() {
+        let store = Store::open_in_memory().unwrap();
+        let shop = store.create_project("Shop", "").unwrap().id;
+        turn(
+            &store,
+            "s1",
+            None,
+            "2026-12-05T01:00:00Z",
+            "Where do I start?",
+        );
+        turn(
+            &store,
+            "s1",
+            None,
+            "2026-12-05T02:00:00Z",
+            "Make it a project",
+        );
+        turn(
+            &store,
+            "s1",
+            Some(&shop),
+            "2026-12-05T03:00:00Z",
+            "Build the checkout page",
+        );
+        let all = store
+            .sessions_between("2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z", None, 50)
+            .unwrap();
+        assert_eq!(all.len(), 2, "one share per project");
+        let (inside, before) = (&all[0], &all[1]);
+        assert_eq!(inside.project_id.as_deref(), Some(shop.as_str()));
+        assert_eq!(
+            (inside.first_prompt.as_str(), inside.last_prompt.as_str()),
+            ("Build the checkout page", "Build the checkout page")
+        );
+        assert_eq!(before.project_id, None);
+        assert_eq!(
+            (before.first_prompt.as_str(), before.last_prompt.as_str()),
+            ("Where do I start?", "Make it a project")
+        );
     }
 }
