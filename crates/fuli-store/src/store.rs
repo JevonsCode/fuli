@@ -62,6 +62,16 @@ impl Store {
             .map(Path::to_path_buf)
     }
 
+    /// How many rows this store has written since it opened. It only rises, so two equal
+    /// readings mean nothing was written in between. The window watches it to know when
+    /// to read a page again.
+    pub fn changes(&self) -> StoreResult<u64> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT total_changes()", [], |row| row.get(0))?;
+        Ok(count.max(0) as u64)
+    }
+
     /// Runs `work` inside one transaction: everything it wrote is kept, or nothing is.
     /// Called while a transaction is already open, it becomes a step of that one: a step
     /// that fails takes back only its own writes, and the caller decides whether to go on.

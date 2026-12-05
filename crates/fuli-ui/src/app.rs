@@ -11,6 +11,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, px, size,
 };
 use serde_json::Value;
+use std::time::Duration;
 
 use crate::args::Args;
 use crate::daemon::{Daemon, Pipe};
@@ -58,12 +59,19 @@ pub fn run(args: Args) {
         });
 }
 
+/// How often the window asks the service whether anything was written. One small read,
+/// so a board left open beside the work stays current without a click.
+const WATCH_EVERY: Duration = Duration::from_secs(3);
+
 pub struct FuliApp {
     ui: Ui,
     current: Page,
     /// Pages opened so far, kept so going back shows what was there while it refreshes.
     opened: Vec<(Page, Opened)>,
     counts: Overview,
+    /// The service's change count when the numbers were last read; `None` before the
+    /// first answer.
+    seen_changes: Option<u64>,
     /// 重试 on the offline page is running.
     retrying: bool,
     open_first: bool,
@@ -93,12 +101,29 @@ impl FuliApp {
             current: first,
             opened: Vec::new(),
             counts: Overview::default(),
+            seen_changes: None,
             retrying: false,
             open_first,
             _subscriptions: vec![watch, back],
         };
         app.show(first, window, cx);
         app.load_counts(cx);
+        // Bots and tidying write while the window just sits there, often beside the
+        // client the person is working in, so it keeps looking on its own.
+        cx.spawn(async move |app, cx| {
+            loop {
+                cx.background_executor().timer(WATCH_EVERY).await;
+                let alive = app.update(cx, |app, cx| {
+                    if !app.ui.shell.read(cx).offline {
+                        app.load_counts(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         app
     }
 
@@ -139,6 +164,13 @@ impl FuliApp {
             |app, result, cx| {
                 if let Ok(answer) = result {
                     app.counts = Overview::from_answer(&answer);
+                    let before = app.seen_changes.replace(app.counts.changes);
+                    // Written since the last look: the page on screen reads again.
+                    if before.is_some_and(|seen| seen != app.counts.changes)
+                        && let Some(opened) = app.opened()
+                    {
+                        opened.refresh(cx);
+                    }
                     cx.notify();
                 }
             },

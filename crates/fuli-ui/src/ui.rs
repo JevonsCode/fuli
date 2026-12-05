@@ -152,6 +152,13 @@ impl<T> Loaded<T> {
         self.generation
     }
 
+    /// A read for a change made elsewhere starts: what is shown stays as it is, with no
+    /// loading sign, until the answer replaces it.
+    pub fn start_quietly(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
     /// The answer of read `generation`. Ignored (and `false`) when a newer read started.
     pub fn finish(&mut self, generation: u64, result: Result<T, UiError>) -> bool {
         if generation != self.generation {

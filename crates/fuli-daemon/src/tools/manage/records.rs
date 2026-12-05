@@ -16,7 +16,7 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "overview",
         tier: Tier::Read,
-        about: "The numbers at a glance: what waits for the person, what is in progress.",
+        about: "The numbers at a glance: what waits for the person, what is in progress. `changes` rises whenever anything is written.",
         args: "(none)",
         run: overview,
     },
@@ -79,6 +79,7 @@ fn overview(env: &Env<'_>, _a: &Value) -> ToolResult {
         "work_waiting_for_you": open.iter().filter(|w| w.status == WorkStatus::WaitingYou).count(),
         "suggestions_waiting": store.pending_proposal_count()?,
         "turns_not_tidied": waiting_turns,
+        "changes": store.changes()?,
     })))
 }
 
@@ -261,6 +262,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(chain["calls"].as_array().unwrap().len(), 1);
+
+        // Looking writes nothing, so the window can ask as often as it likes.
+        let again = window_call(&app, TOOL_MANAGE, json!({"action": "overview"})).unwrap();
+        assert_eq!(overview["changes"], again["changes"]);
+        bot_call(
+            &app,
+            TOOL_BOARD,
+            json!({"action": "update", "state": "Card form done"}),
+        )
+        .unwrap();
+        let after = window_call(&app, TOOL_MANAGE, json!({"action": "overview"})).unwrap();
+        assert!(
+            after["changes"].as_u64() > overview["changes"].as_u64(),
+            "a bot's progress is a change the window can see"
+        );
     }
 
     #[test]

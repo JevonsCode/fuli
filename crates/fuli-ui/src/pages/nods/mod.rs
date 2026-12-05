@@ -152,8 +152,11 @@ impl NodsPage {
         page
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        let generation = self.loaded.start();
+    fn load(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        let generation = match quiet {
+            true => self.loaded.start_quietly(),
+            false => self.loaded.start(),
+        };
         let l = self.ui.l;
         self.ui.run(
             cx,
@@ -530,7 +533,11 @@ impl PageView for NodsPage {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.load(cx);
+        self.load(false, cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load(true, cx);
     }
 }
 

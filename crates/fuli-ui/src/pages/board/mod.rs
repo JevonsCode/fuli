@@ -33,6 +33,8 @@ pub struct Overview {
     pub work_waiting: u64,
     pub suggestions_waiting: u64,
     pub turns_not_tidied: u64,
+    /// Rises whenever the service writes anything.
+    pub changes: u64,
 }
 
 impl Overview {
@@ -41,6 +43,7 @@ impl Overview {
             work_waiting: count(answer, "work_waiting_for_you"),
             suggestions_waiting: count(answer, "suggestions_waiting"),
             turns_not_tidied: count(answer, "turns_not_tidied"),
+            changes: count(answer, "changes"),
         }
     }
 }
@@ -76,8 +79,11 @@ impl BoardPage {
         page
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        let generation = self.loaded.start();
+    fn load(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        let generation = match quiet {
+            true => self.loaded.start_quietly(),
+            false => self.loaded.start(),
+        };
         let include_done = self.include_done;
         self.ui.run(
             cx,
@@ -364,7 +370,11 @@ impl PageView for BoardPage {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.load(cx);
+        self.load(false, cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load(true, cx);
     }
 }
 

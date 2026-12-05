@@ -86,6 +86,10 @@ pub trait PageView: Render + Sized {
     fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement>;
     /// Read everything again (the page was shown again, or the service came back).
     fn reload(&mut self, cx: &mut Context<Self>);
+    /// Something was written while the page is on screen (a bot reported progress,
+    /// tidying finished). A page that others change reads again without a loading sign;
+    /// the rest stay as they are until the person comes back to them.
+    fn refresh(&mut self, _cx: &mut Context<Self>) {}
     /// The page has its data; tests check every page loads against a fake service.
     #[cfg(test)]
     fn ready(&self) -> bool;
@@ -148,6 +152,10 @@ impl Opened {
 
     pub fn reload(&self, cx: &mut App) {
         each_page!(self, page => page.update(cx, |p, cx| p.reload(cx)))
+    }
+
+    pub fn refresh(&self, cx: &mut App) {
+        each_page!(self, page => page.update(cx, |p, cx| p.refresh(cx)))
     }
 }
 

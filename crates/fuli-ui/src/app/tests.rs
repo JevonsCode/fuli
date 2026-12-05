@@ -23,13 +23,17 @@ const AT: &str = "2026-12-05T09:00:00Z";
 struct FakeService {
     gone: Arc<AtomicBool>,
     /// How many suggestions wait; a test raises it to play the service tidying meanwhile.
+    /// The made-up service counts that as its one kind of write.
     waiting: Arc<AtomicU64>,
+    /// How often the board's rows were read.
+    board_reads: Arc<AtomicU64>,
 }
 
 fn manage(action: &str, args: &Value, waiting: u64) -> Value {
     match action {
         "overview" => json!({"projects": 2, "bots": 2, "work_in_progress": 3,
-            "work_waiting_for_you": 1, "suggestions_waiting": waiting, "turns_not_tidied": 7}),
+            "work_waiting_for_you": 1, "suggestions_waiting": waiting, "turns_not_tidied": 7,
+            "changes": waiting}),
         "project.list" => json!({"projects": [
             {"id": "p1", "name": "Shop", "about": "The online shop", "archived": false},
             {"id": "p2", "name": "Old site", "about": "", "archived": true},
@@ -120,13 +124,16 @@ impl Service for FakeService {
                 &arguments["args"],
                 self.waiting.load(Ordering::SeqCst),
             ),
-            "fuli_board" => json!({"rows": [
-                {"id": "w1", "project_id": "p1", "bot_id": "b1", "title": "Checkout page",
-                 "status": "doing", "state": "Card form done", "needs_decision": "Stripe or PayPal?",
-                 "updated_at": AT},
-                {"id": "w2", "project_id": "p1", "bot_id": "b1", "title": "Search",
-                 "status": "paused", "state": "", "needs_decision": "", "updated_at": AT},
-            ]}),
+            "fuli_board" => {
+                self.board_reads.fetch_add(1, Ordering::SeqCst);
+                json!({"rows": [
+                    {"id": "w1", "project_id": "p1", "bot_id": "b1", "title": "Checkout page",
+                     "status": "doing", "state": "Card form done", "needs_decision": "Stripe or PayPal?",
+                     "updated_at": AT},
+                    {"id": "w2", "project_id": "p1", "bot_id": "b1", "title": "Search",
+                     "status": "paused", "state": "", "needs_decision": "", "updated_at": AT},
+                ]})
+            }
             "fuli_recall" if arguments.get("id").is_some() => json!({
                 "id": arguments["id"], "title": "Test database port", "body": "It listens on 17699.",
                 "content": "Never push to main", "evidence": [{"text": "the test db is on 17699", "said_by": "bot"}]}),
@@ -153,6 +160,19 @@ fn open_with(
     waiting: Arc<AtomicU64>,
     first: Page,
 ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<FuliApp>) {
+    let service = FakeService {
+        gone,
+        waiting,
+        board_reads: Arc::default(),
+    };
+    open_service(cx, service, first)
+}
+
+fn open_service(
+    cx: &mut TestAppContext,
+    service: FakeService,
+    first: Page,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<FuliApp>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         fuli_ui_kit::apply_fuli_theme(cx);
@@ -166,7 +186,7 @@ fn open_with(
         gpui_kit::open_window(options, cx, move |window, cx| {
             let shell = cx.new(|_| Shell::default());
             let ui = Ui {
-                daemon: Daemon::new(FakeService { gone, waiting }),
+                daemon: Daemon::new(service),
                 l: Locale::ZhCn,
                 shell,
             };
@@ -221,6 +241,44 @@ fn going_to_another_page_reads_the_sidebar_numbers_again(cx: &mut TestAppContext
     .unwrap();
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(app.read(cx).counts.suggestions_waiting, 6));
+}
+
+#[gpui_kit::test]
+fn a_board_left_open_reads_again_when_the_service_wrote_something(cx: &mut TestAppContext) {
+    let waiting = Arc::new(AtomicU64::new(1));
+    let board_reads = Arc::new(AtomicU64::new(0));
+    let service = FakeService {
+        gone: Arc::default(),
+        waiting: waiting.clone(),
+        board_reads: board_reads.clone(),
+    };
+    let (_window, app) = open_service(cx, service, Page::Board);
+    cx.run_until_parked();
+    assert_eq!(
+        board_reads.load(Ordering::SeqCst),
+        1,
+        "read once on opening"
+    );
+
+    // Nothing was written: the window looks, and leaves the page alone.
+    cx.executor().advance_clock(super::WATCH_EVERY);
+    cx.run_until_parked();
+    assert_eq!(board_reads.load(Ordering::SeqCst), 1);
+
+    // A bot reported progress. Nobody touches the window.
+    waiting.store(2, Ordering::SeqCst);
+    cx.executor().advance_clock(super::WATCH_EVERY);
+    cx.run_until_parked();
+    assert_eq!(
+        board_reads.load(Ordering::SeqCst),
+        2,
+        "the board read again"
+    );
+    cx.read(|cx| {
+        let app = app.read(cx);
+        assert_eq!(app.counts.suggestions_waiting, 2);
+        assert!(app.opened().is_some_and(|o| o.ready(cx)));
+    });
 }
 
 #[gpui_kit::test]
