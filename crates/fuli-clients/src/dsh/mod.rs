@@ -1,13 +1,20 @@
 //! DSH (`dsh`), a developer-preview, Node-based coding agent.
 //!
-//! Every capability is false because none is verified:
-//! - ACP: the only documented start is `pnpm dsh --profile acp` from a source checkout; an
-//!   installed `dsh` binary with an ACP mode is not documented, so FULI cannot launch it.
-//! - Headless runs: `--profile headless` exists but needs its own API key, not a login the
-//!   person already has; its output shape (JSON, schema support) is not documented.
-//! - Config paths for MCP servers or hooks are not documented.
+//! What is known, from `@deepseek-ai/dsh` 0.2.2-rc.5 installed with npm on Windows:
+//! - MCP: servers are entries of the `mcp-manager` row. A profile's own layer is
+//!   `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (default home `~/.dsh`), a YAML list:
+//!   `- id: mcp-manager` / `config.servers.<name>` with `transport: stdio`, `command`,
+//!   `args`. Written by hand that way, `dsh web` starts `fuli mcp --client dsh`. A tool call
+//!   from a DSH session is not seen yet: a session needs a DeepSeek login or key.
+//! - DSH rewrites that file itself (Settings, dismissed notices) and a patch replaces the
+//!   whole `servers` map, so `fuli setup` must edit it as YAML, not as text. Not built yet.
+//! - Hooks: no plugin offers a prompt or stop hook that runs a command.
+//! - ACP: the only documented start is `pnpm dsh --profile acp` from a source checkout.
+//! - Headless runs: `dsh headless "<task>"` needs its own key, not a login the person
+//!   already has; its output shape (JSON, schema support) is not documented.
 //!
-//! Turn a flag on only together with an implementation and a test that pins the behavior.
+//! Every capability stays false until a DSH session is seen calling a FULI tool. Turn a
+//! flag on only together with an implementation and a test that pins the behavior.
 
 use crate::capabilities::{Capabilities, ClientInfo};
 use crate::registry::Client;
