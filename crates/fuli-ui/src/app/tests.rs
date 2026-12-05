@@ -57,7 +57,7 @@ fn manage(action: &str, args: &Value, waiting: u64) -> Value {
             _ => json!({"proposals": [
                 {"id": "s1", "op": "add_habit", "project_id": "p1", "source": "tidy",
                  "what": {"class": "hard_rule", "content": "Never push to main"},
-                 "quotes": ["never push to main directly"], "reason": "Said twice", "created_at": AT},
+                 "quotes": [{"text": "never push to main directly", "said_by": "person"}], "reason": "Said twice", "created_at": AT},
                 {"id": "s2", "op": "retire_knowledge", "source": "bot:b1",
                  "what": {"target_id": "k1"}, "quotes": [], "created_at": AT},
             ]}),
@@ -129,7 +129,7 @@ impl Service for FakeService {
             ]}),
             "fuli_recall" if arguments.get("id").is_some() => json!({
                 "id": arguments["id"], "title": "Test database port", "body": "It listens on 17699.",
-                "content": "Never push to main", "evidence": ["the test db is on 17699"]}),
+                "content": "Never push to main", "evidence": [{"text": "the test db is on 17699", "said_by": "bot"}]}),
             "fuli_recall" => json!({"hits": [{"kind": "knowledge", "id": "k1",
                 "title": "Test database port", "body": "17699"}]}),
             _ => json!({}),

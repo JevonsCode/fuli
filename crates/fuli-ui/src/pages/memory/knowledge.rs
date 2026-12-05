@@ -1,12 +1,12 @@
 //! The knowledge tab: the list (or what a search found), and the drawer that shows one
-//! piece in full with the person's own words and its earlier versions.
+//! piece in full with the words it rests on and its earlier versions.
 
 use std::rc::Rc;
 
 use chrono::Utc;
 use fuli_ui_kit::{
     ButtonKind, ControlSize, DrawerParts, LoadingSize, Tone, badge, button, colors, divider,
-    drawer, empty_line, group_label, loading_row, quote, row_card, row_meta, row_title, text_block,
+    drawer, empty_line, group_label, loading_row, row_card, row_meta, row_title, text_block,
     typography,
 };
 use gpui_kit::{
@@ -18,6 +18,7 @@ use serde_json::json;
 use super::model::{KnowledgeRow, reach};
 use super::{Dialog, MemoryData, MemoryPage, Piece, PieceDetail};
 use crate::pages::frame::{body, close_button};
+use crate::pages::said;
 use crate::ui::Undo;
 use crate::when::ago;
 
@@ -181,14 +182,7 @@ impl MemoryPage {
             .flex_col()
             .gap(px(16.0))
             .child(text_block(d.body.clone()))
-            .children((!d.evidence.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(group_label(l.s("nods.your_words")))
-                    .children(d.evidence.iter().map(|q| quote(q.clone())))
-            }))
+            .children(said::groups(&d.evidence, l))
             .children((d.history.len() > 1).then(|| {
                 div()
                     .flex()

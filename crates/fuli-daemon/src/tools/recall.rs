@@ -1,11 +1,11 @@
 //! `fuli_recall`: look something up, or read one piece in full.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use fuli_domain::{HitKind, RECALL_BUDGET_BYTES, RecallScope, TargetKind};
 use fuli_search::{DEFAULT_LIMIT, RecallRequest, recall};
 
-use super::{Env, Outcome, ToolError, ToolResult, args};
+use super::{Env, Outcome, ToolError, ToolResult, args, said};
 
 /// Tried in this order when a piece is asked for by id without saying its kind.
 const KINDS_BY_ID: [HitKind; 5] = [
@@ -81,12 +81,12 @@ fn read_kind(env: &Env<'_>, kind: HitKind, id: &str) -> Result<Option<Value>, To
                 return Ok(None);
             };
             let mut piece = full(&found)?;
-            // The person's own words it rests on, so a bot can judge how firm it is.
-            piece["evidence"] = store
-                .evidence_for(TargetKind::Knowledge, id)?
-                .iter()
-                .map(|e| json!(e.quote))
-                .collect();
+            // The words it rests on and who said them, so a bot can judge how firm it is.
+            let mut evidence = Vec::new();
+            for e in store.evidence_for(TargetKind::Knowledge, id)? {
+                evidence.push(said::quoted(store, &e.episode_id, &e.quote, &e.quote)?);
+            }
+            piece["evidence"] = Value::Array(evidence);
             Ok(Some(piece))
         }
         HitKind::Habit => store.get_habit(id)?.map(|h| full(&h)).transpose(),
@@ -116,8 +116,9 @@ fn full<T: serde::Serialize>(value: &T) -> Result<Value, ToolError> {
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
+    use fuli_domain::{QuoteRef, TargetKind};
     use fuli_ipc::tools::TOOL_RECALL;
-    use fuli_store::KnowledgeInput;
+    use fuli_store::{EpisodeStart, KnowledgeInput};
     use serde_json::json;
 
     #[test]
@@ -143,6 +144,31 @@ mod tests {
                     ..Default::default()
                 })
                 .unwrap();
+            // A bot said it while answering; the piece rests on those words.
+            let turn = store
+                .begin_episode(&EpisodeStart {
+                    client_id: "codex".into(),
+                    session_id: "s9".into(),
+                    prompt: "how do we deploy".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            store
+                .finish_episode(
+                    "codex",
+                    "s9",
+                    "Run deploy.sh from the release branch.",
+                    &[],
+                    None,
+                )
+                .unwrap();
+            let said = QuoteRef {
+                episode_id: turn.id,
+                text: "Run deploy.sh from the release branch.".into(),
+            };
+            store
+                .add_evidence(TargetKind::Knowledge, &mine.id, &[said])
+                .unwrap();
             (mine.id, theirs.id)
         };
 
@@ -157,6 +183,11 @@ mod tests {
 
         let piece = bot_call(&app, TOOL_RECALL, json!({"id": mine})).unwrap();
         assert_eq!(piece["body"], "Run deploy.sh from the release branch.");
+        assert_eq!(
+            piece["evidence"],
+            json!([{"text": "Run deploy.sh from the release branch.", "said_by": "bot"}]),
+            "a bot reading it sees whose words it rests on"
+        );
         let (code, _) = bot_call(&app, TOOL_RECALL, json!({"id": theirs})).unwrap_err();
         assert_eq!(
             code, "not_found",

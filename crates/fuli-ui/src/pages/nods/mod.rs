@@ -1,5 +1,5 @@
 //! 待你点头 / Your nod: what tidying or a bot suggests keeping, each as one plain
-//! sentence with the person's own words behind it, and 同意 / 不要. The second tab
+//! sentence with the words it rests on (and who said them), and 同意 / 不要. The second tab
 //! lists what already took effect, each with 撤销.
 
 use std::collections::{HashMap, HashSet};
@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use chrono::Utc;
 use fuli_ui_kit::{
     ButtonKind, ControlSize, DrawerParts, Locale, Tone, badge, button, card, colors, divider,
-    drawer, empty_line, field, group_label, icon_button, icons, page, page_header, quote, row_meta,
-    stagger, tab, text_block, typography,
+    drawer, empty_line, field, icon_button, icons, page, page_header, row_meta, stagger, tab,
+    text_block, typography,
 };
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
@@ -28,6 +28,8 @@ pub mod sentence;
 
 use sentence::{clip, origin, targets};
 
+use super::said::{self, Quoted};
+
 /// One suggestion as the page shows it: already in plain words.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Suggestion {
@@ -35,7 +37,7 @@ pub struct Suggestion {
     pub sentence: String,
     pub origin: String,
     pub project: String,
-    pub quotes: Vec<String>,
+    pub quotes: Vec<Quoted>,
     /// The full text it would keep, for the drawer.
     pub detail: String,
     pub reason: String,
@@ -126,11 +128,7 @@ fn read_list(
                     .project(text(row, "project_id"))
                     .unwrap_or_default()
                     .to_string(),
-                quotes: list(row, "quotes")
-                    .iter()
-                    .filter_map(|q| q.as_str().or_else(|| q.get("text").and_then(Value::as_str)))
-                    .map(str::to_string)
-                    .collect(),
+                quotes: said::read(list(row, "quotes")),
                 detail: detail_of(&what),
                 reason: text(row, "reason").to_string(),
                 auto_applied: flag(row, "auto_applied"),
@@ -301,7 +299,11 @@ impl NodsPage {
                     .text_color(colors::ink())
                     .child(s.sentence.clone()),
             )
-            .children(s.quotes.first().map(|q| quote(clip(q, 90))))
+            .children(
+                s.quotes
+                    .first()
+                    .map(|q| said::in_row(q, clip(&q.text, 90), l)),
+            )
             .child(
                 div()
                     .flex()
@@ -433,16 +435,7 @@ impl NodsPage {
                 text_block(s.detail.clone()),
             ));
         }
-        if !s.quotes.is_empty() {
-            parts = parts.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(group_label(l.s("nods.your_words")))
-                    .children(s.quotes.iter().map(|q| quote(q.clone()))),
-            );
-        }
+        parts = parts.children(said::groups(&s.quotes, l));
         if !s.reason.is_empty() {
             parts = parts.child(field(l.s("nods.why"), text_block(s.reason.clone())));
         }

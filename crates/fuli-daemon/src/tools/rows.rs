@@ -97,7 +97,8 @@ pub fn workflow(w: &Workflow) -> Value {
     })
 }
 
-pub fn proposal(p: &Proposal) -> Value {
+/// `quotes` are the words it rests on, as [`super::said::quoted`] shapes them.
+pub fn proposal(p: &Proposal, quotes: Vec<Value>) -> Value {
     json!({
         "id": p.id,
         "op": p.op,
@@ -106,7 +107,7 @@ pub fn proposal(p: &Proposal) -> Value {
         "basis": p.basis,
         "source": p.source,
         "what": p.payload,
-        "quotes": p.quotes.iter().map(|q| preview(&q.text)).collect::<Vec<_>>(),
+        "quotes": quotes,
         "reason": p.reason,
         "auto_applied": p.auto_applied,
         "created_at": p.created_at,

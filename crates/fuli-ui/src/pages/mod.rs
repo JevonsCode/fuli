@@ -16,6 +16,7 @@ pub mod names;
 pub mod nods;
 pub mod offline;
 pub mod projects;
+pub mod said;
 pub mod settings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

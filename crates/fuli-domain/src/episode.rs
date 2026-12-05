@@ -77,6 +77,13 @@ impl Episode {
         squash_whitespace(&self.prompt).contains(&needle)
             || squash_whitespace(&self.reply).contains(&needle)
     }
+
+    /// True when `quote` appears word for word in what the person typed this turn.
+    /// Words found only in the reply were said by the bot.
+    pub fn person_said(&self, quote: &str) -> bool {
+        let needle = squash_whitespace(quote);
+        !needle.is_empty() && squash_whitespace(&self.prompt).contains(&needle)
+    }
 }
 
 fn squash_whitespace(text: &str) -> String {
@@ -113,5 +120,13 @@ mod tests {
         assert!(ep.contains_verbatim("记下了"));
         assert!(!ep.contains_verbatim("发版前必须先跑测试"));
         assert!(!ep.contains_verbatim("   "));
+    }
+
+    #[test]
+    fn words_found_only_in_the_reply_were_not_said_by_the_person() {
+        let ep = episode("发版前一定要\n先跑端到端测试", "好的，测试库端口是 17699");
+        assert!(ep.person_said("发版前一定要 先跑端到端测试"));
+        assert!(!ep.person_said("测试库端口是 17699"));
+        assert!(!ep.person_said(" "));
     }
 }

@@ -1,5 +1,5 @@
 //! 知识和习惯 / Knowledge and habits: what FULI remembers. Knowledge can be searched,
-//! read in full with the person's own words behind it and its history, corrected,
+//! read in full with the words it rests on and its history, corrected,
 //! retired and brought back. Habits (hard rules set apart) switch off and on. Both can
 //! be added by hand and erased for good after one question.
 
@@ -18,6 +18,7 @@ use crate::pages::PageView;
 use crate::pages::choice_filter::ChoiceFilter;
 use crate::pages::frame::{body, header_right};
 use crate::pages::names::Names;
+use crate::pages::said::{self, Quoted};
 use crate::ui::{Loaded, Ui};
 
 mod dialogs;
@@ -61,7 +62,7 @@ pub struct PieceDetail {
     pub id: String,
     pub title: String,
     pub body: String,
-    pub evidence: Vec<String>,
+    pub evidence: Vec<Quoted>,
     pub history: Vec<Version>,
 }
 
@@ -238,11 +239,7 @@ impl MemoryPage {
                         "" => text(&full, "content").to_string(),
                         body => body.to_string(),
                     },
-                    evidence: list(&full, "evidence")
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect(),
+                    evidence: said::read(list(&full, "evidence")),
                     history,
                 })
             },

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use fuli_domain::ProposalStatus;
 use fuli_tidy::{BY_HUMAN, apply_proposal, undo_proposal};
 
-use super::super::{Env, Outcome, ToolError, ToolResult, args, rows};
+use super::super::{Env, Outcome, ToolError, ToolResult, args, rows, said};
 use super::{Action, Tier};
 
 const LIST_LIMIT: usize = 50;
@@ -77,8 +77,21 @@ fn list(env: &Env<'_>, a: &Value) -> ToolResult {
         project_id.as_deref(),
         args::number(a, "limit").unwrap_or(LIST_LIMIT),
     )?;
+    let mut listed = Vec::with_capacity(found.len());
+    for p in &found {
+        let mut quotes = Vec::with_capacity(p.quotes.len());
+        for q in &p.quotes {
+            quotes.push(said::quoted(
+                env.store,
+                &q.episode_id,
+                &q.text,
+                &rows::preview(&q.text),
+            )?);
+        }
+        listed.push(rows::proposal(p, quotes));
+    }
     Ok(Outcome::of(json!({
-        "proposals": found.iter().map(rows::proposal).collect::<Vec<_>>(),
+        "proposals": listed,
         "waiting_in_all": env.store.pending_proposal_count()?,
     })))
 }

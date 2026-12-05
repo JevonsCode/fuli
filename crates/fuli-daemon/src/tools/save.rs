@@ -5,8 +5,7 @@
 use serde_json::json;
 
 use fuli_domain::{
-    ApplyDecision, ApplyPolicy, Episode, EvidenceBasis, ProposalOp, QuoteRef, contains_secret,
-    decide_apply,
+    ApplyDecision, ApplyPolicy, EvidenceBasis, ProposalOp, QuoteRef, contains_secret, decide_apply,
 };
 use fuli_store::ProposalInput;
 use fuli_tidy::{BY_HUMAN, BY_POLICY, apply_proposal};
@@ -167,19 +166,13 @@ fn quoted_from_person(env: &Env<'_>) -> Result<Vec<QuoteRef>, ToolError> {
         .episodes_of_session(&env.ctx.client, session_id, QUOTE_SEARCH_TURNS)?;
     Ok(turns
         .iter()
-        .find(|turn| person_said(turn, quote))
+        .find(|turn| turn.person_said(quote))
         .map(|turn| QuoteRef {
             episode_id: turn.id.clone(),
             text: quote.to_string(),
         })
         .into_iter()
         .collect())
-}
-
-fn person_said(turn: &Episode, quote: &str) -> bool {
-    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let needle = flat(quote);
-    !needle.is_empty() && flat(&turn.prompt).contains(&needle)
 }
 
 fn saved_by(env: &Env<'_>) -> String {
