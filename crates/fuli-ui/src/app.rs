@@ -77,6 +77,13 @@ impl FuliApp {
         let watch = cx.observe_in(&ui.shell, window, |app, _, window, cx| {
             app.shell_changed(window, cx)
         });
+        // Bots and tidying change the numbers while the window is in the background, so
+        // the badges are read again each time the person comes back to it.
+        let back = cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active() {
+                app.load_counts(cx);
+            }
+        });
         let mut app = Self {
             ui,
             current: first,
@@ -84,7 +91,7 @@ impl FuliApp {
             counts: Overview::default(),
             retrying: false,
             open_first,
-            _subscriptions: vec![watch],
+            _subscriptions: vec![watch, back],
         };
         app.show(first, window, cx);
         app.load_counts(cx);
@@ -92,6 +99,9 @@ impl FuliApp {
     }
 
     fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if page != self.current {
+            self.load_counts(cx);
+        }
         match self.opened.iter().find(|(p, _)| *p == page) {
             Some((_, opened)) if page != self.current => opened.reload(cx),
             Some(_) => {}

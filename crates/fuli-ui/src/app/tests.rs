@@ -2,7 +2,7 @@
 //! opens over it, and a service that is gone shows the offline page until 重试 works.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use fuli_ui_kit::Locale;
 use gpui_kit::test::TestWindowExt as _;
@@ -22,12 +22,14 @@ const AT: &str = "2026-12-05T09:00:00Z";
 /// Answers every call the window makes with a small made-up workspace.
 struct FakeService {
     gone: Arc<AtomicBool>,
+    /// How many suggestions wait; a test raises it to play the service tidying meanwhile.
+    waiting: Arc<AtomicU64>,
 }
 
-fn manage(action: &str, args: &Value) -> Value {
+fn manage(action: &str, args: &Value, waiting: u64) -> Value {
     match action {
         "overview" => json!({"projects": 2, "bots": 2, "work_in_progress": 3,
-            "work_waiting_for_you": 1, "suggestions_waiting": 2, "turns_not_tidied": 7}),
+            "work_waiting_for_you": 1, "suggestions_waiting": waiting, "turns_not_tidied": 7}),
         "project.list" => json!({"projects": [
             {"id": "p1", "name": "Shop", "about": "The online shop", "archived": false},
             {"id": "p2", "name": "Old site", "about": "", "archived": true},
@@ -83,7 +85,7 @@ fn manage(action: &str, args: &Value) -> Value {
              "title": "", "ok": false, "ms": 1200, "tokens": 0, "at": AT},
         ]}),
         "call.body" => json!({"id": "c1", "body": "{\"hits\": 1}"}),
-        "call.chain" => manage("call.list", &Value::Null),
+        "call.chain" => manage("call.list", &Value::Null, waiting),
         "settings.list" => json!({"settings": [
             {"key": "tidy.enabled", "value": "true"},
             {"key": "tidy.policy", "value": "auto_routine"},
@@ -116,6 +118,7 @@ impl Service for FakeService {
             "fuli_manage" => manage(
                 arguments["action"].as_str().unwrap_or(""),
                 &arguments["args"],
+                self.waiting.load(Ordering::SeqCst),
             ),
             "fuli_board" => json!({"rows": [
                 {"id": "w1", "project_id": "p1", "bot_id": "b1", "title": "Checkout page",
@@ -141,6 +144,15 @@ fn open(
     gone: Arc<AtomicBool>,
     first: Page,
 ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<FuliApp>) {
+    open_with(cx, gone, Arc::new(AtomicU64::new(2)), first)
+}
+
+fn open_with(
+    cx: &mut TestAppContext,
+    gone: Arc<AtomicBool>,
+    waiting: Arc<AtomicU64>,
+    first: Page,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<FuliApp>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         fuli_ui_kit::apply_fuli_theme(cx);
@@ -154,7 +166,7 @@ fn open(
         gpui_kit::open_window(options, cx, move |window, cx| {
             let shell = cx.new(|_| Shell::default());
             let ui = Ui {
-                daemon: Daemon::new(FakeService { gone }),
+                daemon: Daemon::new(FakeService { gone, waiting }),
                 l: Locale::ZhCn,
                 shell,
             };
@@ -187,6 +199,28 @@ fn every_page_loads_and_draws_against_a_made_up_service(cx: &mut TestAppContext)
             assert_eq!(app.counts.suggestions_waiting, 2);
         });
     }
+}
+
+#[gpui_kit::test]
+fn going_to_another_page_reads_the_sidebar_numbers_again(cx: &mut TestAppContext) {
+    let waiting = Arc::new(AtomicU64::new(1));
+    let (window, app) = open_with(
+        cx,
+        Arc::new(AtomicBool::new(false)),
+        waiting.clone(),
+        Page::Board,
+    );
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(app.read(cx).counts.suggestions_waiting, 1));
+
+    // The service tidied in the background: five more suggestions wait now.
+    waiting.store(6, Ordering::SeqCst);
+    cx.update_window(window, |_, window, cx| {
+        app.update(cx, |app, cx| app.show(Page::Nods, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(app.read(cx).counts.suggestions_waiting, 6));
 }
 
 #[gpui_kit::test]
