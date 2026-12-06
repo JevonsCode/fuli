@@ -15,6 +15,11 @@ use crate::process::clean_model_name;
 
 pub struct PiAdapter;
 
+/// What a look-only pi may use: its reading tools, and FULI's own tools. pi reaches a tool
+/// server through `codemode`, a sandbox with no files or network of its own that can only
+/// call the tools named here. Naming one server keeps every other server's tools out.
+const LOOK_ONLY_TOOLS: &str = "read,grep,find,ls,codemode,mcp__fuli_next__*";
+
 impl ProviderAdapter for PiAdapter {
     fn launch(&self, req: &LaunchRequest) -> Launch {
         let mut args = vec!["-p".to_string(), "--mode".into(), "json".into()];
@@ -22,7 +27,7 @@ impl ProviderAdapter for PiAdapter {
             args.extend(["--session".to_string(), sid.to_string()]);
         }
         if !req.allow_write {
-            args.extend(["--tools".to_string(), "read,grep,find,ls".into()]);
+            args.extend(["--tools".to_string(), LOOK_ONLY_TOOLS.into()]);
         }
         if let Some(m) = req.model.as_deref().and_then(clean_model_name) {
             args.extend(["--model".to_string(), m]);
@@ -224,7 +229,10 @@ mod tests {
             ..Default::default()
         });
         let at = l.args.iter().position(|a| a == "--tools").unwrap();
-        assert_eq!(l.args[at + 1], "read,grep,find,ls");
+        assert_eq!(
+            l.args[at + 1],
+            "read,grep,find,ls,codemode,mcp__fuli_next__*"
+        );
         assert!(l.args.windows(2).any(|w| w == ["--session", "p-1"]));
         assert_eq!(l.args.last().unwrap(), "q");
         let w = PiAdapter.launch(&LaunchRequest {

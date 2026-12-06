@@ -1,10 +1,11 @@
 //! Wakes a real client twice by hand: a new conversation with one sentence, then the same
 //! conversation again by its id. Says whether each worked, in one line each.
 //!
-//! `cargo run -p fuli-wake --example try_wake -- <client> <folder> [write]`
+//! `cargo run -p fuli-wake --example try_wake -- <client> <folder> [write|tools]`
 //!
 //! With `write` the bot is woken with write access, which continues the conversation itself
-//! where a read-only wake continues a copy of it.
+//! where a read-only wake continues a copy of it. With `tools` it is one look-only wake that
+//! says whether the woken conversation has FULI's own tools.
 //!
 //! It spends a little of that client's quota, so it is run by hand, never by the test suite.
 
@@ -20,7 +21,8 @@ fn main() {
         eprintln!("usage: try_wake <client> <folder> [write]");
         std::process::exit(2);
     };
-    let read_only = args.next().as_deref() != Some("write");
+    let mode = args.next();
+    let read_only = mode.as_deref() != Some("write");
     let word = format!("tea{}", std::process::id());
     let ask = |session: Option<String>, body: String| WakeRequest {
         bot_name: "Mira".into(),
@@ -45,6 +47,23 @@ fn main() {
         config_home: None,
         stop: None,
     };
+
+    if mode.as_deref() == Some("tools") {
+        let run = wake_in_client(
+            &ask(
+                None,
+                concat!(
+"Self-check, change nothing. If you have a tool named fuli_start (it may be shown ",
+"with a prefix such as mcp__fuli-next__), call it once and then answer with only the ",
+"word HASTOOLS. If you have no such tool, answer with only the word NOTOOLS."
+)
+                    .into(),
+            ),
+            &mut |_| {},
+        );
+        report("tools", &run, "HASTOOLS");
+        return;
+    }
 
     let first = wake_in_client(
         &ask(
