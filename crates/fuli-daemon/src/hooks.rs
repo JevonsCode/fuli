@@ -158,6 +158,12 @@ fn take(
             Ok((None, "stop"))
         }
         HookEventKind::SessionStart => Ok((None, "session start")),
+        // The client is about to shorten the conversation, and FULI's lines go with what it
+        // drops: the next prompt gets them again.
+        HookEventKind::Other(name) if name == fuli_clients::hook_event::EVENT_PRE_COMPACT => {
+            entry::forget(app, &ctx);
+            Ok((None, "compacting: lines again next turn"))
+        }
         HookEventKind::Other(_) => Ok((None, "ignored")),
     }
 }
@@ -326,6 +332,46 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn after_the_client_shortens_the_conversation_the_lines_are_given_again() {
+        let app = app("compact");
+        {
+            let store = app.store();
+            let project = store.create_project("Shop", "").unwrap();
+            store
+                .add_project_dir(&project.id, DirKind::DirPath, "/work/shop", "")
+                .unwrap();
+            let bot = store.create_bot("Mira", "builds", "en", None).unwrap();
+            store
+                .join_project(&bot.id, &project.id, BotRole::Lead)
+                .unwrap();
+        }
+        let prompt = |text: &str| {
+            test_event(
+                "claude-code",
+                HookEventKind::PromptSubmit,
+                "s1",
+                "/work/shop",
+                text,
+            )
+        };
+        assert!(send(&app, "c1", prompt("one")).0.is_some());
+        assert_eq!(send(&app, "c2", prompt("two")).0, None);
+        let compact = test_event(
+            "claude-code",
+            HookEventKind::Other("pre_compact".into()),
+            "s1",
+            "/work/shop",
+            "",
+        );
+        let (inject, note) = send(&app, "c3", compact);
+        assert_eq!(
+            (inject, note.as_str()),
+            (None, "compacting: lines again next turn")
+        );
+        assert!(send(&app, "c4", prompt("three")).0.is_some());
     }
 
     #[test]

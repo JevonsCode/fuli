@@ -39,7 +39,7 @@ pub fn for_prompt(app: &App, store: &Store, ctx: &Ctx) -> StoreResult<Option<Str
     text.hash(&mut hasher);
     let fingerprint = hasher.finish();
 
-    let key = format!("{}\n{}", ctx.client, ctx.session_id());
+    let key = memo_key(ctx);
     let mut memos = app.entry_memos();
     let memo = memos.entry(key).or_default();
     if memo.fingerprint == fingerprint && memo.turns_since < REPEAT_AFTER_TURNS {
@@ -51,6 +51,15 @@ pub fn for_prompt(app: &App, store: &Store, ctx: &Ctx) -> StoreResult<Option<Str
         turns_since: 1,
     };
     Ok(Some(text))
+}
+
+/// Forgets that this session has the lines, so the next prompt gets them again.
+pub fn forget(app: &App, ctx: &Ctx) {
+    app.entry_memos().remove(&memo_key(ctx));
+}
+
+fn memo_key(ctx: &Ctx) -> String {
+    format!("{}\n{}", ctx.client, ctx.session_id())
 }
 
 /// Builds the block from what is stored. `None` when FULI knows nothing about this place:
@@ -267,6 +276,10 @@ mod tests {
         for _ in 1..REPEAT_AFTER_TURNS {
             assert_eq!(for_prompt(&app, &store, &ctx).unwrap(), None);
         }
+        assert!(for_prompt(&app, &store, &ctx).unwrap().is_some());
+        // The client shortened the conversation: the lines went with what it dropped.
+        assert_eq!(for_prompt(&app, &store, &ctx).unwrap(), None);
+        forget(&app, &ctx);
         assert!(for_prompt(&app, &store, &ctx).unwrap().is_some());
     }
 }

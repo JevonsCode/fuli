@@ -73,6 +73,11 @@ pub const KNOWN: &[Known] = &[
         about: "Which installed client to tidy with. Empty: the first that can.",
     },
     Known {
+        key: crate::model_source::TIDY_CLIENT_MODEL,
+        default: "",
+        about: "The model that client tidies with, such as a small one. Empty: the client's own default.",
+    },
+    Known {
         key: TIDY_PROMOTE_AFTER,
         default: "0",
         about: "Make a habit global without asking once it holds in this many projects. 0: always ask.",
@@ -105,7 +110,7 @@ pub const KNOWN: &[Known] = &[
     Known {
         key: TIDY_TIMEOUT_SECS,
         default: "120",
-        about: "Give up on one run after this many seconds.",
+        about: "Give up on one question to the model after this many seconds.",
     },
     Known {
         key: WAKE_ENABLED,

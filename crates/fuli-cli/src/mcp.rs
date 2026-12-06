@@ -164,7 +164,13 @@ pub fn handle_line(session: &mut McpSession, line: &str, daemon: &dyn Daemon) ->
         "initialize" => Ok(initialize(session, &params)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(list_tools()),
-        "tools/call" => call_tool(session, &params, daemon),
+        "tools/call" => {
+            let result = call_tool(session, &params, daemon);
+            if let Ok(result) = &result {
+                work_in_named_folder(session, &params, result);
+            }
+            result
+        }
         other => Err((METHOD_NOT_FOUND, format!("method not found: {other}"))),
     };
     Some(match outcome {
@@ -191,6 +197,27 @@ fn work_in_first_root(session: &mut McpSession, result: Option<&Value>) {
         });
     if let Some(dir) = first {
         session.cwd = dir;
+    }
+}
+
+/// A bot whose tool server runs outside every project names its folder when it starts work
+/// (`fuli_start` with `folder`). When that folder is a project's, this conversation's later
+/// calls come from there. Each conversation has its own tool server, so two conversations of
+/// one client never take each other's folder.
+fn work_in_named_folder(session: &mut McpSession, params: &Value, result: &Value) {
+    let named = params.pointer("/arguments/folder").and_then(Value::as_str);
+    let Some(folder) = named.map(str::trim).filter(|f| !f.is_empty()) else {
+        return;
+    };
+    if params["name"] != "fuli_start" || result["isError"] == true {
+        return;
+    }
+    let answer = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    if answer.is_some_and(|a| a["project"].is_object()) {
+        session.cwd = folder.to_string();
     }
 }
 
@@ -419,6 +446,41 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert!(!tool["description"].as_str().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn a_folder_named_at_start_is_where_this_conversation_works_from_then_on() {
+        let start = |folder: &str| {
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+                "name":"fuli_start","arguments":{"task":"t","folder":folder}}})
+        };
+        // The folder is no project's: the conversation stays where it was.
+        let nowhere = FakeDaemon::answering(|| {
+            Ok(IpcResponse::Json {
+                elapsed_us: 1,
+                data: json!({"project": null}),
+            })
+        });
+        let mut s = session();
+        ask(&mut s, &nowhere, start("/work/unknown"));
+        assert_eq!(s.cwd, "/work/demo");
+        // It is a project's: later calls of this conversation come from there.
+        let found = FakeDaemon::answering(|| {
+            Ok(IpcResponse::Json {
+                elapsed_us: 1,
+                data: json!({"project": {"name": "Shop"}}),
+            })
+        });
+        ask(&mut s, &found, start("/work/shop"));
+        assert_eq!(s.cwd, "/work/shop");
+        // Another tool's `folder` argument means nothing here.
+        ask(
+            &mut s,
+            &found,
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
+                "name":"fuli_recall","arguments":{"query":"q","folder":"/elsewhere"}}}),
+        );
+        assert_eq!(s.cwd, "/work/shop");
     }
 
     #[test]

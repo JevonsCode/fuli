@@ -86,6 +86,7 @@ const WORDS: &[(&str, &str)] = &[
     ("sufficient", "够用"),
     ("partial", "不全"),
     ("insufficient", "不够用"),
+    ("conflicting", "互相矛盾"),
     ("knowledge", "知识"),
     ("habit", "习惯"),
     ("workflow", "做事流程"),

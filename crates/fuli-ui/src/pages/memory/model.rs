@@ -51,8 +51,12 @@ pub fn parse_hits(answer: &Value) -> Vec<KnowledgeRow> {
             status: "active".into(),
             title: text(h, "title").to_string(),
             body: text(h, "body").to_string(),
-            needs_review: false,
-            updated_at: text(h, "updated_at").to_string(),
+            needs_review: h.get("review").and_then(Value::as_bool).unwrap_or(false),
+            // A lookup says the day a piece last changed as `updated`.
+            updated_at: Some(text(h, "updated"))
+                .filter(|day| !day.is_empty())
+                .unwrap_or(text(h, "updated_at"))
+                .to_string(),
         })
         .filter(|k| !k.id.is_empty())
         .collect()
