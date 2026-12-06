@@ -362,10 +362,10 @@ mod tests {
         let found = ids(&no, Some(&here.id));
         assert_eq!(found.len(), 2);
         assert!(found.contains(&global.id) && found.contains(&mine.id));
-        assert_eq!(ids(&no, None), [global.id.clone()]);
+        assert_eq!(ids(&no, None), vec![global.id]);
         assert_eq!(
             ids(&[ProposalStatus::Pending], Some(&here.id)),
-            [waiting.id.clone()]
+            vec![waiting.id]
         );
         assert!(ids(&[], Some(&here.id)).is_empty());
     }
