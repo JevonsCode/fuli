@@ -168,8 +168,8 @@ fn unknown_server_requests_are_refused_instead_of_hanging() {
 
 #[test]
 fn read_only_launch_switches_off_the_persons_mcp_servers_from_the_given_home() {
-    let cfg = "[mcp_servers.fuli]\ncommand=\"x\"\n[mcp_servers.fuli.env]\n[mcp_servers.my-tool]\n[profiles.x]";
-    assert_eq!(mcp_names_in(cfg), ["fuli", "my-tool"]);
+    let cfg = "[mcp_servers.fuli]\ncommand=\"x\"\n[mcp_servers.fuli.env]\n[mcp_servers.my-tool]\n[mcp_servers.fuli-next]\n[profiles.x]";
+    assert_eq!(mcp_names_in(cfg), ["fuli", "my-tool", "fuli-next"]);
     let home = TempDir::new("codex-wake");
     std::fs::create_dir_all(home.path().join(".codex")).unwrap();
     std::fs::write(home.path().join(".codex").join("config.toml"), cfg).unwrap();

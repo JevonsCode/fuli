@@ -20,6 +20,9 @@ use crate::one_shot::{
 };
 use crate::process::{CommandSpec, clean_model_name};
 
+/// Settings for this one run that switch every hook off.
+const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
+
 /// The exact command line, without starting anything.
 pub fn one_shot_command(req: &OneShotRequest) -> CommandSpec {
     let mut args: Vec<String> = ["-p", "--output-format", "json", "--json-schema"]
@@ -36,6 +39,9 @@ pub fn one_shot_command(req: &OneShotRequest) -> CommandSpec {
             "--no-session-persistence",
             "--permission-mode",
             "dontAsk",
+            // No hook runs in this run: it is FULI's own question, not a turn of the person's.
+            "--settings",
+            NO_HOOKS,
         ]
         .map(String::from),
     );
@@ -114,6 +120,8 @@ mod tests {
                 "--no-session-persistence",
                 "--permission-mode",
                 "dontAsk",
+                "--settings",
+                r#"{"disableAllHooks":true}"#,
                 "--model",
                 "sonnet",
             ]

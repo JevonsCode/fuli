@@ -21,6 +21,7 @@ use crate::live::{
 };
 use crate::policy::{ToolKind, Verdict, looks_like_login_problem, permission_policy};
 use crate::process::{clean_model_name, home_dir};
+use crate::setup_plan::MCP_SERVER_KEY;
 
 impl ProviderAdapter for Codex {
     fn launch(&self, req: &LaunchRequest) -> Launch {
@@ -28,7 +29,11 @@ impl ProviderAdapter for Codex {
         if !req.allow_write {
             let config = codex_dir(req.config_home.as_deref()).join("config.toml");
             let raw = std::fs::read_to_string(config).unwrap_or_default();
-            for name in mcp_names_in(&raw) {
+            // FULI's own tools stay: they are how the woken conversation reads memory.
+            for name in mcp_names_in(&raw)
+                .into_iter()
+                .filter(|n| n != MCP_SERVER_KEY)
+            {
                 args.push("-c".into());
                 args.push(format!("mcp_servers.{name}.enabled=false"));
             }

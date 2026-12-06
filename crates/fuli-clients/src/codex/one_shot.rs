@@ -40,13 +40,15 @@ pub fn one_shot_command(req: &OneShotRequest) -> CommandSpec {
     if let Some(m) = req.model.as_deref().and_then(clean_model_name) {
         args.extend(["--model".to_string(), m]);
     }
-    args.push(req.prompt.clone());
+    // `-` makes Codex read the prompt from stdin: a long prompt as an argument is refused by
+    // Windows (32,767 characters for the whole command line).
+    args.push("-".to_string());
     CommandSpec {
         program: INFO.program.into(),
         args,
         env: internal_env(),
         cwd: req.cwd.clone(),
-        stdin: None,
+        stdin: Some(req.prompt.clone()),
         files: vec![(schema_path, req.json_schema.to_string())],
     }
 }
@@ -112,12 +114,12 @@ mod tests {
                 schema.display().to_string().as_str(),
                 "--model",
                 "gpt-5.1",
-                "Group these notes.",
+                "-",
             ]
         );
         assert_eq!(spec.env_value(FULI_INTERNAL_ENV), Some("1"));
         assert_eq!(spec.cwd, cwd);
-        assert!(spec.stdin.is_none());
+        assert_eq!(spec.stdin.as_deref(), Some("Group these notes."));
         assert_eq!(
             spec.files,
             vec![(schema, r#"{"type":"object"}"#.to_string())]
