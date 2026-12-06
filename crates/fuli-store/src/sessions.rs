@@ -44,27 +44,35 @@ impl Store {
         } else {
             normalize_dir_path(cwd)
         };
-        self.conn.execute(
-            "INSERT INTO sessions (client_id, session_id, project_id, bot_id, cwd, model, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
-             ON CONFLICT(client_id, session_id) DO UPDATE SET
-                 project_id = COALESCE(excluded.project_id, project_id),
-                 bot_id = COALESCE(excluded.bot_id, bot_id),
-                 cwd = CASE WHEN excluded.cwd = '' THEN cwd ELSE excluded.cwd END,
-                 model = CASE WHEN excluded.model = '' THEN model ELSE excluded.model END,
-                 updated_at = excluded.updated_at",
-            params![
-                client,
-                session_id,
-                given(project_id),
-                given(bot_id),
-                cwd,
-                model.trim(),
-                now_rfc3339()
-            ],
-        )?;
-        self.get_session(&client, &session_id)?
-            .ok_or_else(|| not_found("session", &session_id))
+        self.in_transaction(|s| {
+            let had_project = s
+                .get_session(&client, &session_id)?
+                .is_some_and(|x| x.project_id.is_some());
+            s.conn.execute(
+                "INSERT INTO sessions (client_id, session_id, project_id, bot_id, cwd, model, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                 ON CONFLICT(client_id, session_id) DO UPDATE SET
+                     project_id = COALESCE(excluded.project_id, project_id),
+                     bot_id = COALESCE(excluded.bot_id, bot_id),
+                     cwd = CASE WHEN excluded.cwd = '' THEN cwd ELSE excluded.cwd END,
+                     model = CASE WHEN excluded.model = '' THEN model ELSE excluded.model END,
+                     updated_at = excluded.updated_at",
+                params![
+                    client,
+                    session_id,
+                    given(project_id),
+                    given(bot_id),
+                    cwd,
+                    model.trim(),
+                    now_rfc3339()
+                ],
+            )?;
+            if let (false, Some(project)) = (had_project, given(project_id)) {
+                s.file_turns_under_project(&client, &session_id, &project)?;
+            }
+            s.get_session(&client, &session_id)?
+                .ok_or_else(|| not_found("session", &session_id))
+        })
     }
 
     pub fn get_session(&self, client_id: &str, session_id: &str) -> StoreResult<Option<Session>> {
@@ -105,7 +113,41 @@ impl Store {
         session_id: &str,
         project_id: Option<&str>,
     ) -> StoreResult<Session> {
-        self.set_session_column(client_id, session_id, "project_id", project_id)
+        self.in_transaction(|s| {
+            let had_project = s
+                .get_session(client_id, session_id)?
+                .is_some_and(|x| x.project_id.is_some());
+            let session = s.set_session_column(client_id, session_id, "project_id", project_id)?;
+            if let (false, Some(project)) = (had_project, &session.project_id) {
+                s.file_turns_under_project(&session.client_id, session_id, project)?;
+            }
+            Ok(session)
+        })
+    }
+
+    /// A conversation that began outside any project and then got one (its folder was
+    /// added to a project, say): the turns tidying has not read yet join that project
+    /// with it, so what was said before belongs where the work is. Turns already tidied
+    /// stay as they were read. Assumes a transaction.
+    fn file_turns_under_project(
+        &self,
+        client: &str,
+        session_id: &str,
+        project_id: &str,
+    ) -> StoreResult<()> {
+        let moved: Vec<String> = self
+            .conn
+            .prepare(
+                "UPDATE episodes SET project_id = ?3
+                 WHERE client_id = ?1 AND session_id = ?2 AND project_id IS NULL AND tidy_run_id = ''
+                 RETURNING id",
+            )?
+            .query_map(params![client, session_id, project_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in moved {
+            self.reindex_finished_episode(&id)?;
+        }
+        Ok(())
     }
 
     pub fn set_session_work_item(
@@ -286,6 +328,58 @@ mod tests {
             s.set_session_project("codex", "missing", None),
             Err(StoreError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn turns_said_before_a_conversation_had_a_project_join_it_when_it_gets_one() {
+        let s = store();
+        let p = project(&s, "P");
+        let turn = |session: &str, prompt: &str| {
+            s.begin_episode(&crate::EpisodeStart {
+                client_id: "codex".into(),
+                session_id: session.into(),
+                prompt: prompt.into(),
+                ..Default::default()
+            })
+            .unwrap();
+            s.finish_episode("codex", session, "ok", &[], None).unwrap()
+        };
+        s.touch_session("codex", "s1", "t:/new", "", None, None)
+            .unwrap();
+        let read = turn("s1", "we deploy with make ship");
+        s.mark_episodes_tidied(std::slice::from_ref(&read.id), "run-1")
+            .unwrap();
+        let unread = turn("s1", "deploys need a tag first");
+        let running = s
+            .begin_episode(&crate::EpisodeStart {
+                client_id: "codex".into(),
+                session_id: "s1".into(),
+                prompt: "and now deploy".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // The folder joined a project: the conversation gets it on its next touch.
+        s.touch_session("codex", "s1", "t:/new", "", Some(&p.id), None)
+            .unwrap();
+        let project_of = |id: &str| s.get_episode(id).unwrap().unwrap().project_id;
+        assert_eq!(project_of(&unread.id).as_deref(), Some(p.id.as_str()));
+        assert_eq!(project_of(&running.id).as_deref(), Some(p.id.as_str()));
+        assert_eq!(
+            project_of(&read.id),
+            None,
+            "what tidying read stays as read"
+        );
+        let hit = s
+            .index_search("tag", &crate::IndexFilter::default(), 10)
+            .unwrap();
+        assert_eq!(hit[0].project_id.as_deref(), Some(p.id.as_str()));
+
+        // Naming the project by hand does the same.
+        let late = turn("s2", "never deploy on friday");
+        s.touch_session("codex", "s2", "", "", None, None).unwrap();
+        s.set_session_project("codex", "s2", Some(&p.id)).unwrap();
+        assert_eq!(project_of(&late.id).as_deref(), Some(p.id.as_str()));
     }
 
     #[test]

@@ -2,29 +2,27 @@
 //! through the same gate as tidying: applied when the person said it outright inside a
 //! project, otherwise it waits for the person.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use fuli_domain::{
-    ApplyDecision, ApplyPolicy, EvidenceBasis, ProposalOp, QuoteRef, contains_secret, decide_apply,
+    ApplyDecision, ApplyPolicy, EvidenceBasis, HabitClass, KnowledgeKind, ProposalOp, REDACTED,
+    contains_secret, decide_apply, redact_secrets,
 };
 use fuli_store::ProposalInput;
-use fuli_tidy::{BY_HUMAN, BY_POLICY, apply_proposal};
+use fuli_tidy::{BY_HUMAN, BY_POLICY, CheckLimits, apply_proposal};
 
-use super::{Env, Outcome, ToolError, ToolResult, args};
+use super::{Env, Outcome, ToolError, ToolResult, args, said};
+use crate::calls::clip_chars;
 use crate::settings;
 
-/// How many of the session's latest turns are searched for the quoted words.
-const QUOTE_SEARCH_TURNS: usize = 30;
+/// A quote FULI could not check is kept for the person cut to this many characters.
+const UNCHECKED_QUOTE_CHARS: usize = 200;
 
 pub fn run(env: &Env<'_>) -> ToolResult {
     let kind = args::required(env.args, "kind")?;
     let title = args::required(env.args, "title")?;
     let body = args::required(env.args, "body")?;
-    if contains_secret(title) || contains_secret(body) {
-        return Err(ToolError::invalid(
-            "this looks like a password or key; FULI does not keep secrets. Save where the secret is kept instead.",
-        ));
-    }
+    refuse_secrets(&[("title", title), ("body", body)])?;
     match kind {
         "note" => note(env, title, body),
         "knowledge" | "habit" | "workflow" => shared(env, kind, title, body),
@@ -32,6 +30,36 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             "`kind` is note, knowledge, habit or workflow, not {other}"
         ))),
     }
+}
+
+/// Refuses text that looks like it holds a password or key, saying where (the secret
+/// itself left out) so the bot can leave it out and try again.
+pub(crate) fn refuse_secrets(fields: &[(&str, &str)]) -> Result<(), ToolError> {
+    for (field, text) in fields {
+        if let Some(near) = secret_near(text) {
+            return Err(ToolError::invalid(format!(
+                "the {field} looks like it holds a password or key here: {near}. FULI does not keep secrets; leave it out (say where it is kept instead) and save again."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A few words around the first part that looks like a secret, that part shown redacted.
+fn secret_near(text: &str) -> Option<String> {
+    if !contains_secret(text) {
+        return None;
+    }
+    let shown = redact_secrets(text);
+    let at = shown.find(REDACTED)?;
+    let before: Vec<char> = shown[..at].chars().collect();
+    let before: String = before[before.len().saturating_sub(30)..].iter().collect();
+    let after: String = shown[at + REDACTED.len()..].chars().take(20).collect();
+    Some(format!(
+        "\"…{}{REDACTED}{}…\"",
+        before.trim_start(),
+        after.trim_end()
+    ))
 }
 
 fn note(env: &Env<'_>, title: &str, body: &str) -> ToolResult {
@@ -56,31 +84,43 @@ fn note(env: &Env<'_>, title: &str, body: &str) -> ToolResult {
     ))
 }
 
+/// The same checks tidying gives its own suggestions: one small piece, a kind FULI knows,
+/// a workflow of at least two steps.
 fn shared(env: &Env<'_>, kind: &str, title: &str, body: &str) -> ToolResult {
-    let store = env.store;
-    let is_global = args::text(env.args, "scope") == "global";
-    let project_id = match is_global {
+    let limits = CheckLimits::default();
+    within_size(body)?;
+    let title = clip_chars(title, limits.max_title_chars);
+    let project_id = match args::text(env.args, "scope") == "global" {
         true => None,
         false => Some(args::need_project(env, env.args, "project")?.id),
     };
     let (op, payload) = match kind {
-        "knowledge" => (
-            ProposalOp::AddKnowledge,
-            json!({
-                "kind": args::given(env.args, "knowledge_kind").unwrap_or("fact"),
-                "title": title,
-                "body": body,
-                "aliases": [],
-            }),
-        ),
+        "knowledge" => {
+            let given = args::given(env.args, "knowledge_kind").unwrap_or("fact");
+            let knowledge_kind = KnowledgeKind::parse(given).ok_or_else(|| {
+                ToolError::invalid("`knowledge_kind` is fact, runbook, experience or decision")
+            })?;
+            (
+                ProposalOp::AddKnowledge,
+                json!({
+                    "kind": knowledge_kind.as_str(),
+                    "title": title,
+                    "body": body,
+                    "aliases": [],
+                }),
+            )
+        }
         "habit" => {
-            let class = args::given(env.args, "habit_class").unwrap_or("preference");
+            let given = args::given(env.args, "habit_class").unwrap_or("preference");
+            let class = HabitClass::parse(given)
+                .ok_or_else(|| ToolError::invalid("`habit_class` is preference or hard_rule"))?;
             (
                 ProposalOp::AddHabit,
                 json!({
-                    "class": class,
-                    "aspect": if class == "hard_rule" { "hard_rule" } else { "judgment" },
-                    "key": title,
+                    "class": class.as_str(),
+                    "aspect": if class == HabitClass::HardRule { "hard_rule" } else { "judgment" },
+                    // One spelling, as tidying writes it, so the same habit replaces itself.
+                    "key": title.trim().to_lowercase(),
                     "content": body,
                     "rationale": "",
                     "work_kinds": [],
@@ -89,9 +129,12 @@ fn shared(env: &Env<'_>, kind: &str, title: &str, body: &str) -> ToolResult {
             )
         }
         _ => {
-            let steps = args::list(env.args, "steps");
-            if steps.is_empty() {
-                return Err(ToolError::invalid("a workflow needs its `steps`"));
+            let steps: Vec<String> = args::list(env.args, "steps")
+                .into_iter()
+                .take(limits.max_steps)
+                .collect();
+            if steps.len() < 2 {
+                return Err(ToolError::invalid("a workflow needs at least two `steps`"));
             }
             (
                 ProposalOp::AddWorkflow,
@@ -99,20 +142,71 @@ fn shared(env: &Env<'_>, kind: &str, title: &str, body: &str) -> ToolResult {
             )
         }
     };
+    propose(
+        env,
+        Suggestion {
+            op,
+            project_id,
+            payload,
+            reason: "",
+            quote: args::given(env.args, "quote"),
+            what: kind,
+        },
+    )
+}
 
+/// One small piece, as tidying asks of its own suggestions.
+pub(crate) fn within_size(body: &str) -> Result<(), ToolError> {
+    let max = CheckLimits::default().max_body_chars;
+    match body.chars().count() > max {
+        true => Err(ToolError::invalid(format!(
+            "the body is over {max} characters; a memory should be one small piece, so save it as several"
+        ))),
+        false => Ok(()),
+    }
+}
+
+/// A change to shared memory, before the gate.
+pub(crate) struct Suggestion<'a> {
+    pub op: ProposalOp,
+    /// `None` = global.
+    pub project_id: Option<String>,
+    pub payload: Value,
+    /// The caller's own why; may be empty.
+    pub reason: &'a str,
+    /// The person's words the caller says this rests on.
+    pub quote: Option<&'a str>,
+    /// What the answer calls it: knowledge, habit, workflow.
+    pub what: &'a str,
+}
+
+/// Puts a suggestion through the gate tidying uses: it is kept as a suggestion, then
+/// applied at once when the person's policy allows it, or left waiting for the person.
+/// The person making it themself is the approval.
+pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
+    let store = env.store;
+    let is_global = s.project_id.is_none();
     // The words are trusted only when FULI itself finds them in what the person typed.
-    let quotes = quoted_from_person(env)?;
-    let basis = match quotes.is_empty() {
-        true => EvidenceBasis::Inferred,
-        false => EvidenceBasis::Stated,
+    let checked = match s.quote {
+        Some(quote) => said::typed_by_person(env, quote, None)?,
+        None => None,
     };
+    let basis = match checked {
+        Some(_) => EvidenceBasis::Stated,
+        None => EvidenceBasis::Inferred,
+    };
+    let unchecked = s
+        .quote
+        .filter(|_| checked.is_none() && !env.source.is_person());
+    let quotes: Vec<_> = checked.into_iter().collect();
+    let is_hard_rule = s.op == ProposalOp::AddHabit && s.payload["class"] == "hard_rule";
     let proposal = store.add_proposal(&ProposalInput {
-        op,
-        project_id,
-        payload,
+        op: s.op,
+        project_id: s.project_id,
+        payload: s.payload,
         quotes: quotes.clone(),
         basis,
-        reason: String::new(),
+        reason: reason_for_person(s.reason, unchecked),
         source: saved_by(env),
         tidy_run_id: None,
     })?;
@@ -123,15 +217,18 @@ fn shared(env: &Env<'_>, kind: &str, title: &str, body: &str) -> ToolResult {
         .as_ref()
         .is_some_and(|b| b.permissions.read_only);
     let (decision, decided_by) = if env.source.is_person() {
-        // The person saving something themself is the approval.
         (ApplyDecision::ApplyNow, BY_HUMAN)
+    } else if is_hard_rule {
+        // A rule rides on every prompt from then on; the person sees it first, whatever
+        // words the bot found for it.
+        (ApplyDecision::AskPerson, BY_POLICY)
     } else {
         let policy = match read_only_bot {
             true => ApplyPolicy::AskAll,
             false => settings::tidy_settings(store)?.policy,
         };
         (
-            decide_apply(policy, op, is_global, basis, quotes.len(), 0, 0),
+            decide_apply(policy, s.op, is_global, basis, quotes.len(), 0, 0),
             BY_POLICY,
         )
     };
@@ -142,40 +239,35 @@ fn shared(env: &Env<'_>, kind: &str, title: &str, body: &str) -> ToolResult {
                 "proposal_id": proposal.id,
                 "note": "Kept as a suggestion; it takes effect when the person approves it.",
             }),
-            format!("{kind} waits for the person"),
+            format!("{} waits for the person", s.what),
         ));
     }
     let applied = apply_proposal(store, &proposal.id, decided_by)?;
     Ok(Outcome::noted(
         json!({ "status": "applied", "id": applied.applied_id, "proposal_id": applied.id }),
-        format!("{kind} in effect"),
+        format!("{} in effect", s.what),
     ))
 }
 
-/// The `quote` argument as evidence, when the person really typed those words in this
-/// session. Anything else (words from the bot's own reply, a paraphrase) is no evidence.
-fn quoted_from_person(env: &Env<'_>) -> Result<Vec<QuoteRef>, ToolError> {
-    let (Some(quote), Some(session_id)) = (
-        args::given(env.args, "quote"),
-        env.ctx.session_id.as_deref(),
-    ) else {
-        return Ok(Vec::new());
-    };
-    let turns = env
-        .store
-        .episodes_of_session(&env.ctx.client, session_id, QUOTE_SEARCH_TURNS)?;
-    Ok(turns
-        .iter()
-        .find(|turn| turn.person_said(quote))
-        .map(|turn| QuoteRef {
-            episode_id: turn.id.clone(),
-            text: quote.to_string(),
-        })
-        .into_iter()
-        .collect())
+/// The caller's why, and the person's words a bot gave that FULI could not find (a
+/// client that records no turns, say), plainly marked so the person can judge them when
+/// deciding. They are never evidence, so nothing applies on their strength.
+fn reason_for_person(reason: &str, unchecked: Option<&str>) -> String {
+    let mut out = reason.trim().to_string();
+    if let Some(quote) = unchecked.filter(|q| !contains_secret(q)) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "bot says you said: \"{}\" (not checked)",
+            clip_chars(quote, UNCHECKED_QUOTE_CHARS)
+        ));
+    }
+    out
 }
 
-fn saved_by(env: &Env<'_>) -> String {
+/// Who made a suggestion, as the suggestion records it.
+pub(crate) fn saved_by(env: &Env<'_>) -> String {
     match (&env.ctx.bot, env.source.is_person()) {
         (_, true) => "person".to_string(),
         (Some(bot), false) => format!("bot:{}", bot.id),
@@ -220,16 +312,31 @@ mod tests {
             TOOL_SAVE,
             json!({
                 "kind": "habit",
-                "title": "commit.tests",
+                "title": "  Commit.Tests ",
                 "body": "Run the tests before every commit.",
-                "habit_class": "hard_rule",
                 "quote": "always run the tests before a commit",
             }),
         )
         .unwrap();
         assert_eq!(stated["status"], "applied");
 
-        // Words the person never typed are not evidence, so this one waits.
+        // A hard rule from a bot always waits for the person, whatever the quote.
+        let rule = bot_call(
+            &app,
+            TOOL_SAVE,
+            json!({
+                "kind": "habit",
+                "title": "commit.never-skip",
+                "body": "Never commit without running the tests.",
+                "habit_class": "hard_rule",
+                "quote": "always run the tests before a commit",
+            }),
+        )
+        .unwrap();
+        assert_eq!(rule["status"], "waiting");
+
+        // Words the person never typed are not evidence, so this one waits; the person
+        // still sees what the bot claims, marked as not checked.
         let guessed = bot_call(
             &app,
             TOOL_SAVE,
@@ -242,6 +349,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(guessed["status"], "waiting");
+        let kept = app
+            .store()
+            .get_proposal(guessed["proposal_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            kept.reason,
+            "bot says you said: \"we always release on Thursday\" (not checked)"
+        );
+        assert!(kept.quotes.is_empty());
 
         // A global habit always waits, even when stated.
         let global = bot_call(
@@ -264,6 +381,7 @@ mod tests {
             .unwrap();
         assert_eq!(habits.len(), 1);
         assert!(habits[0].in_effect());
+        assert_eq!(habits[0].key, "commit.tests", "one spelling of the key");
         assert!(
             store
                 .list_knowledge(&KnowledgeFilter {
@@ -278,8 +396,102 @@ mod tests {
                 .list_proposals(Some(ProposalStatus::Pending), None, 10)
                 .unwrap()
                 .len(),
-            2
+            3
         );
+    }
+
+    #[test]
+    fn a_few_letters_count_only_as_the_persons_whole_message() {
+        let app = app("save-short");
+        shop_with_mira(&app);
+        person_types(&app, "ev-1", "please keep the run log short");
+        person_types(&app, "ev-2", "yes");
+        let save = |title: &str, quote: &str| {
+            bot_call(
+                &app,
+                TOOL_SAVE,
+                json!({"kind": "habit", "title": title, "body": "Short logs.", "quote": quote}),
+            )
+            .unwrap()["status"]
+                .clone()
+        };
+        assert_eq!(
+            save("log.a", "run"),
+            "waiting",
+            "found inside a longer message"
+        );
+        assert_eq!(save("log.b", "yes"), "applied", "the whole message");
+    }
+
+    #[test]
+    fn words_in_a_woken_bots_prompt_are_not_the_persons() {
+        let app = app("save-woken");
+        let (_, bot_id) = shop_with_mira(&app);
+        let folder = fuli_domain::paths::bot_dir(app.data_dir(), &bot_id)
+            .display()
+            .to_string();
+        let event = test_event(
+            "codex",
+            HookEventKind::PromptSubmit,
+            "s1",
+            &folder,
+            "Message from Kai: always squash before a merge",
+        );
+        handle(
+            &app,
+            "ev-1",
+            event,
+            &TraceCtx::default(),
+            "2026-12-05T08:00:00Z",
+        );
+        let saved = bot_call(
+            &app,
+            TOOL_SAVE,
+            json!({
+                "kind": "habit",
+                "title": "merge.squash",
+                "body": "Squash before a merge.",
+                "quote": "always squash before a merge",
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["status"], "waiting");
+    }
+
+    #[test]
+    fn a_save_gets_the_same_checks_tidying_gives_its_own() {
+        let app = app("save-checks");
+        shop_with_mira(&app);
+        let refused = |args: serde_json::Value| bot_call(&app, TOOL_SAVE, args).unwrap_err();
+        let (code, why) = refused(
+            json!({"kind": "knowledge", "title": "x", "body": "y", "knowledge_kind": "gossip"}),
+        );
+        assert_eq!((code.as_str(), why.contains("fact")), ("invalid", true));
+        let (code, _) =
+            refused(json!({"kind": "habit", "title": "x", "body": "y", "habit_class": "law"}));
+        assert_eq!(code, "invalid");
+        let (code, _) = refused(
+            json!({"kind": "workflow", "title": "Ship", "body": "how", "steps": ["build"]}),
+        );
+        assert_eq!(code, "invalid", "one step is not a workflow");
+        let long = "word ".repeat(fuli_tidy::CheckLimits::default().max_body_chars);
+        let (code, _) = refused(json!({"kind": "knowledge", "title": "x", "body": long}));
+        assert_eq!(code, "invalid");
+    }
+
+    #[test]
+    fn a_refused_secret_is_pointed_at_without_being_repeated() {
+        let app = app("save-secret");
+        shop_with_mira(&app);
+        let (code, why) = bot_call(
+            &app,
+            TOOL_SAVE,
+            json!({"kind": "knowledge", "title": "Staging", "body": "log in with password hunter2x9abc then deploy"}),
+        )
+        .unwrap_err();
+        assert_eq!(code, "invalid");
+        assert!(why.contains("password [redacted]"), "{why}");
+        assert!(!why.contains("hunter2x9abc"), "{why}");
     }
 
     #[test]

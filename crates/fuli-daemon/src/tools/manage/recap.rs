@@ -9,14 +9,23 @@ use fuli_domain::{BoardQuery, HabitScope, HabitStatus, KnowledgeStatus, redact_s
 use fuli_store::{KnowledgeFilter, ProjectFilter, SessionRecap};
 
 use super::super::{Env, Outcome, ToolError, ToolResult, args, rows};
-use super::{Action, Tier};
+use super::{Action, Tier, readable_project};
 use crate::calls::clip_chars;
+
+/// Which projects a look over the stretch covers.
+enum Over {
+    /// The person, with no project named.
+    All,
+    One(String),
+    /// A bot that works in no project: only work outside every project.
+    NoProject,
+}
 
 pub const ACTIONS: &[Action] = &[Action {
     name: "summary.facts",
     tier: Tier::Read,
     about: "What was done in a stretch of time, across every client: sessions and what was asked, board rows that moved, what was learned. Write the summary from it.",
-    args: "since (today, yesterday, week, month, a day like 2026-12-05, or a time; default today), until (a day or a time; default now), project (default all), limit (sessions shown per project, default 8)",
+    args: "since (today, yesterday, week, month, a day like 2026-12-05, or a time; default today), until (a day or a time; default now), project (default all; a bot: its own), limit (sessions shown per project, default 8)",
     run: facts,
 }];
 
@@ -117,10 +126,23 @@ fn facts(env: &Env<'_>, a: &Value) -> ToolResult {
         args::given(a, "until"),
         Local::now().fixed_offset(),
     )?;
-    let only = args::given(a, "project")
-        .map(|_| args::need_project(env, a, "project"))
-        .transpose()?;
-    let only_id = only.as_ref().map(|p| p.id.as_str());
+    let over = match env.source.is_person() {
+        true => match args::given(a, "project") {
+            Some(_) => Over::One(args::need_project(env, a, "project")?.id),
+            None => Over::All,
+        },
+        // A bot looks over its own project, or over work outside any project when it
+        // works in none. Other projects are the person's to look at.
+        false => match readable_project(env, a, "project")? {
+            Some(project) => Over::One(project.id),
+            None => Over::NoProject,
+        },
+    };
+    let only_id = match &over {
+        Over::One(id) => Some(id.as_str()),
+        Over::All | Over::NoProject => None,
+    };
+    let no_project = matches!(over, Over::NoProject);
     let shown = args::number(a, "limit").unwrap_or(8).clamp(1, 30);
     let within = |at: &str| at >= from.as_str() && at < to.as_str();
 
@@ -146,7 +168,11 @@ fn facts(env: &Env<'_>, a: &Value) -> ToolResult {
         shares.len() - 1
     };
 
-    let sessions = store.sessions_between(&from, &to, only_id, MAX_SESSIONS_READ)?;
+    let sessions: Vec<SessionRecap> = store
+        .sessions_between(&from, &to, only_id, MAX_SESSIONS_READ)?
+        .into_iter()
+        .filter(|s| !no_project || s.project_id.is_none())
+        .collect();
     let (session_count, turn_count) = (
         sessions.len(),
         sessions.iter().map(|s| s.turns).sum::<usize>(),
@@ -156,16 +182,17 @@ fn facts(env: &Env<'_>, a: &Value) -> ToolResult {
         shares[at].1.turns += session.turns;
         shares[at].1.sessions.push(session);
     }
-    for row in store
-        .board(&BoardQuery {
+    // Every board row belongs to a project, so work outside any project has none.
+    let board = match no_project {
+        true => Vec::new(),
+        false => store.board(&BoardQuery {
             project_id: only_id.map(str::to_string),
             include_done: true,
             limit: Some(500),
             ..Default::default()
-        })?
-        .iter()
-        .filter(|w| within(&w.updated_at))
-    {
+        })?,
+    };
+    for row in board.iter().filter(|w| within(&w.updated_at)) {
         let at = share_of(&mut shares, &row.project_id);
         let mut line = json!({
             "title": row.title,
@@ -178,9 +205,10 @@ fn facts(env: &Env<'_>, a: &Value) -> ToolResult {
         shares[at].1.work.push(line);
     }
     let knowledge = store.list_knowledge(&KnowledgeFilter {
-        project: match only_id {
-            Some(id) => ProjectFilter::Project(id.to_string()),
-            None => ProjectFilter::Any,
+        project: match &over {
+            Over::All => ProjectFilter::Any,
+            Over::One(id) => ProjectFilter::Project(id.clone()),
+            Over::NoProject => ProjectFilter::Global,
         },
         status: Some(KnowledgeStatus::Active),
         limit: Some(1000),
@@ -199,6 +227,11 @@ fn facts(env: &Env<'_>, a: &Value) -> ToolResult {
             HabitScope::Global | HabitScope::Bot => "",
         };
         if only_id.is_some_and(|id| id != key) {
+            continue;
+        }
+        let someone_elses =
+            habit.scope == HabitScope::Bot && Some(habit.scope_id.as_str()) != env.ctx.bot_id();
+        if no_project && (!key.is_empty() || someone_elses) {
             continue;
         }
         let at = share_of(&mut shares, key);
@@ -339,7 +372,8 @@ mod tests {
         )
         .unwrap();
 
-        let facts = bot_call(&app, TOOL_MANAGE, json!({"action": "summary.facts"})).unwrap();
+        // The person looks over every project.
+        let facts = window_call(&app, TOOL_MANAGE, json!({"action": "summary.facts"})).unwrap();
         assert_eq!(facts["sessions"], 3);
         let projects = facts["projects"].as_array().unwrap();
         assert_eq!(projects.len(), 2);
@@ -365,6 +399,19 @@ mod tests {
             .find(|s| s["client"] == "Codex")
             .unwrap();
         assert_eq!(with_bot["bot"], "Mira");
+
+        // A bot looks over its own project only, and may not name another.
+        let mine = bot_call(&app, TOOL_MANAGE, json!({"action": "summary.facts"})).unwrap();
+        assert_eq!(mine["sessions"], 2);
+        assert_eq!(mine["projects"].as_array().unwrap().len(), 1);
+        app.store().create_project("Blog", "").unwrap();
+        let (code, _) = bot_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "summary.facts", "args": {"project": "Blog"}}),
+        )
+        .unwrap_err();
+        assert_eq!(code, "not_allowed");
 
         let only = bot_call(
             &app,

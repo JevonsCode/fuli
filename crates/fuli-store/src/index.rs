@@ -36,7 +36,9 @@ pub struct IndexMatch {
 /// Which rows a search may see.
 #[derive(Debug, Clone, Default)]
 pub struct IndexFilter<'a> {
-    /// Rows of this project, plus rows tied to no project.
+    /// Rows of this project, plus rows tied to no project that are meant for every
+    /// project (a raw turn or a workflow with no project only reaches the person and a
+    /// bot that is in no project either).
     pub project_id: Option<&'a str>,
     /// Rows of this bot, plus rows tied to no bot.
     pub bot_id: Option<&'a str>,
@@ -93,11 +95,17 @@ impl Store {
             .map(|k| k.as_str())
             .collect::<Vec<_>>()
             .join(",");
+        // A row tied to no project is meant for every project only when its kind is global
+        // by intent (knowledge, a habit) or it belongs to one bot. A raw turn or a workflow
+        // with no project is merely unfiled: a bot working in some project does not see it.
         let mut stmt = self.conn.prepare(
             "SELECT kind, ref_id, project_id, bot_id, -bm25(memory_fts, 0.0, 0.0, 0.0, 0.0, 8.0, 5.0, 1.0) AS score
              FROM memory_fts
              WHERE memory_fts MATCH ?1
-               AND (project_id = '' OR project_id = ?2 OR (?2 = '' AND ?6 = 0))
+               AND (project_id = ?2
+                    OR (?2 = '' AND ?6 = 0)
+                    OR (project_id = '' AND (?2 = '' OR ?6 = 0 OR bot_id != ''
+                                             OR kind NOT IN ('episode', 'workflow'))))
                AND (bot_id = '' OR bot_id = ?3 OR (?3 = '' AND ?6 = 0))
                AND (?4 = '' OR instr(',' || ?4 || ',', ',' || kind || ',') > 0)
              ORDER BY score DESC
@@ -305,6 +313,47 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(ids(&b2), vec!["k-global", "k-p1"]);
+    }
+
+    #[test]
+    fn an_unfiled_turn_or_workflow_is_not_every_projects() {
+        let store = Store::open_in_memory().unwrap();
+        for (kind, id, bot) in [
+            (HitKind::Episode, "turn", None),
+            (HitKind::Workflow, "flow", None),
+            (HitKind::Workflow, "b1-flow", Some("b1")),
+            (HitKind::Knowledge, "fact", None),
+            (HitKind::Habit, "habit", None),
+        ] {
+            put(&store, kind, id, None, bot, "发版 步骤", "x");
+        }
+        let ids = |filter: &IndexFilter<'_>| {
+            let mut ids: Vec<String> = store
+                .index_search("发版", filter, 10)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.ref_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        let bot_in_p1 = IndexFilter {
+            project_id: Some("p1"),
+            bot_id: Some("b1"),
+            for_bot: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&bot_in_p1), vec!["b1-flow", "fact", "habit"]);
+        let bot_nowhere = IndexFilter {
+            for_bot: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&bot_nowhere), vec!["fact", "flow", "habit", "turn"]);
+        let person_in_p1 = IndexFilter {
+            project_id: Some("p1"),
+            ..Default::default()
+        };
+        assert_eq!(ids(&person_in_p1).len(), 5);
     }
 
     #[test]

@@ -93,6 +93,8 @@ impl Store {
 
     /// Inserts a turn after the session's last one. Assumes a transaction.
     fn insert_episode_inner(&self, start: &EpisodeStart) -> StoreResult<Episode> {
+        let started_at = given(start.started_at.as_deref()).unwrap_or_else(now_rfc3339);
+        self.close_open_turns(&start.client_id, &start.session_id, &started_at)?;
         let seq: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM episodes WHERE client_id = ?1 AND session_id = ?2",
             params![start.client_id, start.session_id],
@@ -119,26 +121,62 @@ impl Store {
                 cwd,
                 start.prompt,
                 start.origin.as_str(),
-                given(start.started_at.as_deref()).unwrap_or_else(now_rfc3339),
+                started_at,
             ],
         )?;
         self.get_episode(&id)?
             .ok_or_else(|| not_found("episode", &id))
     }
 
+    /// A new prompt means the session's earlier turns are over, even when their end never
+    /// came (the person interrupted, the client crashed, the hook gave up). Each one still
+    /// open is closed when the new one starts, keeping whatever reply it had, and becomes
+    /// searchable and ready for tidying. Assumes a transaction.
+    fn close_open_turns(&self, client_id: &str, session_id: &str, at: &str) -> StoreResult<()> {
+        let open: Vec<String> = self
+            .conn
+            .prepare(
+                "SELECT id FROM episodes WHERE client_id = ?1 AND session_id = ?2 AND ended_at = ''",
+            )?
+            .query_map(params![client_id, session_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in open {
+            self.conn.execute(
+                "UPDATE episodes SET ended_at = max(started_at, ?2) WHERE id = ?1",
+                params![id, at],
+            )?;
+            let episode = self
+                .get_episode(&id)?
+                .ok_or_else(|| not_found("episode", &id))?;
+            self.index_episode(&episode)?;
+        }
+        Ok(())
+    }
+
     /// Takes up the session's last turn again: what a client goes on to do by itself (after
     /// a background task ends, say) still answers what the person asked there. `false`
-    /// when the session has no turn. A turn already tidied stays tidied.
+    /// when the session has no turn. A turn tidying already read stays closed, so what
+    /// comes next is kept as a turn of its own rather than added where nobody reads it.
     pub fn continue_episode(&self, client_id: &str, session_id: &str) -> StoreResult<bool> {
         let client = normalize_client_id(client_id);
         let session_id = require_text("session id", session_id)?;
-        let changed = self.conn.execute(
-            "UPDATE episodes SET ended_at = ''
-             WHERE client_id = ?1 AND session_id = ?2
-               AND seq = (SELECT MAX(seq) FROM episodes WHERE client_id = ?1 AND session_id = ?2)",
-            params![client, session_id],
-        )?;
-        Ok(changed > 0)
+        let last: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT id, tidy_run_id FROM episodes WHERE client_id = ?1 AND session_id = ?2
+                 ORDER BY seq DESC LIMIT 1",
+                params![client, session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, tidied_by)) = last else {
+            return Ok(false);
+        };
+        if tidied_by.is_empty() {
+            self.conn
+                .execute("UPDATE episodes SET ended_at = '' WHERE id = ?1", [id])?;
+        }
+        Ok(true)
     }
 
     /// Stores the reply of the session's latest open turn and closes it; a turn taken up
@@ -194,6 +232,15 @@ impl Store {
             s.index_episode(&episode)?;
             Ok(episode)
         })
+    }
+
+    /// Puts a turn in the search index again after it changed, when it is finished: a
+    /// turn still running joins the index when it ends.
+    pub(crate) fn reindex_finished_episode(&self, id: &str) -> StoreResult<()> {
+        match self.get_episode(id)? {
+            Some(episode) if !episode.ended_at.is_empty() => self.index_episode(&episode),
+            _ => Ok(()),
+        }
     }
 
     fn index_episode(&self, episode: &Episode) -> StoreResult<()> {
@@ -579,6 +626,79 @@ mod tests {
             .map(|e| e.seq)
             .collect();
         assert_eq!(recent, [3, 2, 1]);
+    }
+
+    #[test]
+    fn a_turn_whose_end_never_came_is_closed_when_the_next_prompt_begins() {
+        let s = store();
+        s.begin_episode(&start(
+            "s1",
+            "rename the cart badge",
+            EpisodeOrigin::User,
+            "2026-12-05T00:00:00Z",
+        ))
+        .unwrap();
+        s.finish_episode("codex", "s1", "Renaming now.", &[], None)
+            .unwrap();
+        // The client goes on by itself, and the person interrupts before it ends.
+        assert!(s.continue_episode("codex", "s1").unwrap());
+        s.begin_episode(&start(
+            "s1",
+            "stop, keep the old name",
+            EpisodeOrigin::User,
+            "2026-12-05T00:05:00Z",
+        ))
+        .unwrap();
+
+        let turns = s.episodes_of_session("codex", "s1", 10).unwrap();
+        assert_eq!(turns[0].ended_at, "2026-12-05T00:05:00Z");
+        assert_eq!(turns[0].reply, "Renaming now.", "the partial reply is kept");
+        assert!(turns[1].ended_at.is_empty());
+        let found = s
+            .index_search("badge", &IndexFilter::default(), 10)
+            .unwrap();
+        assert_eq!(found.len(), 1, "the closed turn can be found");
+        let waiting: Vec<String> = s
+            .episodes_waiting(None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.prompt)
+            .collect();
+        assert_eq!(waiting, ["rename the cart badge"]);
+    }
+
+    #[test]
+    fn a_turn_tidying_already_read_is_not_taken_up_again() {
+        let s = store();
+        assert!(
+            !s.continue_episode("codex", "s1").unwrap(),
+            "no turn to take up"
+        );
+        s.begin_episode(&start(
+            "s1",
+            "build it",
+            EpisodeOrigin::User,
+            "2026-12-05T00:00:00Z",
+        ))
+        .unwrap();
+        let done = s.finish_episode("codex", "s1", "built", &[], None).unwrap();
+        s.mark_episodes_tidied(std::slice::from_ref(&done.id), "run-1")
+            .unwrap();
+
+        assert!(s.continue_episode("codex", "s1").unwrap());
+        assert!(
+            !s.get_episode(&done.id)
+                .unwrap()
+                .unwrap()
+                .ended_at
+                .is_empty()
+        );
+        // What the client goes on to say is kept as a turn of its own, where tidying reads it.
+        let late = s
+            .finish_episode("codex", "s1", "tests pass too", &[], None)
+            .unwrap();
+        assert_eq!((late.seq, late.prompt.as_str()), (2, ""));
+        assert_eq!(s.episodes_waiting(None, 10).unwrap().len(), 1);
     }
 
     #[test]
