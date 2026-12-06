@@ -16,6 +16,9 @@ pub struct ExistingMemory {
     pub title: String,
     /// The first words of its text.
     pub gist: String,
+    /// The day it last changed (`2026-12-01`), so old can be told from new. Empty
+    /// when unknown.
+    pub updated: String,
 }
 
 /// What the batch belongs to.
@@ -43,6 +46,7 @@ What to keep:
 - add_knowledge: a fact, runbook, experience or decision about this project that will matter again \
 (an address, a command, how something is done, why something was chosen). Small and self-contained.
 - update_knowledge / retire_knowledge: a KNOWN MEMORY that the conversation shows is now different or no longer true. Give its id in target_id.
+- When several KNOWN MEMORY items say parts of one thing, update one to hold the whole and retire the others, naming the kept one in other_id.
 - add_habit: how the person wants work done. habit_class is hard_rule for a line never to cross, preference otherwise. \
 habit_key is a short stable topic key such as reply.style or release.checks.
 - add_workflow: a sequence of steps the person and bots repeated and would repeat again.
@@ -83,11 +87,14 @@ pub fn build_request(
     }
     for memory in existing {
         let reach = if memory.is_global { ", global" } else { "" };
+        let day = match memory.updated.trim() {
+            "" => String::new(),
+            day => format!(", {day}"),
+        };
         user.push_str(&format!(
-            "[{}] {}{}: {} | {}\n",
+            "[{}] {}{reach}{day}: {} | {}\n",
             memory.id,
             memory.kind.as_str(),
-            reach,
             memory.title.trim(),
             gist(&memory.gist)
         ));
@@ -144,6 +151,7 @@ mod tests {
             is_global: false,
             title: "测试环境地址".into(),
             gist: "在 staging.example.test\n端口 8080".into(),
+            updated: "2026-11-30".into(),
         }];
         let batch = BatchContext {
             project_name: Some("示例项目".into()),
@@ -153,10 +161,9 @@ mod tests {
         };
         let req = build_request(&sheet, &existing, &batch);
         assert!(req.user.contains("PROJECT: 示例项目"));
-        assert!(
-            req.user
-                .contains("[k-1] knowledge: 测试环境地址 | 在 staging.example.test 端口 8080")
-        );
+        assert!(req.user.contains(
+            "[k-1] knowledge, 2026-11-30: 测试环境地址 | 在 staging.example.test 端口 8080"
+        ));
         assert!(req.user.contains(
             "ALREADY SUGGESTED, WAITING FOR THE PERSON:\n- add_knowledge: 发版步骤 | 先打标签 再推送\n"
         ));
@@ -184,6 +191,7 @@ mod tests {
             is_global: true,
             title: "reply.style".into(),
             gist: "字".repeat(300),
+            updated: String::new(),
         }];
         let req = build_request(&sheet, &existing, &BatchContext::default());
         assert!(req.user.contains("PROJECT: none"));

@@ -64,6 +64,8 @@ pub struct SpanSheet {
     pub spans: Vec<Span>,
     /// Turns that made it onto the sheet, in order. The cursor moves to the last one.
     pub episode_ids: Vec<String>,
+    /// The day each of those turns started (`2026-12-01`), in the same order.
+    pub turn_days: Vec<String>,
     /// Turns that did not fit and wait for the next run.
     pub left_out: usize,
 }
@@ -96,7 +98,16 @@ impl SpanSheet {
             if span.episode_id != current {
                 current = &span.episode_id;
                 turn += 1;
-                out.push_str(&format!("--- turn {turn} ---\n"));
+                let day = self
+                    .episode_ids
+                    .iter()
+                    .position(|id| id == current)
+                    .and_then(|at| self.turn_days.get(at))
+                    .filter(|day| !day.is_empty());
+                match day {
+                    Some(day) => out.push_str(&format!("--- turn {turn}, {day} ---\n")),
+                    None => out.push_str(&format!("--- turn {turn} ---\n")),
+                }
             }
             let flat = span.text.split_whitespace().collect::<Vec<_>>().join(" ");
             let flat = redact_secrets(&flat);
@@ -147,6 +158,10 @@ pub fn number_spans(episodes: &[Episode], limits: &SpanLimits) -> SpanSheet {
             });
         }
         sheet.episode_ids.push(episode.id.clone());
+        let started = episode.started_at.trim();
+        sheet
+            .turn_days
+            .push(started.get(..10).unwrap_or(started).to_string());
     }
     sheet
 }
@@ -357,7 +372,7 @@ pub(crate) mod tests {
         let text = number_spans(&eps, &SpanLimits::default()).render();
         assert_eq!(
             text,
-            "--- turn 1 ---\n[S1] person: 第一行 第二行\n[S2] bot: 好\n--- turn 2 ---\n[S3] person: 下一轮\n"
+            "--- turn 1, 2026-12-05 ---\n[S1] person: 第一行 第二行\n[S2] bot: 好\n--- turn 2, 2026-12-05 ---\n[S3] person: 下一轮\n"
         );
     }
 }

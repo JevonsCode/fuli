@@ -421,6 +421,53 @@ fn memory_resting_on_the_turns_being_read_is_shown_even_in_other_words() {
 }
 
 #[test]
+fn a_piece_folded_into_another_is_retired_naming_the_one_that_holds_it_now() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    let save = |title: &str, body: &str| {
+        store
+            .save_knowledge(&KnowledgeInput {
+                project_id: Some(p.clone()),
+                title: title.into(),
+                body: body.into(),
+                created_by: "tidy".into(),
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    let host = save("测试环境地址", "测试环境在 staging.example.test");
+    let port = save("测试环境端口", "测试环境端口 8080");
+    turn(
+        &store,
+        "s1",
+        Some(&p),
+        "测试环境地址和端口记成一条",
+        "好，测试环境在 staging.example.test:8080。",
+    );
+    let model = Scripted::answering(json!([
+        {
+            "op": "retire_knowledge", "target_id": port.id, "other_id": host.id,
+            "spans": ["S1"], "excerpt": "测试环境地址和端口记成一条", "basis": "stated", "reason": "合并",
+        },
+    ]));
+    let outcome = run(&store, &model, Some(&p));
+    let shown = &model.shown.borrow()[0];
+    assert!(
+        shown.contains("--- turn 1, 20"),
+        "each turn carries its day"
+    );
+    assert!(
+        shown.contains(&format!("[{}] knowledge, 20", host.id)),
+        "each known piece carries the day it last changed"
+    );
+    let retire = &outcome.waiting[0];
+    apply_proposal(&store, &retire.id, BY_HUMAN).unwrap();
+    let retired = store.get_knowledge(&port.id).unwrap().unwrap();
+    assert_eq!(retired.status, KnowledgeStatus::Retired);
+    assert_eq!(retired.superseded_by.as_deref(), Some(host.id.as_str()));
+}
+
+#[test]
 fn ask_all_applies_nothing_and_turns_outside_a_project_only_propose_global() {
     let store = Store::open_in_memory().unwrap();
     turn(&store, "s1", None, HABIT, "好的。");

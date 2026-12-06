@@ -165,7 +165,25 @@ fn check_one(
         }
         ProposalOp::RetireKnowledge => {
             let known = target(Some(TargetKind::Knowledge))?;
-            (json!({"target_id": known.id}), known.is_global)
+            // The piece that now holds what this one said, when several are folded into one.
+            let other = raw.other_id.trim();
+            let replaced_by = match other {
+                "" => None,
+                _ => Some(
+                    existing
+                        .iter()
+                        .find(|m| {
+                            m.id == other && m.id != known.id && m.kind == TargetKind::Knowledge
+                        })
+                        .ok_or_else(|| {
+                            format!("names `{other}` as the replacement, which is not other known knowledge")
+                        })?,
+                ),
+            };
+            (
+                json!({"target_id": known.id, "replaced_by": replaced_by.map(|m| m.id.as_str())}),
+                known.is_global,
+            )
         }
         ProposalOp::AddHabit => {
             let class = match raw.habit_class.trim() {
@@ -410,6 +428,15 @@ mod tests {
                 is_global: false,
                 title: "测试环境地址".into(),
                 gist: "旧地址".into(),
+                updated: "2026-11-30".into(),
+            },
+            ExistingMemory {
+                id: "k-2".into(),
+                kind: TargetKind::Knowledge,
+                is_global: false,
+                title: "测试环境".into(),
+                gist: "staging 环境".into(),
+                updated: String::new(),
             },
             ExistingMemory {
                 id: "h-1".into(),
@@ -417,6 +444,7 @@ mod tests {
                 is_global: true,
                 title: "release.checks".into(),
                 gist: "发版前不用测试".into(),
+                updated: String::new(),
             },
         ]
     }
@@ -621,6 +649,32 @@ mod tests {
             decide(conflict, ApplyPolicy::AutoRoutine),
             ApplyDecision::AskPerson
         );
+    }
+
+    #[test]
+    fn a_retirement_may_name_the_known_piece_that_replaces_it_and_nothing_else() {
+        let retire = |other: &str| {
+            json!({"op": "retire_knowledge", "target_id": "k-1", "other_id": other,
+                "spans": ["S2"], "basis": "stated", "excerpt": "staging.example.test"})
+        };
+        let checked = run(json!([
+            retire("k-2"),
+            retire(""),
+            retire("k-1"),
+            retire("h-1")
+        ]));
+        assert_eq!(checked.accepted[0].payload["replaced_by"], "k-2");
+        assert!(checked.rejected[0].reason.contains("same as an earlier"));
+        assert!(
+            checked.rejected[1].reason.contains("replacement"),
+            "not itself"
+        );
+        assert!(
+            checked.rejected[2].reason.contains("replacement"),
+            "not a habit"
+        );
+        let alone = run(json!([retire("")]));
+        assert!(alone.accepted[0].payload["replaced_by"].is_null());
     }
 
     #[test]

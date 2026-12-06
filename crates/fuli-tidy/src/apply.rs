@@ -91,7 +91,8 @@ fn apply_op(s: &Store, proposal: &Proposal, decided_by: &str) -> StoreResult<(Ta
         }
         ProposalOp::RetireKnowledge => {
             let id = text(p, "target_id");
-            s.retire_knowledge(id, &proposal.reason, decided_by, None)?;
+            let replaced_by = Some(text(p, "replaced_by")).filter(|r| !r.is_empty());
+            s.retire_knowledge(id, &proposal.reason, decided_by, replaced_by)?;
             s.add_evidence(TargetKind::Knowledge, id, &proposal.quotes)?;
             Ok((TargetKind::Knowledge, id.to_string()))
         }

@@ -160,6 +160,7 @@ fn in_reach(
                 kind: TargetKind::Knowledge,
                 title: k.title,
                 gist: k.body,
+                updated: day(&k.updated_at),
             }),
         TargetKind::Habit => store
             .get_habit(id)?
@@ -175,7 +176,13 @@ fn in_reach(
                 kind: TargetKind::Habit,
                 title: h.key,
                 gist: h.content,
+                updated: day(&h.updated_at),
             }),
         _ => None,
     })
+}
+
+/// The date part of a stored time.
+pub(crate) fn day(time: &str) -> String {
+    time.get(..10).unwrap_or(time).to_string()
 }
