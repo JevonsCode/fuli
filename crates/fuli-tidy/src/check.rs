@@ -301,11 +301,11 @@ fn settle_basis(raw: &RawOp, op: ProposalOp, cited: &[&Span]) -> (EvidenceBasis,
 }
 
 /// Shorter excerpts match by accident too easily to prove anything.
-const MIN_EXCERPT_CHARS: usize = 4;
+pub const MIN_EXCERPT_CHARS: usize = 4;
 
 /// Letters and digits only, lower-cased: a cheap model copying a sentence often changes
 /// a comma or a space, and that should not count as a misquote.
-fn fold(text: &str) -> String {
+pub fn fold(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
