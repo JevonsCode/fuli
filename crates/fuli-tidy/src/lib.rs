@@ -7,6 +7,7 @@ mod context;
 pub mod gate;
 mod hold;
 pub mod ops;
+mod promote;
 pub mod prompt;
 pub mod run;
 pub mod spans;

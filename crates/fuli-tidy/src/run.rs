@@ -5,15 +5,17 @@
 use thiserror::Error;
 
 use fuli_domain::{
-    ApplyDecision, ApplyPolicy, EvidenceBasis, HabitScope, HabitStatus, ModelSourceKind, Proposal,
-    ProposalOp, ProposalStatus, TidyRun, TidyStatus, decide_apply,
+    ApplyDecision, ApplyPolicy, ModelSourceKind, Proposal, ProposalOp, TidyRun, TidyStatus,
+    decide_apply,
 };
 use fuli_llm::{DecisionModel, LlmError};
 use fuli_store::{ProposalInput, Store, StoreError, StoreResult, TidyRunResult};
 
-use crate::apply::{BY_POLICY, apply_proposal};
+use crate::apply::{BY_POLICY, apply_with_promotion};
 use crate::check::{CheckLimits, CheckedOp, Rejected, check_answer, decide};
-use crate::context::{known_memory, said_no, suggestion_line, waiting_suggestions};
+use crate::context::{
+    known_memory, other_project_habits, said_no, suggestion_line, waiting_suggestions,
+};
 use crate::gate::TidyCaps;
 use crate::hold::Holds;
 use crate::prompt::{BatchContext, build_request};
@@ -72,9 +74,6 @@ pub struct TidyOutcome {
     pub turns_left: usize,
 }
 
-/// Habits FULI may suggest lifting to global are found from this many projects up.
-const PROMOTION_MIN_PROJECTS: usize = 2;
-
 /// Tidies the waiting turns of one project (`None` = turns outside any project).
 /// Returns `None` when nothing is waiting. The caller has already asked `gate::should_run`.
 pub fn tidy_project(
@@ -108,6 +107,7 @@ pub fn tidy_project(
         None => BatchContext::default(),
     };
     batch.waiting = waiting_suggestions(store, project_id, &sheet)?;
+    batch.other_habits = other_project_habits(store, project_id, &sheet)?;
     let turned_down = said_no(store, project_id)?;
     batch.said_no = turned_down.iter().filter_map(suggestion_line).collect();
     let holds = Holds::load(store, project_id, &turned_down)?;
@@ -148,29 +148,24 @@ pub fn tidy_project(
     }
 
     let outcome = store.in_transaction(|s| {
-        let mut applied = Vec::new();
-        let mut waiting = Vec::new();
-        let mut notes = Vec::new();
+        let mut settled = Settled::default();
         for op in checked.accepted {
             let mut decision = decide(&op, settings.policy);
             let held = holds.reason(s, &op)?;
             let mut input = proposal_input(op, project_id, &run.id);
             if let Some(why) = held {
                 decision = ApplyDecision::AskPerson;
-                notes.push(format!("{} waits for the person: {why}", input.op));
+                settled
+                    .notes
+                    .push(format!("{} waits for the person: {why}", input.op));
                 input.reason = format!("{} ({why})", input.reason).trim().to_string();
             }
             let proposal = s.add_proposal(&input)?;
-            settle(
-                s,
-                proposal,
-                decision,
-                &mut applied,
-                &mut waiting,
-                &mut notes,
-            );
+            settle(s, proposal, decision, &mut settled);
         }
-        for proposal in promotion_proposals(s, &applied, &run.id)? {
+        // Lifting a habit to global applies by itself only from the person's own
+        // "in this many projects" setting; by default it waits.
+        for proposal in std::mem::take(&mut settled.promotions) {
             let seen_in = proposal.payload["projects"].as_u64().unwrap_or(0) as usize;
             let decision = decide_apply(
                 settings.policy,
@@ -181,15 +176,14 @@ pub fn tidy_project(
                 seen_in,
                 settings.promote_global_after,
             );
-            settle(
-                s,
-                proposal,
-                decision,
-                &mut applied,
-                &mut waiting,
-                &mut notes,
-            );
+            settle(s, proposal, decision, &mut settled);
         }
+        let Settled {
+            applied,
+            waiting,
+            notes,
+            ..
+        } = settled;
         s.mark_episodes_tidied(&sheet.episode_ids, &run.id)?;
         let run = s.finish_tidy_run(
             &run.id,
@@ -268,25 +262,32 @@ fn unusable_answer(rejected: &[Rejected]) -> String {
     )
 }
 
+/// Where the proposals of one run ended up.
+#[derive(Default)]
+struct Settled {
+    applied: Vec<Proposal>,
+    waiting: Vec<Proposal>,
+    notes: Vec<String>,
+    /// Suggestions to lift a habit to global that applying left behind.
+    promotions: Vec<Proposal>,
+}
+
 /// Applies a stored proposal when the policy allows; one that cannot be applied (its
 /// target changed meanwhile, say) is left for the person rather than failing the run.
-fn settle(
-    s: &Store,
-    proposal: Proposal,
-    decision: ApplyDecision,
-    applied: &mut Vec<Proposal>,
-    waiting: &mut Vec<Proposal>,
-    notes: &mut Vec<String>,
-) {
+fn settle(s: &Store, proposal: Proposal, decision: ApplyDecision, out: &mut Settled) {
     if decision == ApplyDecision::AskPerson {
-        waiting.push(proposal);
+        out.waiting.push(proposal);
         return;
     }
-    match apply_proposal(s, &proposal.id, BY_POLICY) {
-        Ok(done) => applied.push(done),
+    match apply_with_promotion(s, &proposal.id, BY_POLICY) {
+        Ok((done, promotion)) => {
+            out.applied.push(done);
+            out.promotions.extend(promotion);
+        }
         Err(err) => {
-            notes.push(format!("{} left for the person: {err}", proposal.op));
-            waiting.push(proposal);
+            out.notes
+                .push(format!("{} left for the person: {err}", proposal.op));
+            out.waiting.push(proposal);
         }
     }
 }
@@ -306,58 +307,4 @@ fn proposal_input(op: CheckedOp, project_id: Option<&str>, run_id: &str) -> Prop
         source: "tidy".into(),
         tidy_run_id: Some(run_id.to_string()),
     }
-}
-
-/// For each project habit this run put into effect: when the same habit is now active in
-/// several projects, is not global yet and nobody was asked already, a proposal to lift it.
-/// Found by counting, never by the model.
-fn promotion_proposals(
-    s: &Store,
-    applied: &[Proposal],
-    run_id: &str,
-) -> StoreResult<Vec<Proposal>> {
-    let mut out = Vec::new();
-    for done in applied {
-        if done.op != ProposalOp::AddHabit || done.project_id.is_none() {
-            continue;
-        }
-        let Some(habit) = done
-            .applied_id
-            .as_deref()
-            .map(|id| s.get_habit(id))
-            .transpose()?
-            .flatten()
-        else {
-            continue;
-        };
-        let projects = s.habit_project_spread(&habit.key)?;
-        let already_global = s
-            .list_habits(Some(HabitScope::Global), None, Some(HabitStatus::Active))?
-            .iter()
-            .any(|h| h.key.eq_ignore_ascii_case(&habit.key));
-        let already_asked = s
-            .list_proposals(Some(ProposalStatus::Pending), None, 500)?
-            .iter()
-            .any(|p| p.op == ProposalOp::PromoteHabit && p.payload["key"] == habit.key.as_str());
-        if projects < PROMOTION_MIN_PROJECTS || already_global || already_asked {
-            continue;
-        }
-        out.push(s.add_proposal(&ProposalInput {
-            op: ProposalOp::PromoteHabit,
-            project_id: None,
-            payload: serde_json::json!({
-                "target_id": habit.id,
-                "key": habit.key,
-                "content": habit.content,
-                "projects": projects,
-            }),
-            quotes: Vec::new(),
-            basis: EvidenceBasis::Repeated,
-            // The window words this one from the payload (how many projects).
-            reason: String::new(),
-            source: "tidy".into(),
-            tidy_run_id: Some(run_id.to_string()),
-        })?);
-    }
-    Ok(out)
 }

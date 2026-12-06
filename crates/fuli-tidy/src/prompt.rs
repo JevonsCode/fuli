@@ -32,6 +32,9 @@ pub struct BatchContext {
     pub waiting: Vec<String>,
     /// Suggestions the person turned down or took back, one plain line each.
     pub said_no: Vec<String>,
+    /// Habits in effect in other projects (`key | first words`), shown only so the same
+    /// habit gets the same key; they cannot be targeted.
+    pub other_habits: Vec<String>,
 }
 
 const GIST_CHARS: usize = 120;
@@ -48,7 +51,7 @@ What to keep:
 - update_knowledge / retire_knowledge: a KNOWN MEMORY that the conversation shows is now different or no longer true. Give its id in target_id.
 - When several KNOWN MEMORY items say parts of one thing, update one to hold the whole and retire the others, naming the kept one in other_id.
 - add_habit: how the person wants work done. habit_class is hard_rule for a line never to cross, preference otherwise. \
-habit_key is a short stable topic key such as reply.style or release.checks.
+habit_key is a short stable topic key such as reply.style or release.checks; when the person states a habit listed under HABITS IN OTHER PROJECTS, reuse its key.
 - add_workflow: a sequence of steps the person and bots repeated and would repeat again.
 - flag_conflict: the conversation disagrees with a KNOWN MEMORY and it is not clear which is right. Give its id in target_id.
 
@@ -105,6 +108,12 @@ pub fn build_request(
             user.push_str(&format!("- {}\n", gist(line)));
         }
     }
+    if !batch.other_habits.is_empty() {
+        user.push_str("\nHABITS IN OTHER PROJECTS (for their keys only, not to target):\n");
+        for line in &batch.other_habits {
+            user.push_str(&format!("- {}\n", gist(line)));
+        }
+    }
     if !batch.said_no.is_empty() {
         user.push_str("\nTHE PERSON SAID NO TO:\n");
         for line in &batch.said_no {
@@ -158,6 +167,7 @@ mod tests {
             project_description: "一个示例".into(),
             waiting: vec!["add_knowledge: 发版步骤 | 先打标签\n再推送".into()],
             said_no: vec!["add_habit: reply.style | 回答要长".into()],
+            other_habits: vec!["commit.style | 小步提交".into()],
         };
         let req = build_request(&sheet, &existing, &batch);
         assert!(req.user.contains("PROJECT: 示例项目"));
@@ -170,6 +180,10 @@ mod tests {
         assert!(
             req.user
                 .contains("THE PERSON SAID NO TO:\n- add_habit: reply.style | 回答要长\n")
+        );
+        assert!(
+            req.user
+                .contains("not to target):\n- commit.style | 小步提交\n")
         );
         assert!(
             req.user
@@ -200,6 +214,7 @@ mod tests {
             !req.user.contains("SAID NO"),
             "an empty list adds no heading"
         );
+        assert!(!req.user.contains("OTHER PROJECTS"));
         assert!(req.user.contains("[h-1] habit, global: reply.style | "));
         let line = req.user.lines().find(|l| l.starts_with("[h-1]")).unwrap();
         assert!(line.ends_with('…'));

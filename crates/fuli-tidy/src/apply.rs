@@ -10,13 +10,27 @@ use fuli_domain::{
 };
 use fuli_store::{HabitInput, KnowledgeInput, Store, StoreError, StoreResult, WorkflowInput};
 
+use crate::promote::suggest_promotion;
+
 /// `decided_by` when the person approved it.
 pub const BY_HUMAN: &str = "human";
 /// `decided_by` when FULI applied it under the person's standing policy.
 pub const BY_POLICY: &str = "policy";
 
 /// Applies a proposal that is pending (or was rejected or undone before), all or nothing.
+/// A project habit put into effect may leave a new suggestion to lift it to global (see
+/// `promote`), waiting for the person.
 pub fn apply_proposal(store: &Store, proposal_id: &str, decided_by: &str) -> StoreResult<Proposal> {
+    apply_with_promotion(store, proposal_id, decided_by).map(|(applied, _)| applied)
+}
+
+/// `apply_proposal`, also returning the suggestion to lift a habit to global that it
+/// left, so tidying can apply that one too when the person's setting allows.
+pub(crate) fn apply_with_promotion(
+    store: &Store,
+    proposal_id: &str,
+    decided_by: &str,
+) -> StoreResult<(Proposal, Option<Proposal>)> {
     store.in_transaction(|s| {
         let proposal = require(s, proposal_id)?;
         if proposal.status == ProposalStatus::Applied {
@@ -25,13 +39,20 @@ pub fn apply_proposal(store: &Store, proposal_id: &str, decided_by: &str) -> Sto
             )));
         }
         let (kind, id) = apply_op(s, &proposal, decided_by)?;
-        s.mark_proposal_applied(
+        let applied = s.mark_proposal_applied(
             proposal_id,
             Some(kind),
             Some(&id),
             decided_by == BY_POLICY,
             decided_by,
-        )
+        )?;
+        let promotion = match (proposal.op, s.get_habit(&id)?) {
+            (ProposalOp::AddHabit, Some(habit)) => {
+                suggest_promotion(s, &habit, proposal.tidy_run_id.as_deref())?
+            }
+            _ => None,
+        };
+        Ok((applied, promotion))
     })
 }
 

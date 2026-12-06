@@ -19,6 +19,9 @@ const WAITING_SHOWN: usize = 30;
 /// Suggestions the person turned down or took back, looked at and shown.
 const SAID_NO_SCAN: usize = 200;
 const SAID_NO_SHOWN: usize = 20;
+/// Habits of other projects shown so the same habit gets the same key everywhere.
+const OTHER_HABITS_SHOWN: usize = 8;
+const OTHER_HABITS_PER_TURN: usize = 6;
 
 /// What already waits for the person's answer, for this project or for everything they
 /// do, one line each. Those resting on the turns being read come first, so the model
@@ -121,6 +124,46 @@ pub(crate) fn known_memory(
                 && let Some(known) = in_reach(store, kind, &found.ref_id, project_id)?
             {
                 out.push(known);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Habits in effect in OTHER projects that the turns' words come close to, one plain
+/// line each (`key | first words`). The model may reuse their keys but never target them;
+/// counting how many projects share a key stays with the program.
+pub(crate) fn other_project_habits(
+    store: &Store,
+    project_id: Option<&str>,
+    sheet: &SpanSheet,
+) -> StoreResult<Vec<String>> {
+    let kinds = [HitKind::Habit];
+    let everywhere = IndexFilter {
+        project_id: None,
+        bot_id: None,
+        kinds: &kinds,
+        for_bot: false,
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for query in turn_openings(sheet) {
+        for found in store.index_search(query, &everywhere, OTHER_HABITS_PER_TURN)? {
+            if out.len() >= OTHER_HABITS_SHOWN {
+                return Ok(out);
+            }
+            let elsewhere = found
+                .project_id
+                .as_deref()
+                .is_some_and(|p| Some(p) != project_id);
+            if !elsewhere || !seen.insert(found.ref_id.clone()) {
+                continue;
+            }
+            let habit = store
+                .get_habit(&found.ref_id)?
+                .filter(|h| h.in_effect() && h.scope == HabitScope::Project);
+            if let Some(h) = habit {
+                out.push(format!("{} | {}", h.key, h.content));
             }
         }
     }

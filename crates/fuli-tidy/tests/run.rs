@@ -576,6 +576,55 @@ fn a_habit_now_active_in_two_projects_is_offered_for_global_once() {
 }
 
 #[test]
+fn a_habit_the_person_approves_in_a_second_project_is_offered_for_global_too() {
+    let store = Store::open_in_memory().unwrap();
+    let a = store.create_project("alpha", "").unwrap().id;
+    let b = store.create_project("beta", "").unwrap().id;
+    // Saved elsewhere with other capitals: still the same habit.
+    store
+        .save_habit(&HabitInput {
+            scope: HabitScope::Project,
+            scope_id: a.clone(),
+            key: "Release.Checks".into(),
+            content: "发版前先跑端到端测试".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    turn(&store, "s1", Some(&b), HABIT, "好的。");
+    let mut rule = stated_habit();
+    rule["habit_class"] = json!("hard_rule");
+    let model = Scripted::answering(json!([rule]));
+    let outcome = run(&store, &model, Some(&b));
+    assert!(
+        model.shown.borrow()[0].contains(
+            "HABITS IN OTHER PROJECTS (for their keys only, not to target):\n- release.checks | "
+        ),
+        "{}",
+        model.shown.borrow()[0]
+    );
+    assert_eq!(outcome.waiting.len(), 1, "a hard rule waits");
+    assert!(
+        store
+            .list_proposals(Some(ProposalStatus::Pending), None, 10)
+            .unwrap()
+            .iter()
+            .all(|p| p.op != ProposalOp::PromoteHabit),
+        "nothing to lift while it holds in one project"
+    );
+
+    apply_proposal(&store, &outcome.waiting[0].id, BY_HUMAN).unwrap();
+    let offers: Vec<_> = store
+        .list_proposals(Some(ProposalStatus::Pending), None, 10)
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.op == ProposalOp::PromoteHabit)
+        .collect();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].payload["projects"], 2);
+}
+
+#[test]
 fn a_model_that_cannot_answer_leaves_the_turns_waiting_and_records_the_failure() {
     let store = Store::open_in_memory().unwrap();
     let p = store.create_project("alpha", "").unwrap().id;
