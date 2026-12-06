@@ -725,6 +725,43 @@ fn turns_given_up_on_are_marked_read_under_a_failed_run_that_says_so() {
     assert_eq!(store.episodes_waiting(Some(&p), 10).unwrap().len(), 1);
 }
 
+/// A source that, like a client run, reports no token use.
+struct Uncounted;
+
+impl DecisionModel for Uncounted {
+    fn name(&self) -> String {
+        "client".into()
+    }
+
+    fn decide(&self, _req: &DecisionRequest) -> Result<DecisionResponse, LlmError> {
+        Ok(DecisionResponse {
+            json: json!({ "ops": [] }),
+            model: "client".into(),
+            tokens_in: 0,
+            tokens_out: 0,
+        })
+    }
+}
+
+#[test]
+fn a_source_that_reports_no_tokens_gets_an_estimate_marked_as_one() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s1", Some(&p), HABIT, "好的。");
+    let outcome = tidy_project(
+        &store,
+        &Uncounted,
+        ModelSourceKind::Client,
+        Some(&p),
+        &TidySettings::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(outcome.run.tokens_in > 100, "{}", outcome.run.tokens_in);
+    assert!(outcome.run.tokens_out > 0);
+    assert!(outcome.run.note.contains("estimated"));
+}
+
 #[test]
 fn a_run_reads_only_as_many_turns_as_the_cap_and_says_how_many_are_left() {
     let store = Store::open_in_memory().unwrap();

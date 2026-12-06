@@ -18,6 +18,9 @@ use crate::settings;
 
 /// The order clients are tried in when the person named none.
 const CLIENT_ORDER: [&str; 3] = ["codex", "claude-code", "antigravity"];
+/// The model a client tidies with, such as a small, cheap one. Empty: the client's own
+/// default.
+pub const TIDY_CLIENT_MODEL: &str = "tidy.client_model";
 
 /// A model ready to be asked.
 pub struct Picked {
@@ -72,6 +75,7 @@ pub fn build(store: &Store, data_dir: &Path, choice: &SourceChoice) -> StoreResu
                 client_id: id.clone(),
                 cwd: paths::sandbox_dir(data_dir),
                 timeout,
+                model: client_model(store)?,
                 opted_in: opted_in(store, id)?,
             })),
         }),
@@ -92,6 +96,11 @@ pub fn why_none(reason: NoSourceReason) -> &'static str {
             "the installed clients cannot tidy (or need your permission first)"
         }
     }
+}
+
+/// The model the person picked for tidying with a client, if any.
+fn client_model(store: &Store) -> StoreResult<Option<String>> {
+    Ok(Some(settings::text(store, TIDY_CLIENT_MODEL)?).filter(|m| !m.trim().is_empty()))
 }
 
 fn opted_in(store: &Store, client_id: &str) -> StoreResult<bool> {
@@ -116,6 +125,8 @@ pub struct ClientRunner {
     client_id: String,
     cwd: PathBuf,
     timeout: Duration,
+    /// `None`: the client's own default model.
+    model: Option<String>,
     opted_in: bool,
 }
 
@@ -136,7 +147,7 @@ impl OneShotRunner for ClientRunner {
                 prompt: prompt.to_string(),
                 json_schema: json_schema.clone(),
                 timeout: self.timeout,
-                model: None,
+                model: self.model.clone(),
                 cwd: self.cwd.clone(),
                 opted_in: self.opted_in,
             })
@@ -197,6 +208,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(picked.kind, ModelSourceKind::ApiKey);
+    }
+
+    #[test]
+    fn a_client_tidies_with_its_own_default_model_unless_the_person_picked_one() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(client_model(&store).unwrap(), None);
+        store.set_setting(TIDY_CLIENT_MODEL, "  ").unwrap();
+        assert_eq!(client_model(&store).unwrap(), None);
+        store.set_setting(TIDY_CLIENT_MODEL, "small-model").unwrap();
+        assert_eq!(
+            client_model(&store).unwrap().as_deref(),
+            Some("small-model")
+        );
     }
 
     #[test]

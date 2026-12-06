@@ -125,7 +125,8 @@ pub fn tidy_project(
         model: String::new(),
     };
 
-    let response = match model.decide(&build_request(&sheet, &existing, &batch)) {
+    let request = build_request(&sheet, &existing, &batch);
+    let response = match model.decide(&request) {
         Ok(response) => response,
         Err(err) => {
             store.finish_tidy_run(&run.id, &result(TidyStatus::Failed, err.to_string()))?;
@@ -181,9 +182,19 @@ pub fn tidy_project(
         let Settled {
             applied,
             waiting,
-            notes,
+            mut notes,
             ..
         } = settled;
+        let (tokens_in, tokens_out) = match (response.tokens_in, response.tokens_out) {
+            (0, 0) => {
+                notes.push("tokens estimated from the text size".into());
+                (
+                    estimate_tokens(&request.system) + estimate_tokens(&request.user),
+                    estimate_tokens(&response.json.to_string()),
+                )
+            }
+            (sent, got) => (sent as i64, got as i64),
+        };
         s.mark_episodes_tidied(&sheet.episode_ids, &run.id)?;
         let run = s.finish_tidy_run(
             &run.id,
@@ -191,8 +202,8 @@ pub fn tidy_project(
                 proposals_made: (applied.len() + waiting.len()) as i64,
                 auto_applied: applied.len() as i64,
                 rejected_by_checks: checked.rejected.len() as i64,
-                tokens_in: response.tokens_in as i64,
-                tokens_out: response.tokens_out as i64,
+                tokens_in,
+                tokens_out,
                 model: response.model.clone(),
                 ..result(TidyStatus::Done, notes.join("; "))
             },
@@ -250,6 +261,12 @@ pub fn give_up_on_turns(
             )
         })
         .map(Some)
+}
+
+/// A rough token count for a source that reports none (a client run): about four bytes
+/// a token, which is close for English and for Chinese in UTF-8 alike.
+fn estimate_tokens(text: &str) -> i64 {
+    text.len().div_ceil(4) as i64
 }
 
 /// Why an answer could not be used, short enough for a run note.
