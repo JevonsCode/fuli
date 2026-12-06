@@ -88,7 +88,8 @@ fn read_one(env: &Env<'_>, kinds: &[HitKind], id: &str) -> ToolResult {
 
 /// One piece in full, when it exists and the caller may see it: a bot reads its own
 /// project's memory, global memory, and its own notes and habits. Knowing an id is not
-/// enough to read another project's or another bot's.
+/// enough to read another project's or another bot's, nor an unfiled turn or workflow
+/// while it works in a project.
 fn read_kind(env: &Env<'_>, kind: HitKind, id: &str) -> Result<Option<Value>, ToolError> {
     let store = env.store;
     let person = env.source.is_person();
@@ -97,6 +98,17 @@ fn read_kind(env: &Env<'_>, kind: HitKind, id: &str) -> Result<Option<Value>, To
     };
     let own_or_shared =
         |bot_id: Option<&str>| person || bot_id.is_none() || bot_id == env.ctx.bot_id();
+    // A raw turn or a workflow tied to no project is merely unfiled, not meant for every
+    // project (search keeps the same rule): a bot working in a project reaches it only
+    // when it is that bot's own.
+    let unfiled_in_reach = |project_id: Option<&str>, bot_id: Option<&str>| match project_id {
+        Some(_) => in_reach(project_id),
+        None => {
+            person
+                || env.ctx.project_id().is_none()
+                || bot_id.is_some_and(|b| Some(b) == env.ctx.bot_id())
+        }
+    };
     match kind {
         HitKind::Knowledge => {
             let Some(found) = store
@@ -129,7 +141,10 @@ fn read_kind(env: &Env<'_>, kind: HitKind, id: &str) -> Result<Option<Value>, To
             .transpose(),
         HitKind::Workflow => store
             .get_workflow(id)?
-            .filter(|w| in_reach(w.project_id.as_deref()) && own_or_shared(w.bot_id.as_deref()))
+            .filter(|w| {
+                unfiled_in_reach(w.project_id.as_deref(), w.bot_id.as_deref())
+                    && own_or_shared(w.bot_id.as_deref())
+            })
             .map(|w| full(&w))
             .transpose(),
         HitKind::BotMemory => store
@@ -140,7 +155,7 @@ fn read_kind(env: &Env<'_>, kind: HitKind, id: &str) -> Result<Option<Value>, To
         HitKind::Episode => {
             let Some(mut turn) = store
                 .get_episode(id)?
-                .filter(|t| in_reach(t.project_id.as_deref()))
+                .filter(|t| unfiled_in_reach(t.project_id.as_deref(), t.bot_id.as_deref()))
             else {
                 return Ok(None);
             };
@@ -351,15 +366,79 @@ mod tests {
     }
 
     #[test]
+    fn an_unfiled_turn_or_workflow_read_by_id_stays_out_of_a_projects_bot_reach() {
+        use fuli_store::WorkflowInput;
+
+        let app = app("recall-unfiled");
+        let (_, mira) = shop_with_mira(&app);
+        let (turn, own_turn, workflow, own_workflow) = {
+            let store = app.store();
+            let turn = |session: &str, bot: Option<&str>| {
+                let turn = store
+                    .begin_episode(&EpisodeStart {
+                        client_id: "dsh".into(),
+                        session_id: session.into(),
+                        bot_id: bot.map(str::to_string),
+                        prompt: "where do the invoices live".into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                store
+                    .finish_episode("dsh", session, "In the drawer.", &[], None)
+                    .unwrap();
+                turn.id
+            };
+            let workflow = |bot: Option<&str>| {
+                store
+                    .save_workflow(&WorkflowInput {
+                        bot_id: bot.map(str::to_string),
+                        title: "File the invoices".into(),
+                        steps: vec!["open the drawer".into()],
+                        ..Default::default()
+                    })
+                    .unwrap()
+                    .id
+            };
+            (
+                turn("u1", None),
+                turn("u2", Some(&mira)),
+                workflow(None),
+                workflow(Some(&mira)),
+            )
+        };
+        for id in [&turn, &workflow] {
+            let (code, _) = bot_call(&app, TOOL_RECALL, json!({"id": id})).unwrap_err();
+            assert_eq!(code, "not_found", "{id} is unfiled, not the Shop's");
+            assert!(window_call(&app, TOOL_RECALL, json!({"id": id})).is_ok());
+            // A bot working in no project reaches it, as search lets it.
+            let outside = call_as(
+                &app,
+                "mcp",
+                "dsh",
+                None,
+                "/elsewhere",
+                TOOL_RECALL,
+                json!({"id": id}),
+            );
+            assert!(outside.is_ok(), "{outside:?}");
+        }
+        // The bot's own turn and its own workflow stay its own.
+        for id in [&own_turn, &own_workflow] {
+            assert!(bot_call(&app, TOOL_RECALL, json!({"id": id})).is_ok());
+        }
+    }
+
+    #[test]
     fn a_long_turn_read_by_id_comes_as_its_start_and_end_with_the_cut_marked_and_no_secret() {
         let app = app("recall-long");
-        shop_with_mira(&app);
+        let (shop, _) = shop_with_mira(&app);
         let turn = {
             let store = app.store();
             let turn = store
                 .begin_episode(&EpisodeStart {
                     client_id: "codex".into(),
                     session_id: "s1".into(),
+                    project_id: Some(shop),
                     prompt: "use ghp_abcdefghijklmnopqrstuvwxyz0123456789 to push".into(),
                     ..Default::default()
                 })
