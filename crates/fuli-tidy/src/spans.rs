@@ -28,6 +28,9 @@ pub struct Span {
     pub episode_id: String,
     pub speaker: Speaker,
     pub text: String,
+    /// Characters of the same message left out just before this piece, because the
+    /// message was too long; 0 when nothing was.
+    pub skipped_before: usize,
 }
 
 impl Span {
@@ -44,6 +47,9 @@ pub struct SpanLimits {
     pub max_span_chars: usize,
     /// A bot's reply is mostly work output; only its beginning is shown.
     pub max_reply_chars_per_turn: usize,
+    /// A longer prompt (a pasted log, say) keeps its start and its end and the middle is
+    /// left out, so one paste cannot use up the whole run or be read only in part.
+    pub max_prompt_chars_per_turn: usize,
     /// Turns that do not fit wait for the next run.
     pub max_total_chars: usize,
 }
@@ -53,6 +59,7 @@ impl Default for SpanLimits {
         Self {
             max_span_chars: 600,
             max_reply_chars_per_turn: 1500,
+            max_prompt_chars_per_turn: 2500,
             max_total_chars: 24_000,
         }
     }
@@ -64,6 +71,8 @@ pub struct SpanSheet {
     pub spans: Vec<Span>,
     /// Turns that made it onto the sheet, in order. The cursor moves to the last one.
     pub episode_ids: Vec<String>,
+    /// The day each of those turns started (`2026-12-01`), in the same order.
+    pub turn_days: Vec<String>,
     /// Turns that did not fit and wait for the next run.
     pub left_out: usize,
 }
@@ -96,7 +105,22 @@ impl SpanSheet {
             if span.episode_id != current {
                 current = &span.episode_id;
                 turn += 1;
-                out.push_str(&format!("--- turn {turn} ---\n"));
+                let day = self
+                    .episode_ids
+                    .iter()
+                    .position(|id| id == current)
+                    .and_then(|at| self.turn_days.get(at))
+                    .filter(|day| !day.is_empty());
+                match day {
+                    Some(day) => out.push_str(&format!("--- turn {turn}, {day} ---\n")),
+                    None => out.push_str(&format!("--- turn {turn} ---\n")),
+                }
+            }
+            if span.skipped_before > 0 {
+                out.push_str(&format!(
+                    "(… {} characters left out …)\n",
+                    span.skipped_before
+                ));
             }
             let flat = span.text.split_whitespace().collect::<Vec<_>>().join(" ");
             let flat = redact_secrets(&flat);
@@ -117,23 +141,31 @@ pub fn number_spans(episodes: &[Episode], limits: &SpanLimits) -> SpanSheet {
     let mut sheet = SpanSheet::default();
     let mut used = 0usize;
     for (position, episode) in episodes.iter().enumerate() {
-        let mut pieces: Vec<(Speaker, &str)> = split_pieces(&episode.prompt, limits.max_span_chars)
+        let (head, tail, skipped) =
+            keep_both_ends(&episode.prompt, limits.max_prompt_chars_per_turn);
+        let mut pieces: Vec<(Speaker, &str, usize)> = split_pieces(head, limits.max_span_chars)
             .into_iter()
-            .map(|p| (Speaker::Person, p))
+            .map(|p| (Speaker::Person, p, 0))
             .collect();
+        for (n, piece) in split_pieces(tail, limits.max_span_chars)
+            .into_iter()
+            .enumerate()
+        {
+            pieces.push((Speaker::Person, piece, if n == 0 { skipped } else { 0 }));
+        }
         let reply_head = head_chars(&episode.reply, limits.max_reply_chars_per_turn);
         pieces.extend(
             split_pieces(reply_head, limits.max_span_chars)
                 .into_iter()
-                .map(|p| (Speaker::Bot, p)),
+                .map(|p| (Speaker::Bot, p, 0)),
         );
-        let size: usize = pieces.iter().map(|(_, p)| p.chars().count()).sum();
+        let size: usize = pieces.iter().map(|(_, p, _)| p.chars().count()).sum();
         let first = sheet.episode_ids.is_empty();
         if !first && used + size > limits.max_total_chars {
             sheet.left_out = episodes.len() - position;
             break;
         }
-        for (speaker, piece) in pieces {
+        for (speaker, piece, skipped_before) in pieces {
             let len = piece.chars().count();
             if used + len > limits.max_total_chars && !sheet.spans.is_empty() {
                 break;
@@ -144,11 +176,33 @@ pub fn number_spans(episodes: &[Episode], limits: &SpanLimits) -> SpanSheet {
                 episode_id: episode.id.clone(),
                 speaker,
                 text: piece.to_string(),
+                skipped_before,
             });
         }
         sheet.episode_ids.push(episode.id.clone());
+        let started = episode.started_at.trim();
+        sheet
+            .turn_days
+            .push(started.get(..10).unwrap_or(started).to_string());
     }
     sheet
+}
+
+/// A text longer than `max_chars` as its start (four fifths) and its end (one fifth),
+/// with how many characters were left out between them. A shorter text, or a limit of
+/// 0, comes back whole with an empty end.
+fn keep_both_ends(text: &str, max_chars: usize) -> (&str, &str, usize) {
+    let total = text.chars().count();
+    if max_chars == 0 || total <= max_chars {
+        return (text, "", 0);
+    }
+    let tail_chars = max_chars / 5;
+    let head = head_chars(text, max_chars - tail_chars);
+    let tail_start = text
+        .char_indices()
+        .nth(total - tail_chars)
+        .map_or(text.len(), |(byte, _)| byte);
+    (head, &text[tail_start..], total - max_chars)
 }
 
 /// The first `max_chars` characters of `text`, cut on a character boundary.
@@ -289,6 +343,7 @@ pub(crate) mod tests {
         let limits = SpanLimits {
             max_span_chars: 50,
             max_reply_chars_per_turn: 120,
+            max_prompt_chars_per_turn: 10_000,
             max_total_chars: 10_000,
         };
         let sheet = number_spans(&[episode("e1", &long, &long)], &limits);
@@ -316,6 +371,7 @@ pub(crate) mod tests {
         let limits = SpanLimits {
             max_span_chars: 20,
             max_reply_chars_per_turn: 20,
+            max_prompt_chars_per_turn: 1000,
             max_total_chars: 30,
         };
         let eps = vec![
@@ -331,6 +387,37 @@ pub(crate) mod tests {
         let sheet = number_spans(&huge, &limits);
         assert_eq!(sheet.episode_ids, vec!["e1"]);
         assert!(!sheet.is_empty());
+    }
+
+    #[test]
+    fn a_huge_paste_keeps_its_start_and_end_and_says_what_was_left_out() {
+        let paste = format!("开头说明。\n{}\n结尾的要求。", "日志行".repeat(5000));
+        let eps = vec![
+            episode("e1", &paste, "好"),
+            episode("e2", "下一轮还在", "嗯"),
+        ];
+        let sheet = number_spans(&eps, &SpanLimits::default());
+        assert_eq!(
+            sheet.episode_ids,
+            vec!["e1", "e2"],
+            "the paste no longer crowds out the next turn"
+        );
+        let person: Vec<&Span> = sheet
+            .spans
+            .iter()
+            .filter(|s| s.episode_id == "e1" && s.speaker == Speaker::Person)
+            .collect();
+        let kept: usize = person.iter().map(|s| s.text.chars().count()).sum();
+        assert!(kept <= 2500);
+        assert!(person[0].text.starts_with("开头说明。"));
+        assert!(person.last().unwrap().text.ends_with("结尾的要求。"));
+        let skipped: usize = person.iter().map(|s| s.skipped_before).sum();
+        assert_eq!(skipped, paste.chars().count() - 2500);
+        for span in &person {
+            assert!(paste.contains(&span.text), "still the original words");
+        }
+        let text = sheet.render();
+        assert!(text.contains(&format!("(… {skipped} characters left out …)\n")));
     }
 
     #[test]
@@ -357,7 +444,7 @@ pub(crate) mod tests {
         let text = number_spans(&eps, &SpanLimits::default()).render();
         assert_eq!(
             text,
-            "--- turn 1 ---\n[S1] person: 第一行 第二行\n[S2] bot: 好\n--- turn 2 ---\n[S3] person: 下一轮\n"
+            "--- turn 1, 2026-12-05 ---\n[S1] person: 第一行 第二行\n[S2] bot: 好\n--- turn 2, 2026-12-05 ---\n[S3] person: 下一轮\n"
         );
     }
 }

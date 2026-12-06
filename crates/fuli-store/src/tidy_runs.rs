@@ -94,6 +94,19 @@ impl Store {
             .ok_or_else(|| not_found("tidy run", id))
     }
 
+    /// Closes runs still marked running that started before `started_before`: the service
+    /// stopped in the middle of them. They end as failed, so the run history says so and
+    /// they no longer look busy. Returns how many were closed.
+    pub fn fail_stale_tidy_runs(&self, started_before: &str) -> StoreResult<usize> {
+        let changed = self.conn.execute(
+            "UPDATE tidy_runs SET status = 'failed', ended_at = ?2,
+                 note = 'stopped before it finished (the service was closed)'
+             WHERE status = 'running' AND started_at < ?1",
+            params![started_before, now_rfc3339()],
+        )?;
+        Ok(changed)
+    }
+
     pub fn get_tidy_run(&self, id: &str) -> StoreResult<Option<TidyRun>> {
         self.conn
             .query_row(
@@ -171,6 +184,28 @@ mod tests {
             s.finish_tidy_run("missing", &missing),
             Err(StoreError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn a_run_left_running_by_a_stop_is_closed_as_failed_and_a_fresh_one_is_left_alone() {
+        let s = store();
+        let stale = s.start_tidy_run(ModelSourceKind::ApiKey, "x", "").unwrap();
+        s.conn
+            .execute(
+                "UPDATE tidy_runs SET started_at = '2026-12-01T00:00:00Z' WHERE id = ?1",
+                [&stale.id],
+            )
+            .unwrap();
+        let fresh = s.start_tidy_run(ModelSourceKind::ApiKey, "x", "").unwrap();
+        assert_eq!(s.fail_stale_tidy_runs("2026-12-02T00:00:00Z").unwrap(), 1);
+        let closed = s.get_tidy_run(&stale.id).unwrap().unwrap();
+        assert_eq!(closed.status, TidyStatus::Failed);
+        assert!(closed.note.contains("stopped before it finished"));
+        assert!(!closed.ended_at.is_empty());
+        assert_eq!(
+            s.get_tidy_run(&fresh.id).unwrap().unwrap().status,
+            TidyStatus::Running
+        );
     }
 
     fn done_counts() -> TidyRunResult {

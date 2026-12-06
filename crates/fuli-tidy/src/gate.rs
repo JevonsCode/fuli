@@ -16,7 +16,8 @@ pub struct TidyCaps {
     pub max_runs_per_day: usize,
     /// Turns read in one run; the rest wait for the next.
     pub max_turns_per_run: usize,
-    /// A run that takes longer is stopped.
+    /// Each request to the model gives up after this long. One run makes one request, or
+    /// two when an endpoint refuses the first answer format.
     pub timeout_secs: u64,
 }
 
@@ -126,11 +127,6 @@ pub fn should_run(inputs: &GateInputs, caps: &TidyCaps) -> Gate {
     Gate::Run
 }
 
-/// When to stop trying after a rate limit: a full day, whatever the provider hinted.
-pub fn rate_limit_backoff_until(now: &str) -> String {
-    (parse(now).unwrap_or_else(Utc::now) + Duration::hours(24)).to_rfc3339()
-}
-
 fn parse(raw: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw.trim())
         .ok()
@@ -238,11 +234,5 @@ mod tests {
             manual(|i| i.waiting_turns = 0),
             Gate::Wait(WaitReason::NothingNew)
         );
-    }
-
-    #[test]
-    fn a_rate_limit_stops_tidying_for_a_day() {
-        let until = rate_limit_backoff_until(NOW);
-        assert_eq!(parse(&until), parse("2026-12-06T12:00:00Z"));
     }
 }

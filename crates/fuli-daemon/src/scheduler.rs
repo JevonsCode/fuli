@@ -12,9 +12,12 @@ use serde_json::json;
 
 use fuli_domain::{CallSource, TidyStatus, now_rfc3339, rfc3339_hours_ago};
 use fuli_ipc::TraceCtx;
-use fuli_llm::next_attempt_after;
+use fuli_llm::{LlmError, is_source_trouble, next_attempt_after};
 use fuli_store::{Store, StoreResult};
-use fuli_tidy::{Gate, GateInputs, TidyError, WaitReason, should_run, tidy_project};
+use fuli_tidy::{
+    Gate, GateInputs, TidyError, TidySettings, WaitReason, give_up_on_turns, should_run,
+    tidy_project,
+};
 
 use crate::app::App;
 use crate::calls::{self, CallNote};
@@ -24,8 +27,14 @@ use crate::{settings, source_sync, spool_pickup};
 
 /// How often the thread looks when nobody asked.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
-/// Failed runs in a row, kept so each wait is longer than the last.
+/// Failed runs in a row because of the source, kept so each wait is longer than the last.
 const FAILURES_KEY: &str = "tidy.failures";
+/// Failed runs in a row on one project's oldest turns; the project id (or `none`) follows.
+const PROJECT_FAILURES_PREFIX: &str = "tidy.failures.";
+/// After this many failures in a row on one project's turns, those turns are skipped.
+const GIVE_UP_AFTER: u32 = 3;
+/// A run still marked running after this many timeouts was cut off by a stop.
+const STALE_AFTER_TIMEOUTS: u64 = 4;
 /// Handled-event ids older than this are dropped.
 const SEEN_EVENTS_KEPT_HOURS: i64 = 7 * 24;
 
@@ -70,6 +79,11 @@ pub fn tidy_due(
         return Ok(Vec::new());
     }
     let tidy = settings::tidy_settings(store)?;
+    let stale_secs = tidy.caps.timeout_secs.saturating_mul(STALE_AFTER_TIMEOUTS);
+    let stale_before = (Utc::now()
+        - chrono::Duration::seconds(i64::try_from(stale_secs).unwrap_or(i64::MAX / 1000)))
+    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    store.fail_stale_tidy_runs(&stale_before)?;
     let picked = pick(store)?;
     let day_ago = rfc3339_hours_ago(24);
     let mut runs_last_24h = store
@@ -109,10 +123,21 @@ pub fn tidy_due(
 
         let started = Instant::now();
         let project_id = batch.project_id.as_deref();
-        let run = tidy_project(store, picked.model.as_ref(), picked.kind, project_id, &tidy);
+        let failures_key = project_failures_key(project_id);
+        let earlier_failures = count(store, &failures_key)?;
+        let batch_settings = smaller_after_failures(&tidy, earlier_failures);
+        let run = tidy_project(
+            store,
+            picked.model.as_ref(),
+            picked.kind,
+            project_id,
+            &batch_settings,
+        );
+        let mut source_trouble = false;
         let outcome = match run {
             Ok(Some(done)) => {
                 store.delete_setting(FAILURES_KEY)?;
+                store.delete_setting(&failures_key)?;
                 store.delete_setting(settings::TIDY_BACKOFF_UNTIL)?;
                 runs_last_24h += 1;
                 BatchOutcome::Ran {
@@ -124,36 +149,74 @@ pub fn tidy_due(
             }
             Ok(None) => BatchOutcome::Waited(WaitReason::NothingNew),
             Err(TidyError::Store(err)) => return Err(err),
-            Err(TidyError::Model(err)) => {
-                let failures = settings::text(store, FAILURES_KEY)?
-                    .parse::<u32>()
-                    .unwrap_or(0)
-                    + 1;
-                let wait = next_attempt_after(failures, &err);
-                let until = Utc::now()
-                    + chrono::Duration::from_std(wait)
-                        .unwrap_or_else(|_| chrono::Duration::days(365));
-                store.set_setting(FAILURES_KEY, &failures.to_string())?;
-                store.set_setting(
-                    settings::TIDY_BACKOFF_UNTIL,
-                    &until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                )?;
+            Err(TidyError::Model(err)) if is_source_trouble(&err) => {
+                runs_last_24h += 1;
+                source_trouble = true;
+                back_off(store, &err)?;
                 BatchOutcome::Failed(err.to_string())
+            }
+            Err(TidyError::Model(err)) => {
+                runs_last_24h += 1;
+                let failures = earlier_failures + 1;
+                if failures < GIVE_UP_AFTER {
+                    store.set_setting(&failures_key, &failures.to_string())?;
+                    BatchOutcome::Failed(err.to_string())
+                } else {
+                    store.delete_setting(&failures_key)?;
+                    let why = err.to_string();
+                    give_up_on_turns(
+                        store,
+                        picked.kind,
+                        &picked.model.name(),
+                        project_id,
+                        &batch_settings,
+                        &why,
+                    )?;
+                    BatchOutcome::Failed(format!("{why}; these turns were skipped"))
+                }
             }
         };
         log_run(store, &picked.model.name(), project_id, &outcome, started);
-        let failed = matches!(outcome, BatchOutcome::Failed(_));
         results.push(BatchResult {
             project_id: batch.project_id,
             outcome,
         });
-        if failed {
+        if source_trouble {
             // The source is in trouble; asking it again for the next project only makes
-            // the wait longer.
+            // the wait longer. Trouble with one batch does not stop the others.
             break;
         }
     }
     Ok(results)
+}
+
+/// Starts or lengthens the wait for every project after the source failed.
+fn back_off(store: &Store, err: &LlmError) -> StoreResult<()> {
+    let failures = count(store, FAILURES_KEY)? + 1;
+    let wait = next_attempt_after(failures, err);
+    let until = Utc::now()
+        + chrono::Duration::from_std(wait).unwrap_or_else(|_| chrono::Duration::days(365));
+    store.set_setting(FAILURES_KEY, &failures.to_string())?;
+    store.set_setting(
+        settings::TIDY_BACKOFF_UNTIL,
+        &until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    )
+}
+
+fn project_failures_key(project_id: Option<&str>) -> String {
+    format!("{PROJECT_FAILURES_PREFIX}{}", project_id.unwrap_or("none"))
+}
+
+fn count(store: &Store, key: &str) -> StoreResult<u32> {
+    Ok(settings::text(store, key)?.parse().unwrap_or(0))
+}
+
+/// After a failed try on a project's turns, the next try reads half as many, so one
+/// over-long or confusing turn has less company and the rest get a chance.
+fn smaller_after_failures(tidy: &TidySettings, failures: u32) -> TidySettings {
+    let mut smaller = tidy.clone();
+    smaller.caps.max_turns_per_run = (tidy.caps.max_turns_per_run >> failures.min(16)).max(1);
+    smaller
 }
 
 fn log_run(
@@ -369,6 +432,110 @@ mod tests {
             second[0].outcome,
             BatchOutcome::Waited(WaitReason::BackingOff)
         );
+    }
+
+    /// Gives an unusable answer for the project named `Broken` and an empty one otherwise,
+    /// and remembers how many turns each request carried.
+    struct PickyModel {
+        turns_shown: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    }
+
+    impl DecisionModel for PickyModel {
+        fn name(&self) -> String {
+            "picky-model".into()
+        }
+        fn decide(&self, req: &DecisionRequest) -> Result<DecisionResponse, LlmError> {
+            if req.user.contains("PROJECT: Broken") {
+                self.turns_shown
+                    .borrow_mut()
+                    .push(req.user.matches("--- turn").count());
+                return Err(LlmError::BadOutput("cut off".into()));
+            }
+            Ok(DecisionResponse {
+                json: json!({ "ops": [] }),
+                model: "picky-model".into(),
+                tokens_in: 1,
+                tokens_out: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn a_bad_batch_counts_against_its_project_only_and_is_skipped_on_the_third_failure() {
+        let store = Store::open_in_memory().unwrap();
+        let broken = store.create_project("Broken", "").unwrap();
+        for n in 0..4 {
+            record_turn(&store, &broken.id, n);
+        }
+        store
+            .set_setting(settings::TIDY_MAX_TURNS_PER_RUN, "4")
+            .unwrap();
+        let turns_shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let shown = turns_shown.clone();
+        let picky = move |_: &Store| {
+            Ok(Some(Picked {
+                kind: ModelSourceKind::ApiKey,
+                model: Box::new(PickyModel {
+                    turns_shown: shown.clone(),
+                }),
+            }))
+        };
+
+        let first = tidy_due(&store, &picky, true).unwrap();
+        assert!(matches!(first[0].outcome, BatchOutcome::Failed(_)));
+        assert!(
+            settings::text(&store, settings::TIDY_BACKOFF_UNTIL)
+                .unwrap()
+                .is_empty(),
+            "a bad answer is no reason to stop tidying everything"
+        );
+
+        // Another project still gets its turn in the same round.
+        let fine = store.create_project("Fine", "").unwrap();
+        record_turn(&store, &fine.id, 9);
+        let second = tidy_due(&store, &picky, true).unwrap();
+        assert_eq!(second.len(), 2);
+        let of = |id: &str| {
+            second
+                .iter()
+                .find(|r| r.project_id.as_deref() == Some(id))
+                .map(|r| r.outcome.clone())
+                .unwrap()
+        };
+        assert!(matches!(of(&broken.id), BatchOutcome::Failed(_)));
+        assert!(matches!(of(&fine.id), BatchOutcome::Ran { .. }));
+
+        let third = tidy_due(&store, &picky, true).unwrap();
+        let BatchOutcome::Failed(why) = &third[0].outcome else {
+            panic!("{:?}", third[0].outcome);
+        };
+        assert!(why.contains("skipped"), "{why}");
+        assert_eq!(
+            *turns_shown.borrow(),
+            vec![4, 2, 1],
+            "each try reads half as many turns"
+        );
+        // Only the turn of the last try is given up on; it shows as a failed run.
+        assert_eq!(
+            store.episodes_waiting(Some(&broken.id), 10).unwrap().len(),
+            3
+        );
+        let last = store.last_tidy_run().unwrap().unwrap();
+        assert_eq!(last.status, TidyStatus::Failed);
+        assert_eq!(last.episodes_seen, 1);
+        assert!(last.note.contains("skipped 1 turns"), "{}", last.note);
+        assert!(
+            settings::text(&store, &format!("tidy.failures.{}", broken.id))
+                .unwrap()
+                .is_empty()
+        );
+        let fourth = tidy_due(&store, &picky, true).unwrap();
+        assert_eq!(
+            *turns_shown.borrow(),
+            vec![4, 2, 1, 3],
+            "a fresh start with what is left"
+        );
+        assert!(matches!(fourth[0].outcome, BatchOutcome::Failed(_)));
     }
 
     #[test]

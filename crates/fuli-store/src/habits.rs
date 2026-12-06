@@ -73,10 +73,16 @@ impl Default for HabitInput {
     }
 }
 
+/// A habit key as stored: trimmed and lower-cased, so `Reply.Style` and `reply.style`
+/// name the same habit wherever it was saved from.
+fn habit_key(raw: &str) -> String {
+    raw.trim().to_lowercase()
+}
+
 impl Store {
     /// Adds a habit, or rewrites one (raising its revision).
     pub fn save_habit(&self, input: &HabitInput) -> StoreResult<Habit> {
-        let key = require_text("habit key", &input.key)?;
+        let key = habit_key(&require_text("habit key", &input.key)?);
         let content = require_text("habit content", &input.content)?;
         let scope_id = match input.scope {
             HabitScope::Global => String::new(),
@@ -243,15 +249,16 @@ impl Store {
         ))
     }
 
-    /// How many distinct projects have an in-effect habit with this key. Used to propose
-    /// lifting a project habit to global.
+    /// How many distinct projects have an in-effect habit with this key, however its
+    /// letters are cased. Used to propose lifting a project habit to global.
     pub fn habit_project_spread(&self, key: &str) -> StoreResult<usize> {
         let n: i64 = self.conn.query_row(
             &format!(
                 "SELECT COUNT(DISTINCT scope_id) FROM habits
-                 WHERE scope = 'project' AND key = ?1 AND status = 'active' AND authority IN {HUMAN_AUTHORITIES}"
+                 WHERE scope = 'project' AND lower(trim(key)) = ?1 AND status = 'active'
+                   AND authority IN {HUMAN_AUTHORITIES}"
             ),
-            [key.trim()],
+            [habit_key(key)],
             |r| r.get(0),
         )?;
         Ok(n as usize)
@@ -487,6 +494,20 @@ mod tests {
             .unwrap();
         assert_eq!(s.habit_project_spread("commit.style").unwrap(), 2);
         assert_eq!(s.habit_project_spread("other").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_key_is_kept_trimmed_and_lower_cased_so_spellings_count_as_one() {
+        let s = store();
+        let a = project(&s, "A");
+        let b = project(&s, "B");
+        let saved = s
+            .save_habit(&habit(HabitScope::Project, &a.id, " Reply.Style ", "short"))
+            .unwrap();
+        assert_eq!(saved.key, "reply.style");
+        s.save_habit(&habit(HabitScope::Project, &b.id, "reply.style", "short"))
+            .unwrap();
+        assert_eq!(s.habit_project_spread("REPLY.STYLE").unwrap(), 2);
     }
 
     #[test]

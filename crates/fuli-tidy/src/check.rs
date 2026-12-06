@@ -165,7 +165,25 @@ fn check_one(
         }
         ProposalOp::RetireKnowledge => {
             let known = target(Some(TargetKind::Knowledge))?;
-            (json!({"target_id": known.id}), known.is_global)
+            // The piece that now holds what this one said, when several are folded into one.
+            let other = raw.other_id.trim();
+            let replaced_by = match other {
+                "" => None,
+                _ => Some(
+                    existing
+                        .iter()
+                        .find(|m| {
+                            m.id == other && m.id != known.id && m.kind == TargetKind::Knowledge
+                        })
+                        .ok_or_else(|| {
+                            format!("names `{other}` as the replacement, which is not other known knowledge")
+                        })?,
+                ),
+            };
+            (
+                json!({"target_id": known.id, "replaced_by": replaced_by.map(|m| m.id.as_str())}),
+                known.is_global,
+            )
         }
         ProposalOp::AddHabit => {
             let class = match raw.habit_class.trim() {
@@ -189,7 +207,6 @@ fn check_one(
                     "key": key,
                     "content": body,
                     "rationale": raw.reason.trim(),
-                    "work_kinds": clean_list(&raw.work_kinds, 6),
                     "occasion": raw.occasion.trim(),
                 }),
                 wants_global,
@@ -264,8 +281,9 @@ fn cite<'a>(raw: &RawOp, sheet: &'a SpanSheet) -> Vec<&'a Span> {
 /// Re-checks the claimed basis against the cited words.
 ///
 /// `stated` holds only when the excerpt really appears in a cited piece (for a habit: in a
-/// piece the person said). Otherwise the claim falls to `repeated` when the pieces come
-/// from at least two turns, and to `inferred` when not.
+/// piece the person said); a misquoted `stated` falls to `inferred`, because a quote that
+/// does not check out proves nothing. Only a claimed `repeated` may stay `repeated`, and
+/// only when the pieces come from at least two turns.
 fn settle_basis(raw: &RawOp, op: ProposalOp, cited: &[&Span]) -> (EvidenceBasis, Option<String>) {
     let claimed = EvidenceBasis::parse(raw.basis.trim()).unwrap_or(EvidenceBasis::Inferred);
     let turns: HashSet<&str> = cited.iter().map(|s| s.episode_id.as_str()).collect();
@@ -284,9 +302,7 @@ fn settle_basis(raw: &RawOp, op: ProposalOp, cited: &[&Span]) -> (EvidenceBasis,
 
     let settled = match claimed {
         EvidenceBasis::Stated if carried => EvidenceBasis::Stated,
-        EvidenceBasis::Stated | EvidenceBasis::Repeated if turns.len() >= 2 => {
-            EvidenceBasis::Repeated
-        }
+        EvidenceBasis::Repeated if turns.len() >= 2 => EvidenceBasis::Repeated,
         _ => EvidenceBasis::Inferred,
     };
     let note = (settled != claimed).then(|| {
@@ -337,20 +353,20 @@ fn clean_list(items: &[String], max: usize) -> Vec<String> {
 }
 
 /// Two operations with the same key say the same thing.
-fn dedupe_key(op: &CheckedOp) -> String {
-    let pick = |name: &str| {
-        op.payload[name]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_lowercase()
-    };
-    let subject = match op.op {
-        ProposalOp::AddHabit => pick("key"),
+pub(crate) fn dedupe_key(op: &CheckedOp) -> String {
+    dedupe_key_of(op.op, op.is_global, &op.payload)
+}
+
+/// The same key for a stored proposal, so a new operation can be compared with what the
+/// person already answered.
+pub(crate) fn dedupe_key_of(op: ProposalOp, is_global: bool, payload: &Value) -> String {
+    let pick = |name: &str| payload[name].as_str().unwrap_or("").trim().to_lowercase();
+    let subject = match op {
+        ProposalOp::AddHabit | ProposalOp::PromoteHabit => pick("key"),
         ProposalOp::AddKnowledge | ProposalOp::AddWorkflow => pick("title"),
         _ => pick("target_id"),
     };
-    format!("{}|{}|{}", op.op, op.is_global, subject)
+    format!("{op}|{is_global}|{subject}")
 }
 
 impl CheckedOp {
@@ -361,7 +377,15 @@ impl CheckedOp {
 }
 
 /// Whether a checked operation may apply without the person, under their policy.
+///
+/// A hard rule always waits for the person, even when stated: the words in a prompt may
+/// be pasted text or another bot's message, and a rule is pushed into every prompt.
 pub fn decide(op: &CheckedOp, policy: fuli_domain::ApplyPolicy) -> ApplyDecision {
+    let hard_rule = op.op == ProposalOp::AddHabit
+        && op.payload["class"].as_str() == Some(HabitClass::HardRule.as_str());
+    if hard_rule {
+        return ApplyDecision::AskPerson;
+    }
     fuli_domain::decide_apply(
         policy,
         op.op,
@@ -403,6 +427,15 @@ mod tests {
                 is_global: false,
                 title: "测试环境地址".into(),
                 gist: "旧地址".into(),
+                updated: "2026-11-30".into(),
+            },
+            ExistingMemory {
+                id: "k-2".into(),
+                kind: TargetKind::Knowledge,
+                is_global: false,
+                title: "测试环境".into(),
+                gist: "staging 环境".into(),
+                updated: String::new(),
             },
             ExistingMemory {
                 id: "h-1".into(),
@@ -410,6 +443,7 @@ mod tests {
                 is_global: true,
                 title: "release.checks".into(),
                 gist: "发版前不用测试".into(),
+                updated: String::new(),
             },
         ]
     }
@@ -451,6 +485,17 @@ mod tests {
             "发版前一定要先跑端到端测试，以后都这样。"
         );
         assert_eq!(op.quotes[0].episode_id, "e1");
+        // A hard rule reaches every prompt, so it waits for the person even when stated.
+        assert_eq!(
+            decide(op, ApplyPolicy::AutoRoutine),
+            ApplyDecision::AskPerson
+        );
+
+        let mut preference = habit(json!(["S1"]), "发版前一定要先跑端到端测试", "stated");
+        preference["habit_class"] = json!("preference");
+        let checked = run(json!([preference]));
+        let op = &checked.accepted[0];
+        assert_eq!(op.payload["class"], "preference");
         assert_eq!(
             decide(op, ApplyPolicy::AutoRoutine),
             ApplyDecision::ApplyNow
@@ -475,13 +520,13 @@ mod tests {
             ApplyDecision::AskPerson
         );
 
-        // Across two turns it is "repeated": still not applied on its own for a habit.
+        // Across two turns a failed "stated" is still only a guess, not "repeated".
         let checked = run(json!([habit(
             json!(["S2", "S4"]),
             "先跑了端到端测试",
             "stated"
         )]));
-        assert_eq!(checked.accepted[0].basis, EvidenceBasis::Repeated);
+        assert_eq!(checked.accepted[0].basis, EvidenceBasis::Inferred);
         assert_eq!(
             decide(&checked.accepted[0], ApplyPolicy::AutoRoutine),
             ApplyDecision::AskPerson
@@ -527,6 +572,29 @@ mod tests {
             decide(&checked.accepted[0], ApplyPolicy::AutoRoutine),
             ApplyDecision::AskPerson
         );
+    }
+
+    #[test]
+    fn a_misquoted_fact_across_two_turns_is_a_guess_and_only_a_claimed_repeat_stays_repeated() {
+        let fact = |basis: &str| {
+            json!({
+                "op": "add_knowledge", "scope": "project", "kind": "fact", "title": "发版检查",
+                "body": "发版前跑端到端测试", "spans": ["S2", "S4"],
+                "excerpt": "每次都要人工签字", "basis": basis,
+            })
+        };
+        let misquoted = run(json!([fact("stated")]));
+        let op = &misquoted.accepted[0];
+        assert_eq!(op.basis, EvidenceBasis::Inferred);
+        assert!(op.downgraded.as_deref().unwrap().contains("do not say it"));
+        assert_eq!(
+            decide(op, ApplyPolicy::AutoRoutine),
+            ApplyDecision::AskPerson
+        );
+
+        let repeated = run(json!([fact("repeated")]));
+        assert_eq!(repeated.accepted[0].basis, EvidenceBasis::Repeated);
+        assert_eq!(repeated.accepted[0].downgraded, None);
     }
 
     #[test]
@@ -580,6 +648,32 @@ mod tests {
             decide(conflict, ApplyPolicy::AutoRoutine),
             ApplyDecision::AskPerson
         );
+    }
+
+    #[test]
+    fn a_retirement_may_name_the_known_piece_that_replaces_it_and_nothing_else() {
+        let retire = |other: &str| {
+            json!({"op": "retire_knowledge", "target_id": "k-1", "other_id": other,
+                "spans": ["S2"], "basis": "stated", "excerpt": "staging.example.test"})
+        };
+        let checked = run(json!([
+            retire("k-2"),
+            retire(""),
+            retire("k-1"),
+            retire("h-1")
+        ]));
+        assert_eq!(checked.accepted[0].payload["replaced_by"], "k-2");
+        assert!(checked.rejected[0].reason.contains("same as an earlier"));
+        assert!(
+            checked.rejected[1].reason.contains("replacement"),
+            "not itself"
+        );
+        assert!(
+            checked.rejected[2].reason.contains("replacement"),
+            "not a habit"
+        );
+        let alone = run(json!([retire("")]));
+        assert!(alone.accepted[0].payload["replaced_by"].is_null());
     }
 
     #[test]

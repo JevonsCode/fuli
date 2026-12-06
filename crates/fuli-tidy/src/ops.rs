@@ -39,7 +39,7 @@ pub struct RawOp {
     pub habit_class: String,
     pub habit_aspect: String,
     pub habit_key: String,
-    pub work_kinds: Vec<String>,
+    /// When the habit applies, in plain words; empty = always.
     pub occasion: String,
     pub steps: Vec<String>,
     /// Numbers of the pieces this rests on (`S3`).
@@ -81,7 +81,6 @@ pub fn answer_schema() -> Value {
             json!({"type": "string", "enum": ["", "hard_rule", "taste", "personality", "judgment"]}),
         ),
         ("habit_key", text()),
-        ("work_kinds", list()),
         ("occasion", text()),
         ("steps", list()),
         ("spans", list()),
@@ -144,7 +143,7 @@ mod tests {
         assert_eq!(raw.op, "x");
         assert_eq!(raw.reason, "x");
         assert_eq!(raw.spans, vec!["x"]);
-        assert_eq!(required.len(), 18);
+        assert_eq!(required.len(), 17);
         assert_eq!(item["additionalProperties"], false);
         assert_eq!(
             item["properties"].as_object().unwrap().len(),
@@ -161,6 +160,15 @@ mod tests {
             .clone();
         assert!(!ops.contains(&json!("promote_habit")));
         assert!(ops.contains(&json!("add_knowledge")));
+    }
+
+    #[test]
+    fn an_older_answer_with_kinds_of_work_still_reads() {
+        let raw: RawOp = serde_json::from_value(
+            json!({"op": "add_habit", "work_kinds": ["prd"], "occasion": "写需求时"}),
+        )
+        .unwrap();
+        assert_eq!(raw.occasion, "写需求时");
     }
 
     #[test]

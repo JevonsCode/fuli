@@ -19,7 +19,7 @@ pub mod source;
 mod mock_http;
 
 pub use anthropic::AnthropicMessages;
-pub use backoff::{PERMANENT_WAIT, is_permanent, next_attempt_after};
+pub use backoff::{PERMANENT_WAIT, is_permanent, is_source_trouble, next_attempt_after};
 pub use client_backed::{ClientBacked, OneShotRunner};
 pub use endpoint::ModelEndpoint;
 pub use extract::extract_json;

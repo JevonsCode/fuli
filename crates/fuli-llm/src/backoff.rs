@@ -19,6 +19,21 @@ pub fn is_permanent(error: &LlmError) -> bool {
     matches!(error, LlmError::Auth)
 }
 
+/// True when the trouble is the model source itself (credentials, a rate limit, the
+/// network, a service that is down), so asking it again for any other batch would fail
+/// too. False when the trouble may be this one batch: an answer that could not be used,
+/// a call that ran too long, or a request the endpoint refused as too large or malformed.
+pub fn is_source_trouble(error: &LlmError) -> bool {
+    match error {
+        LlmError::Auth
+        | LlmError::RateLimited { .. }
+        | LlmError::Network(_)
+        | LlmError::Unavailable(_) => true,
+        LlmError::Http { status, .. } => !matches!(status, 400 | 413 | 422),
+        LlmError::BadOutput(_) | LlmError::Timeout => false,
+    }
+}
+
 /// How long to wait after `consecutive_failures` failures in a row, the last
 /// of which was `last_error`. Zero failures is treated as one.
 pub fn next_attempt_after(consecutive_failures: u32, last_error: &LlmError) -> Duration {
@@ -52,6 +67,25 @@ mod tests {
             retry_after_secs: None
         }));
         assert!(!is_permanent(&network()));
+    }
+
+    #[test]
+    fn only_trouble_with_the_source_itself_counts_as_source_trouble() {
+        assert!(is_source_trouble(&LlmError::Auth));
+        assert!(is_source_trouble(&network()));
+        assert!(is_source_trouble(&LlmError::Unavailable("x".into())));
+        assert!(is_source_trouble(&LlmError::RateLimited {
+            retry_after_secs: None
+        }));
+        let http = |status| LlmError::Http {
+            status,
+            body_snippet: String::new(),
+        };
+        assert!(is_source_trouble(&http(503)));
+        assert!(!is_source_trouble(&http(400)), "too long a prompt, say");
+        assert!(!is_source_trouble(&http(413)));
+        assert!(!is_source_trouble(&LlmError::BadOutput("x".into())));
+        assert!(!is_source_trouble(&LlmError::Timeout));
     }
 
     #[test]

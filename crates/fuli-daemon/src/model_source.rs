@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use fuli_clients::OneShotRequest;
+use fuli_clients::{ClientError, OneShotRequest};
 use fuli_domain::{ModelSourceKind, paths};
 use fuli_llm::{
-    ClientBacked, ClientCandidate, DecisionModel, ModelEndpoint, NoSourceReason, OneShotRunner,
-    SourceChoice, SourceInputs, pick_source,
+    ClientBacked, ClientCandidate, DecisionModel, LlmError, ModelEndpoint, NoSourceReason,
+    OneShotRunner, SourceChoice, SourceInputs, pick_source,
 };
 use fuli_store::{Store, StoreResult};
 
@@ -18,6 +18,9 @@ use crate::settings;
 
 /// The order clients are tried in when the person named none.
 const CLIENT_ORDER: [&str; 3] = ["codex", "claude-code", "antigravity"];
+/// The model a client tidies with, such as a small, cheap one. Empty: the client's own
+/// default.
+pub const TIDY_CLIENT_MODEL: &str = "tidy.client_model";
 
 /// A model ready to be asked.
 pub struct Picked {
@@ -72,6 +75,7 @@ pub fn build(store: &Store, data_dir: &Path, choice: &SourceChoice) -> StoreResu
                 client_id: id.clone(),
                 cwd: paths::sandbox_dir(data_dir),
                 timeout,
+                model: client_model(store)?,
                 opted_in: opted_in(store, id)?,
             })),
         }),
@@ -92,6 +96,11 @@ pub fn why_none(reason: NoSourceReason) -> &'static str {
             "the installed clients cannot tidy (or need your permission first)"
         }
     }
+}
+
+/// The model the person picked for tidying with a client, if any.
+fn client_model(store: &Store) -> StoreResult<Option<String>> {
+    Ok(Some(settings::text(store, TIDY_CLIENT_MODEL)?).filter(|m| !m.trim().is_empty()))
 }
 
 fn opted_in(store: &Store, client_id: &str) -> StoreResult<bool> {
@@ -116,6 +125,8 @@ pub struct ClientRunner {
     client_id: String,
     cwd: PathBuf,
     timeout: Duration,
+    /// `None`: the client's own default model.
+    model: Option<String>,
     opted_in: bool,
 }
 
@@ -124,22 +135,40 @@ impl OneShotRunner for ClientRunner {
         self.client_id.clone()
     }
 
-    fn run_json(&self, prompt: &str, json_schema: &Value) -> Result<String, String> {
+    fn run_json(&self, prompt: &str, json_schema: &Value) -> Result<String, LlmError> {
         let one_shot = fuli_clients::get(&self.client_id)
             .and_then(|c| c.one_shot())
-            .ok_or_else(|| format!("{} cannot answer a single prompt", self.client_id))?;
-        std::fs::create_dir_all(&self.cwd).map_err(|e| e.to_string())?;
+            .ok_or_else(|| {
+                LlmError::Unavailable(format!("{} cannot answer a single prompt", self.client_id))
+            })?;
+        std::fs::create_dir_all(&self.cwd).map_err(|e| LlmError::Unavailable(e.to_string()))?;
         one_shot
             .one_shot_json(&OneShotRequest {
                 prompt: prompt.to_string(),
                 json_schema: json_schema.clone(),
                 timeout: self.timeout,
-                model: None,
+                model: self.model.clone(),
                 cwd: self.cwd.clone(),
                 opted_in: self.opted_in,
             })
             .map(|out| out.text)
-            .map_err(|e| e.to_string())
+            .map_err(sort_client_error)
+    }
+}
+
+/// Sorts a client's failure the way tidying retries it: trouble with this one batch (it
+/// ran too long, answered without what was asked, or was too long to pass on) is tried
+/// again with fewer turns; anything else means the client cannot be used right now.
+fn sort_client_error(err: ClientError) -> LlmError {
+    match err {
+        ClientError::Timeout { .. } => LlmError::Timeout,
+        ClientError::BadOutput(what) => LlmError::BadOutput(what),
+        ClientError::PromptTooLong { .. } => LlmError::Http {
+            status: 413,
+            body_snippet: err.to_string(),
+        },
+        ClientError::NeedsLogin { .. } => LlmError::Auth,
+        other => LlmError::Unavailable(other.to_string()),
     }
 }
 
@@ -179,6 +208,47 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(picked.kind, ModelSourceKind::ApiKey);
+    }
+
+    #[test]
+    fn a_client_tidies_with_its_own_default_model_unless_the_person_picked_one() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(client_model(&store).unwrap(), None);
+        store.set_setting(TIDY_CLIENT_MODEL, "  ").unwrap();
+        assert_eq!(client_model(&store).unwrap(), None);
+        store.set_setting(TIDY_CLIENT_MODEL, "small-model").unwrap();
+        assert_eq!(
+            client_model(&store).unwrap().as_deref(),
+            Some("small-model")
+        );
+    }
+
+    #[test]
+    fn a_client_failure_about_one_batch_is_told_apart_from_a_client_that_cannot_run() {
+        assert_eq!(
+            sort_client_error(ClientError::Timeout { secs: 120 }),
+            LlmError::Timeout
+        );
+        assert!(matches!(
+            sort_client_error(ClientError::BadOutput("no structured output".into())),
+            LlmError::BadOutput(_)
+        ));
+        assert!(matches!(
+            sort_client_error(ClientError::PromptTooLong { len: 40_000 }),
+            LlmError::Http { status: 413, .. }
+        ));
+        assert_eq!(
+            sort_client_error(ClientError::NeedsLogin {
+                client: "codex".into()
+            }),
+            LlmError::Auth
+        );
+        assert!(matches!(
+            sort_client_error(ClientError::NotInstalled {
+                program: "codex".into()
+            }),
+            LlmError::Unavailable(_)
+        ));
     }
 
     #[test]

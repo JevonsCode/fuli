@@ -180,17 +180,25 @@ fn tidy_runs(env: &Env<'_>, a: &Value) -> ToolResult {
 }
 
 fn tidy_run(env: &Env<'_>, _a: &Value) -> ToolResult {
-    // A person asking again after a failure means "try now".
-    env.store.delete_setting(settings::TIDY_BACKOFF_UNTIL)?;
+    // A person asking again after a failure means "try now". A bot asking does not lift
+    // the wait: it would only spend the person's quota against a source that is failing.
+    let paused_until = Some(settings::text(env.store, settings::TIDY_BACKOFF_UNTIL)?)
+        .filter(|t| !t.is_empty() && !env.source.is_person());
+    if env.source.is_person() {
+        env.store.delete_setting(settings::TIDY_BACKOFF_UNTIL)?;
+    }
     let started = env.app.request_tidy(TidyRequest::RunNow);
+    let note = match (started, &paused_until) {
+        (false, _) => "The background service is not tidying in this mode.".to_string(),
+        (true, Some(until)) => {
+            format!("Tidying is paused after errors until {until}; only the person can lift that.")
+        }
+        (true, None) => {
+            "Tidying started in the background; tidy.status shows the result.".to_string()
+        }
+    };
     Ok(Outcome::noted(
-        json!({
-            "started": started,
-            "note": match started {
-                true => "Tidying started in the background; tidy.status shows the result.",
-                false => "The background service is not tidying in this mode.",
-            },
-        }),
+        json!({ "started": started, "note": note }),
         "tidy asked for",
     ))
 }
@@ -297,6 +305,17 @@ mod tests {
         assert!(status["waiting"].as_array().unwrap().is_empty());
         let asked = window_call(&app, TOOL_MANAGE, json!({"action": "tidy.run"})).unwrap();
         assert_eq!(asked["started"], false, "no background thread in a test");
+
+        // Only the person lifts a wait after errors; a bot's "tidy now" leaves it.
+        let paused =
+            || crate::settings::text(&app.store(), crate::settings::TIDY_BACKOFF_UNTIL).unwrap();
+        app.store()
+            .set_setting(crate::settings::TIDY_BACKOFF_UNTIL, "2999-01-01T00:00:00Z")
+            .unwrap();
+        bot_call(&app, TOOL_MANAGE, json!({"action": "tidy.run"})).unwrap();
+        assert_eq!(paused(), "2999-01-01T00:00:00Z");
+        window_call(&app, TOOL_MANAGE, json!({"action": "tidy.run"})).unwrap();
+        assert!(paused().is_empty());
         assert!(
             window_call(&app, TOOL_MANAGE, json!({"action": "tidy.runs"})).unwrap()["runs"]
                 .as_array()
