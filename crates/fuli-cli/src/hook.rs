@@ -7,7 +7,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use fuli_clients::registry;
+use fuli_clients::registry::{self, ClientHooks};
 use fuli_domain::paths::{is_inside_sandbox, spool_dir};
 use fuli_domain::{new_id, now_rfc3339};
 use fuli_ipc::{IpcRequest, IpcResponse, TraceCtx, send_request_within, spool};
@@ -59,6 +59,25 @@ pub fn run(
         debug(ctx, err, &format!("no hooks for client {:?}", input.client));
         return HookOutcome::NoHooks;
     };
+    let mut added = false;
+    let outcome = deliver(ctx, input, hooks, out, err, &mut added);
+    if !added {
+        // Some clients read every hook's output; they get their word for "nothing".
+        let _ = out.write_all(hooks.render_nothing().as_bytes());
+        let _ = out.flush();
+    }
+    outcome
+}
+
+/// Hands the event to the service and prints what it adds; `added` says whether it did.
+fn deliver(
+    ctx: &Context,
+    input: &HookInput,
+    hooks: &dyn ClientHooks,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    added: &mut bool,
+) -> HookOutcome {
     let mut event = match hooks.parse(input.event, input.payload) {
         Ok(event) => event,
         Err(e) => {
@@ -89,6 +108,7 @@ pub fn run(
             if let Some(text) = inject.filter(|t| !t.trim().is_empty()) {
                 let _ = out.write_all(hooks.render_injection(&text).as_bytes());
                 let _ = out.flush();
+                *added = true;
             }
             HookOutcome::Delivered
         }
@@ -250,6 +270,38 @@ mod tests {
             panic!("not a hook request")
         };
         assert_eq!(event["prompt"], "what did we decide about the pipe?");
+    }
+
+    #[test]
+    fn a_client_that_reads_every_hooks_output_gets_its_word_for_nothing() {
+        let data = TempDir::new("hook-nothing");
+        let ctx = context("hook-nothing", data.path());
+        let payload = serde_json::json!({
+            "conversationId": "c-1",
+            "cwd": "/work/demo",
+            "lastUserInput": "hello",
+            "invocationNum": 0
+        })
+        .to_string();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(
+            &ctx,
+            &input("antigravity", "prompt", &payload),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(outcome, HookOutcome::Spooled);
+        assert_eq!(String::from_utf8(out).unwrap(), "{}");
+        // A payload that cannot be read still answers in the client's own form.
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(
+            &ctx,
+            &input("antigravity", "prompt", "not json"),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(outcome, HookOutcome::BadPayload);
+        assert_eq!(String::from_utf8(out).unwrap(), "{}");
     }
 
     #[test]

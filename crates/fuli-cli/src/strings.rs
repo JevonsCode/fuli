@@ -373,6 +373,18 @@ impl Strings {
                 "OpenCode 下次启动时才会加载 FULI；已打开的 OpenCode 需要重启。",
                 "OpenCode loads FULI the next time it starts; restart any OpenCode that is open.",
             ),
+            SetupNote::RestartPi => self.pick(
+                "pi 下次启动时才会加载 FULI；已打开的 pi 里输入 /reload。",
+                "pi loads FULI the next time it starts; type /reload in a pi that is open.",
+            ),
+            SetupNote::AntigravityNewConversation => self.pick(
+                "Antigravity 在新对话里才会用上 FULI 的钩子；已打开的对话不变。",
+                "Antigravity uses FULI's hooks in new conversations; open ones stay as they are.",
+            ),
+            SetupNote::RestartDsh => self.pick(
+                "DSH 下次启动时才会加载 FULI；已打开的 DSH 需要重启。",
+                "DSH loads FULI the next time it starts; restart any DSH that is open.",
+            ),
         }
     }
 

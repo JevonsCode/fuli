@@ -1,15 +1,21 @@
 //! pi (`pi`, the pi coding agent).
 //!
-//! - Wake only: `pi -p --mode json` (`wake.rs`). pi has no permission prompts; read-only is
+//! - Setup (`setup.rs`): FULI's tools in `~/.pi/agent/mcp.json` and a generated extension
+//!   in `~/.pi/agent/extensions` (`extension.ts`). pi has no hook file; an extension is how
+//!   it lets a program see each turn.
+//! - Hooks (`hook.rs`): the extension runs `fuli hook` at the start and the end of a turn,
+//!   so turns are recorded and FULI's lines are added.
+//! - Wake: `pi -p --mode json` (`wake.rs`). pi has no permission prompts; read-only is
 //!   enforced with its tool allowlist.
-//! - No hooks, no MCP setup and no one-shot JSON: no legacy code installed or verified them.
-//! - Sessions live in `~/.pi/agent/sessions` (read by the session finder).
+//! - No one-shot JSON: pi has no flag that holds an answer to a schema.
 
+pub mod hook;
+pub mod setup;
 pub mod wake;
 
 use crate::capabilities::{Capabilities, ClientInfo};
 use crate::live::ProviderAdapter;
-use crate::registry::Client;
+use crate::registry::{Client, ClientHooks, ClientSetup};
 
 pub const ID: &str = "pi";
 
@@ -23,10 +29,10 @@ pub static INFO: ClientInfo = ClientInfo {
     session_env_keys: &[],
     needs_opt_in_for_one_shot: false,
     capabilities: Capabilities {
-        hook_prompt: false,
-        hook_stop: false,
+        hook_prompt: true,
+        hook_stop: true,
         hook_session_start: false,
-        mcp: false,
+        mcp: true,
         streaming: true,
         resume: true,
         read_only: true,
@@ -41,6 +47,12 @@ pub static INFO: ClientInfo = ClientInfo {
 impl Client for Pi {
     fn info(&self) -> &'static ClientInfo {
         &INFO
+    }
+    fn setup(&self) -> Option<&dyn ClientSetup> {
+        Some(self)
+    }
+    fn hooks(&self) -> Option<&dyn ClientHooks> {
+        Some(self)
     }
     fn wake(&self) -> Option<&dyn ProviderAdapter> {
         Some(&wake::PiAdapter)

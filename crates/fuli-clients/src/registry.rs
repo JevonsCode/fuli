@@ -28,6 +28,11 @@ pub trait ClientHooks: Sync {
     /// The exact stdout the client reads as added context for a prompt; empty text prints
     /// nothing.
     fn render_injection(&self, text: &str) -> String;
+    /// What the hook prints when FULI has nothing to add. Empty for most clients; a client
+    /// that reads every hook's stdout as JSON needs an empty object.
+    fn render_nothing(&self) -> &'static str {
+        ""
+    }
 }
 
 /// One client FULI can live in.

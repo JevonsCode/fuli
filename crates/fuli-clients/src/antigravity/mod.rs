@@ -6,26 +6,28 @@
 //! `--disable-slash-commands`, `--model`, `--print-timeout`, `--settings`, and the subcommands
 //! `acp`, `mcp` (add/remove/list/enable/disable), `plugin` and `usage`.
 //!
-//! FULI's tools are installed through its MCP file (`setup.rs`). One-shot JSON is offered
+//! FULI's tools are installed through its MCP file and its hooks through `hooks.json`
+//! (`setup.rs`); the hooks record each turn and add FULI's lines (`hook.rs`). One-shot JSON is offered
 //! (`one_shot.rs`) only after the person opted in: agy has no flag that turns tools off, so a
 //! one-shot run relies on plan mode plus the sandbox.
 //!
 //! Wake is its print mode with the event stream (`wake.rs`): a new conversation, or an
 //! earlier one by `--conversation <id>`; a read-only bot runs in plan mode.
 //!
-//! Not offered, because it is not verified:
-//! - Hooks: no hook mechanism shows in the help.
+//! Not verified:
 //! - The JSON shape of `--output-format json` was not recorded from a real run; the parser
 //!   accepts the fields described in `one_shot.rs` and fails with `BadOutput` otherwise.
 
+pub mod hook;
 pub mod one_shot;
 pub mod setup;
+mod transcript;
 pub mod wake;
 
 use crate::capabilities::{Capabilities, ClientInfo};
 use crate::live::ProviderAdapter;
 use crate::one_shot::OneShot;
-use crate::registry::{Client, ClientSetup};
+use crate::registry::{Client, ClientHooks, ClientSetup};
 
 pub const ID: &str = "antigravity";
 
@@ -39,8 +41,8 @@ pub static INFO: ClientInfo = ClientInfo {
     session_env_keys: &[],
     needs_opt_in_for_one_shot: true,
     capabilities: Capabilities {
-        hook_prompt: false,
-        hook_stop: false,
+        hook_prompt: true,
+        hook_stop: true,
         hook_session_start: false,
         mcp: true,
         streaming: true,
@@ -59,6 +61,9 @@ impl Client for Antigravity {
         &INFO
     }
     fn setup(&self) -> Option<&dyn ClientSetup> {
+        Some(self)
+    }
+    fn hooks(&self) -> Option<&dyn ClientHooks> {
         Some(self)
     }
     fn one_shot(&self) -> Option<&dyn OneShot> {

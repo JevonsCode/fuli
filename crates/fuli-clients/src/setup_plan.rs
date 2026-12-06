@@ -78,6 +78,12 @@ pub enum SetupNote {
     CodexTrustNewHooks,
     /// OpenCode loads the plugin on its next start; an open OpenCode needs a restart.
     RestartOpenCode,
+    /// pi loads the extension on its next start; an open pi needs `/reload`.
+    RestartPi,
+    /// Antigravity reads its hook file when a conversation starts; open ones keep the old one.
+    AntigravityNewConversation,
+    /// DSH reads a profile when it starts; an open DSH needs a restart.
+    RestartDsh,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
