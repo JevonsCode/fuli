@@ -4,8 +4,9 @@
 //! own patch file, `cordis.patch.yml`: a YAML list applied over the shipped layers. DSH's
 //! guide for bringing another tool server is an `insert` of one `@deepseek-ai/dsh-mcp-client`
 //! entry, which is what FULI adds, to every profile that exists. It is added as one marked
-//! block at the end of the file, so the rest of the file keeps its bytes (comments and
-//! `!!js` values included) and removal takes exactly that block out again.
+//! block at the end of the file, written with the file's own line ending, so the rest of the
+//! file keeps its bytes (comments, `!!js` values, CRLF line ends and a missing last line end
+//! included) and removal takes exactly that block out again.
 //!
 //! An entry that patches DSH's own server manager is not used: a patch replaces the
 //! manager's whole server list, so it would drop the servers the person set up there.
@@ -13,6 +14,7 @@
 //! called FULI's tools through it.
 
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::{Dsh, ID};
@@ -45,8 +47,9 @@ fn patch_files(home: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// FULI's block: one inserted tool-server entry, as DSH's own guide writes it.
-fn block(fuli_bin: &str) -> String {
+/// FULI's block: one inserted tool-server entry, as DSH's own guide writes it, with `eol`
+/// ending each line so that it matches the rest of the file.
+fn block(fuli_bin: &str, eol: &str) -> String {
     let quoted = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
     let args: Vec<String> = mcp_args(ID).iter().map(|a| quoted(a)).collect();
     format!(
@@ -65,55 +68,96 @@ fn block(fuli_bin: &str) -> String {
         command = quoted(&normalize_bin(fuli_bin)),
         args = args.join(", "),
     )
+    .replace('\n', eol)
 }
 
-/// The lines of FULI's block in `text`: `(first, one past last)`.
-fn block_lines(lines: &[&str]) -> Option<(usize, usize)> {
-    let first = lines.iter().position(|l| l.starts_with(BLOCK_BEGIN))?;
-    let last = lines[first..]
-        .iter()
-        .position(|l| l.starts_with(BLOCK_END))?;
-    Some((first, first + last + 1))
+/// The line ending the file already uses: that of its first line, or `\n` when it has none.
+fn line_ending_of(text: &str) -> &'static str {
+    match text.find('\n') {
+        Some(i) if text[..i].ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
 }
 
-/// `text` without FULI's block (and without the blank line FULI put before it).
+/// Where FULI's block sits in `text`, in bytes: from the one line end FULI put before it to
+/// past the line end of its last line. That line end before it is taken only when it leaves
+/// a blank line or nothing follows the block, so an entry the person added after the block
+/// never runs into the line above.
+fn block_range(text: &str) -> Option<Range<usize>> {
+    let mut first = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let next = at + line.len();
+        match first {
+            None if line.starts_with(BLOCK_BEGIN) => first = Some(at),
+            Some(start) if line.starts_with(BLOCK_END) => {
+                let before = &text[..start];
+                let eol = if before.ends_with("\r\n") {
+                    2
+                } else {
+                    usize::from(before.ends_with('\n'))
+                };
+                let blank_before = before[..before.len() - eol].ends_with('\n');
+                let last = next == text.len();
+                let gap = if blank_before || last { eol } else { 0 };
+                return Some(start - gap..next);
+            }
+            _ => {}
+        }
+        at = next;
+    }
+    None
+}
+
+/// `text` without FULI's block. Every other byte stays as it was.
 fn without_block(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let Some((first, end)) = block_lines(&lines) else {
-        return text.to_string();
-    };
-    let mut kept: Vec<&str> = lines[..first].to_vec();
-    if kept.last().is_some_and(|l| l.trim().is_empty()) {
-        kept.pop();
+    match block_range(text) {
+        Some(range) => format!("{}{}", &text[..range.start], &text[range.end..]),
+        None => text.to_string(),
     }
-    kept.extend_from_slice(&lines[end..]);
-    if kept.is_empty() {
-        return String::new();
-    }
-    format!("{}\n", kept.join("\n"))
 }
 
-/// `text` with FULI's block as its last entry.
+/// `text` with FULI's block as its last entry. One line end goes before the block: it ends
+/// the person's last line, or leaves a blank line when that line already has its own. Taking
+/// the block out again ([`without_block`]) takes that line end with it, so the file comes
+/// back byte for byte.
 fn with_block(text: &str, fuli_bin: &str) -> String {
     let rest = without_block(text);
-    let gap = if rest.trim().is_empty() { "" } else { "\n" };
-    format!("{rest}{gap}{}", block(fuli_bin))
+    let eol = line_ending_of(&rest);
+    let gap = if rest.is_empty() { "" } else { eol };
+    format!("{rest}{gap}{}", block(fuli_bin, eol))
 }
 
-/// A patch file is a YAML list written one entry under another. A list written inside
-/// square brackets cannot take another entry at its end, so it is left alone.
+/// A patch file is a YAML list written one entry under another, starting at the left edge
+/// (after an optional `---`). A list inside square brackets, an indented list or a mapping
+/// cannot take another `- ` entry at its end, so such a file is left alone.
 fn is_a_plain_list(path: &Path, text: &str) -> Result<(), ClientError> {
     let theirs = without_block(text);
+    let refuse = |line: &str| {
+        Err(ClientError::InvalidConfig {
+            path: path.to_path_buf(),
+            reason: format!("not a list of entries FULI can add to (line: {line})"),
+        })
+    };
+    let mut content = theirs
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+    let first = match content.next() {
+        Some(l) if l.trim_end() == "---" => content.next(),
+        other => other,
+    };
+    if let Some(line) = first
+        && !(line.trim_end() == "-" || line.starts_with("- "))
+    {
+        return refuse(line);
+    }
     let odd = theirs.lines().find(|line| {
         let first = line.chars().next();
         !line.trim().is_empty() && !matches!(first, Some('-' | ' ' | '#' | '\t'))
     });
     match odd {
         None => Ok(()),
-        Some(line) => Err(ClientError::InvalidConfig {
-            path: path.to_path_buf(),
-            reason: format!("not a list of entries FULI can add to (line: {line})"),
-        }),
+        Some(line) => refuse(line),
     }
 }
 
@@ -248,13 +292,108 @@ mod tests {
     }
 
     #[test]
-    fn a_list_written_in_brackets_is_left_alone() {
-        let home = TempDir::new("dsh-brackets");
-        let path = profile(home.path(), "web", "[]\n");
-        assert!(matches!(
-            install_plan(home.path(), "/opt/fuli"),
-            Err(ClientError::InvalidConfig { .. })
-        ));
-        assert_eq!(fs::read_to_string(path).unwrap(), "[]\n");
+    fn install_reinstall_and_removal_keep_every_byte_of_theirs() {
+        let crlf = THEIRS.replace('\n', "\r\n");
+        let cases = [
+            ("lf", THEIRS.to_string()),
+            ("lf-open-end", THEIRS.trim_end().to_string()),
+            ("crlf", crlf.clone()),
+            ("crlf-open-end", crlf.trim_end().to_string()),
+            ("one-line", "- id: llm-pi-ai".to_string()),
+        ];
+        for (name, theirs) in cases {
+            let home = TempDir::new(&format!("dsh-bytes-{name}"));
+            let h = home.path();
+            let path = profile(h, "web", &theirs);
+
+            apply(
+                &install_plan(h, "/opt/fuli").unwrap(),
+                &FakeRunner::default(),
+            )
+            .unwrap();
+            let now = fs::read_to_string(&path).unwrap();
+            assert!(now.starts_with(&theirs), "{name}: {now:?}");
+            assert_eq!(now.matches(BLOCK_BEGIN).count(), 1, "{name}");
+            if theirs.contains("\r\n") {
+                assert_eq!(
+                    now.matches('\n').count(),
+                    now.matches("\r\n").count(),
+                    "{name}: FULI's lines end the way the file's own do: {now:?}"
+                );
+            } else {
+                assert!(!now.contains('\r'), "{name}");
+            }
+
+            // Running it again changes nothing, so status says connected.
+            assert!(install_plan(h, "/opt/fuli").unwrap().is_noop(), "{name}");
+            assert!(!uninstall_plan(h).unwrap().is_noop(), "{name}");
+
+            // A moved program rewrites the block, and removal still gives back theirs.
+            apply(
+                &install_plan(h, "/new/fuli").unwrap(),
+                &FakeRunner::default(),
+            )
+            .unwrap();
+            assert!(install_plan(h, "/new/fuli").unwrap().is_noop(), "{name}");
+            apply(&uninstall_plan(h).unwrap(), &FakeRunner::default()).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), theirs.as_bytes(), "{name}");
+            assert!(uninstall_plan(h).unwrap().is_noop(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_entry_added_after_the_block_stays_on_its_own_line() {
+        let home = TempDir::new("dsh-after");
+        let h = home.path();
+        let path = profile(h, "web", "- id: a");
+        apply(
+            &install_plan(h, "/opt/fuli").unwrap(),
+            &FakeRunner::default(),
+        )
+        .unwrap();
+        let mut now = fs::read_to_string(&path).unwrap();
+        now.push_str("- id: b\n");
+        fs::write(&path, &now).unwrap();
+        apply(&uninstall_plan(h).unwrap(), &FakeRunner::default()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "- id: a\n- id: b\n");
+    }
+
+    #[test]
+    fn only_a_list_that_starts_at_the_left_edge_is_added_to() {
+        for refused in [
+            "[]\n",
+            "  - id: llm-pi-ai\n    config: {}\n",
+            " []\n",
+            "  key: value\n",
+            "# comment\n  - id: x\n",
+            "---\n  - id: x\n",
+            "-id: x\n",
+        ] {
+            let home = TempDir::new("dsh-refused");
+            let path = profile(home.path(), "web", refused);
+            assert!(
+                matches!(
+                    install_plan(home.path(), "/opt/fuli"),
+                    Err(ClientError::InvalidConfig { .. })
+                ),
+                "{refused:?}"
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), refused);
+        }
+        for accepted in [
+            "",
+            "# only a comment\n",
+            "# first a comment\n\n- id: x\n",
+            "---\n- id: x\n",
+            "-\n  id: x\n",
+            "- id: x\r\n  config: {}\r\n",
+        ] {
+            let home = TempDir::new("dsh-accepted");
+            profile(home.path(), "web", accepted);
+            assert!(
+                install_plan(home.path(), "/opt/fuli").is_ok(),
+                "{accepted:?}"
+            );
+        }
     }
 }
