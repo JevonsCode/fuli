@@ -3,7 +3,8 @@
 use serde_json::{Value, json};
 
 use fuli_domain::{
-    HabitScope, HitKind, RECALL_BUDGET_BYTES, RecallScope, TargetKind, redact_secrets,
+    EvidenceStatus, HabitScope, HitKind, RECALL_BUDGET_BYTES, RecallScope, TargetKind,
+    redact_secrets,
 };
 use fuli_search::{DEFAULT_LIMIT, RecallRequest, recall};
 
@@ -58,7 +59,11 @@ pub fn run(env: &Env<'_>) -> ToolResult {
     if let Some(live) = env.live {
         live.add_to(&mut found);
     }
-    let note = format!("{} found, {}", found.hits.len(), found.status);
+    // "found" would only repeat itself; the other statuses are worth the words.
+    let note = match found.status {
+        EvidenceStatus::Found => format!("{} found", found.hits.len()),
+        other => format!("{} found, {other}", found.hits.len()),
+    };
     Ok(Outcome::noted(full(&found)?, note))
 }
 
