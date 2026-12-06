@@ -76,7 +76,7 @@ const HABIT: &str = "发版前一定要先跑端到端测试，以后都这样�
 
 fn stated_habit() -> Value {
     json!({
-        "op": "add_habit", "scope": "project", "habit_class": "hard_rule",
+        "op": "add_habit", "scope": "project", "habit_class": "preference",
         "habit_key": "release.checks", "body": "发版前先跑端到端测试",
         "spans": ["S1"], "excerpt": "发版前一定要先跑端到端测试", "basis": "stated", "reason": "你明确说过",
     })
@@ -179,6 +179,24 @@ fn a_stated_habit_and_a_quoted_fact_take_effect_and_a_guess_waits() {
     .unwrap();
     assert!(again.is_none());
     assert_eq!(model.shown.borrow().len(), 1);
+}
+
+#[test]
+fn a_stated_hard_rule_waits_for_the_person() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s1", Some(&p), HABIT, "好的。");
+    let mut rule = stated_habit();
+    rule["habit_class"] = json!("hard_rule");
+    let outcome = run(&store, &Scripted::answering(json!([rule])), Some(&p));
+    assert!(outcome.applied.is_empty());
+    assert_eq!(outcome.waiting[0].op, ProposalOp::AddHabit);
+    assert!(
+        store
+            .list_habits(Some(HabitScope::Project), Some(&p), None)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
