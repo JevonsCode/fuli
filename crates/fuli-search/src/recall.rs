@@ -13,7 +13,7 @@ use fuli_domain::{
 };
 use fuli_store::{IndexFilter, IndexMatch, Store, StoreResult};
 
-use crate::coverage::{Coverage, term_coverage};
+use crate::coverage::{Coverage, term_coverage, unmentioned};
 
 /// One lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,11 +86,15 @@ pub fn recall(store: &Store, request: &RecallRequest) -> StoreResult<RecallResul
 
     let stored_conflicts = mark_conflicts(store, &mut hits)?;
     let conflicts = mark_habit_conflicts(&habit_conflicts, &mut hits) || stored_conflicts;
+    // Judged on everything the matches hold, before a body is held back for size or cut
+    // short: a piece withheld to save room still answers the question; it is read by id.
+    let coverage = term_coverage(&request.query, &hits);
+    let unmentioned_anywhere = unmentioned(&request.query, &hits);
+    let cut_short = clip_turns(&mut hits);
     drop_weak_bodies(&mut hits);
     let mut bytes = apply_budget(&mut hits, request.budget_bytes);
-
-    // Judged on what the bot is given: every title, and only the bodies still sent.
-    let coverage = term_coverage(&request.query, &hits);
+    // What the bot is given leaves these words out; reading by id may fill them in.
+    let mut not_mentioned = unmentioned(&request.query, &hits);
     if coverage == Coverage::None {
         for hit in hits.iter_mut() {
             hit.body = None;
@@ -98,14 +102,15 @@ pub fn recall(store: &Store, request: &RecallRequest) -> StoreResult<RecallResul
         omitted += hits.len().saturating_sub(MISS_TITLES);
         hits.truncate(MISS_TITLES);
         bytes = 0;
+        not_mentioned.clear();
     }
-    let more_by_title = only_in_titles(&request.query, &hits, &coverage);
+    let more_by_id = worth_reading_by_id(&request.query, &hits, &cut_short, &unmentioned_anywhere);
 
     let (status, note) = judge(&Judged {
         hits: &hits,
         conflicts,
         coverage: &coverage,
-        more_by_title,
+        more_by_id,
         searched_turns: request.scope.wants(HitKind::Episode),
     });
     // Counted only where a bot was handed the words: a title or a miss is not a use, and
@@ -124,7 +129,7 @@ pub fn recall(store: &Store, request: &RecallRequest) -> StoreResult<RecallResul
     };
     Ok(RecallResult {
         status,
-        not_mentioned: coverage.missing().to_vec(),
+        not_mentioned,
         hits,
         omitted,
         bytes,
@@ -184,6 +189,7 @@ fn load(
         review: false,
         conflicts_with: Vec::new(),
         cite: String::new(),
+        aliases: Vec::new(),
     };
     Ok(match found.kind {
         HitKind::Knowledge => {
@@ -194,6 +200,7 @@ fn load(
                 Some(k) => Some(RecallHit {
                     by: authors.name(store, &k.created_by)?,
                     review: k.needs_review,
+                    aliases: k.aliases,
                     ..hit(k.title, k.body, &k.updated_at)
                 }),
                 None => None,
@@ -237,10 +244,8 @@ fn load(
             let prompt = redact_secrets(e.prompt.trim()).into_owned();
             let reply = redact_secrets(e.reply.trim()).into_owned();
             let title = first_chars(&prompt, TURN_TITLE_CHARS);
-            let body = first_chars(
-                &format!("prompt: {prompt}\nreply: {reply}"),
-                EPISODE_BODY_CHARS,
-            );
+            // Whole here, so the question is judged on all of it; clip_turns cuts it.
+            let body = format!("prompt: {prompt}\nreply: {reply}");
             RecallHit {
                 by: e.client_id.clone(),
                 ..hit(title, body, &e.started_at)
@@ -249,6 +254,11 @@ fn load(
         HitKind::SourceDoc => store.get_source_doc(&found.ref_id)?.map(|d| RecallHit {
             cite: d.uri.clone(),
             by: d.author.clone(),
+            // The index also finds a document by its path.
+            aliases: [d.rel_path]
+                .into_iter()
+                .filter(|p| !p.trim().is_empty())
+                .collect(),
             ..hit(d.title, d.body, &d.updated_at)
         }),
     })
@@ -341,21 +351,50 @@ fn apply_budget(hits: &mut [RecallHit], budget_bytes: usize) -> usize {
     used
 }
 
-/// True when some words of the question appear only in titles of pieces sent without
-/// their body: reading those by id is the next step.
-fn only_in_titles(query: &str, hits: &[RecallHit], coverage: &Coverage) -> bool {
-    if *coverage == Coverage::None || hits.iter().all(|h| h.body.is_some()) {
-        return false;
+/// Cuts raw turns down to what one is ever sent. Returns the ids of those cut.
+fn clip_turns(hits: &mut [RecallHit]) -> Vec<String> {
+    let mut cut = Vec::new();
+    for hit in hits.iter_mut().filter(|h| h.kind == HitKind::Episode) {
+        let Some(body) = hit.body.as_deref() else {
+            continue;
+        };
+        if body.chars().count() > EPISODE_BODY_CHARS {
+            hit.body = Some(first_chars(body, EPISODE_BODY_CHARS));
+            cut.push(hit.id.clone());
+        }
+    }
+    cut
+}
+
+/// How many pieces were sent as a title only or cut short, when reading them by id tells
+/// more about the question than the bodies sent do (a word only in a title, or only in
+/// the part held back); 0 when it would not.
+fn worth_reading_by_id(
+    query: &str,
+    hits: &[RecallHit],
+    cut_short: &[String],
+    unmentioned_anywhere: &[String],
+) -> usize {
+    let not_whole = hits
+        .iter()
+        .filter(|h| h.body.is_none() || cut_short.contains(&h.id))
+        .count();
+    if not_whole == 0 {
+        return 0;
     }
     let with_body: Vec<RecallHit> = hits.iter().filter(|h| h.body.is_some()).cloned().collect();
-    with_body.is_empty() || term_coverage(query, &with_body) != *coverage
+    match with_body.is_empty() || unmentioned(query, &with_body) != unmentioned_anywhere {
+        true => not_whole,
+        false => 0,
+    }
 }
 
 struct Judged<'a> {
     hits: &'a [RecallHit],
     conflicts: bool,
     coverage: &'a Coverage,
-    more_by_title: bool,
+    /// Pieces not sent whole that are worth reading by id.
+    more_by_id: usize,
     /// Raw past conversation was part of this lookup.
     searched_turns: bool,
 }
@@ -404,9 +443,11 @@ fn judge(j: &Judged<'_>) -> (EvidenceStatus, String) {
             review.join(", ")
         ));
     }
-    if j.more_by_title {
-        let titles = j.hits.iter().filter(|h| h.body.is_none()).count();
-        notes.push(format!("{titles} more by title: read by id."));
+    if j.more_by_id > 0 {
+        notes.push(format!(
+            "{} more sent as a title or cut short: read by id.",
+            j.more_by_id
+        ));
     }
     (status, notes.join(" "))
 }

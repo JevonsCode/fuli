@@ -410,3 +410,81 @@ fn a_hit_says_when_it_changed_who_wrote_it_and_whether_it_waits_for_checking() {
         result.note
     );
 }
+
+#[test]
+fn a_piece_found_by_its_other_language_name_is_not_called_loosely_related() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    let id = store
+        .save_knowledge(&KnowledgeInput {
+            project_id: Some(p.clone()),
+            title: "发版流程".into(),
+            body: "先跑端到端测试再打 tag".into(),
+            aliases: vec!["release".into(), "release process".into()],
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    let result = recall(
+        &store,
+        &RecallRequest::for_bot("release process", scope(Some(&p), None)),
+    )
+    .unwrap();
+    assert_eq!(result.status, EvidenceStatus::Found, "{}", result.note);
+    assert_eq!(result.hits[0].id, id);
+    assert!(result.hits[0].body.is_some());
+    assert!(result.not_mentioned.is_empty());
+}
+
+#[test]
+fn a_body_held_back_for_size_still_answers_and_points_at_reading_by_id() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    // About 4,500 bytes: over the whole budget, so it is sent as a title only.
+    let body = format!(
+        "{}出了问题先回滚到上一个 tag。",
+        "部署前要检查配置和依赖。".repeat(120)
+    );
+    let id = knowledge(&store, Some(&p), "部署手册", &body);
+    let result = recall(
+        &store,
+        &RecallRequest::for_bot("回滚", scope(Some(&p), None)),
+    )
+    .unwrap();
+    assert_eq!(result.status, EvidenceStatus::Found, "{}", result.note);
+    assert_eq!(result.hits[0].id, id);
+    assert!(result.hits[0].body.is_none(), "too large for the budget");
+    assert!(result.note.contains("read by id"), "{}", result.note);
+    // The bot was not handed the word; the note says where it is.
+    assert_eq!(result.not_mentioned, vec!["回滚".to_string()]);
+}
+
+#[test]
+fn a_turn_is_judged_on_all_of_it_and_sent_cut_short() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    store
+        .begin_episode(&EpisodeStart {
+            client_id: "claude-code".into(),
+            session_id: "s1".into(),
+            project_id: Some(p.clone()),
+            prompt: "说一下部署的事".into(),
+            origin: EpisodeOrigin::User,
+            ..Default::default()
+        })
+        .unwrap();
+    let reply = format!("{}最后，回滚用上一个 tag。", "部署要先看配置。".repeat(200));
+    store
+        .finish_episode("claude-code", "s1", &reply, &[], None)
+        .unwrap();
+    let named = RecallScope {
+        project_id: Some(p.clone()),
+        bot_id: None,
+        kinds: vec![HitKind::Episode],
+    };
+    let result = recall(&store, &RecallRequest::for_bot("回滚", named)).unwrap();
+    assert_eq!(result.status, EvidenceStatus::Found, "{}", result.note);
+    let body = result.hits[0].body.as_deref().unwrap();
+    assert!(body.ends_with('…') && !body.contains("回滚"), "cut short");
+    assert!(result.note.contains("read by id"), "{}", result.note);
+}

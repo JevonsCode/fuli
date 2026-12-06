@@ -1,10 +1,14 @@
 //! A rough, explainable check of which words of the question the returned pieces mention.
-//! It splits the question into words, drops a few particles, and looks for each word in
-//! the text a bot is actually given. It cannot tell a right answer from a wrong one; it
-//! only names what nothing mentions, and the bot judges the rest.
+//! It splits the question into words, drops a few particles, and looks for each word among
+//! the index's own tokens of each piece (title, body and the other names it goes by), so
+//! it judges with what the search matched on: `auth` is found in `AuthService` and
+//! `gpui_kit` in `gpui-kit`, as the index finds them. It cannot tell a right answer from a
+//! wrong one; it only names what nothing mentions, and the bot judges the rest.
+
+use std::collections::HashSet;
 
 use fuli_domain::RecallHit;
-use fuli_store::is_cjk;
+use fuli_store::{is_cjk, tokenize_for_index, tokenize_query_terms};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Coverage {
@@ -38,23 +42,41 @@ const CJK_FILLER: &str = "的了吗呢吧啊呀";
 /// A Chinese phrase counts as mentioned when at least half of its two-character windows are.
 const CJK_WINDOW_SHARE: f64 = 0.5;
 
-/// Checks the question against the titles of `hits` and the bodies they still carry.
+/// Checks the question against the titles of `hits`, the other names they go by and the
+/// bodies they still carry.
 pub fn term_coverage(query: &str, hits: &[RecallHit]) -> Coverage {
     let words = topic_words(query);
     if words.is_empty() || hits.is_empty() {
         // Nothing to check against; the caller reports "no hits" on its own.
         return Coverage::All;
     }
-    let haystack: String = hits
-        .iter()
-        .flat_map(|h| [h.title.as_str(), h.body.as_deref().unwrap_or("")])
-        .collect::<Vec<_>>()
-        .join("\n")
-        .to_lowercase();
+    let (missing, touched) = check(&words, &tokens_of(hits));
+    if missing.is_empty() {
+        Coverage::All
+    } else if !touched {
+        Coverage::None
+    } else {
+        Coverage::Some { missing }
+    }
+}
+
+/// The parts of the question `hits` do not mention, also when they mention none of it
+/// (where [`Coverage::None`] names no words). Empty when there are no hits to judge.
+pub fn unmentioned(query: &str, hits: &[RecallHit]) -> Vec<String> {
+    let words = topic_words(query);
+    if words.is_empty() || hits.is_empty() {
+        return Vec::new();
+    }
+    check(&words, &tokens_of(hits)).0
+}
+
+/// The words not found (whole, or the stretches of a Chinese phrase not found), and
+/// whether any word was found at least in part.
+fn check(words: &[String], tokens: &HashSet<String>) -> (Vec<String>, bool) {
     let mut missing = Vec::new();
     let mut touched = false;
-    for word in &words {
-        match find(word, &haystack) {
+    for word in words {
+        match find(word, tokens) {
             Found::Whole => touched = true,
             Found::Part(rest) => {
                 touched = true;
@@ -63,13 +85,26 @@ pub fn term_coverage(query: &str, hits: &[RecallHit]) -> Coverage {
             Found::Nothing => missing.push(word.clone()),
         }
     }
-    if missing.is_empty() {
-        Coverage::All
-    } else if !touched {
-        Coverage::None
-    } else {
-        Coverage::Some { missing }
+    (missing, touched)
+}
+
+/// Every token the search index makes of the hits' titles, other names and bodies.
+fn tokens_of(hits: &[RecallHit]) -> HashSet<String> {
+    let mut text = String::new();
+    for hit in hits {
+        let parts = [hit.title.as_str(), hit.body.as_deref().unwrap_or("")]
+            .into_iter()
+            .chain(hit.aliases.iter().map(String::as_str));
+        for part in parts {
+            text.push_str(part);
+            text.push('\n');
+        }
     }
+    tokenize_for_index(&text)
+        .split(' ')
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The words of a question that name what it is about, lower-cased, each once.
@@ -114,26 +149,23 @@ enum Found {
     Nothing,
 }
 
-fn find(word: &str, haystack: &str) -> Found {
+fn find(word: &str, tokens: &HashSet<String>) -> Found {
     let chars: Vec<char> = word.chars().collect();
     if !chars.iter().all(|c| is_cjk(*c)) {
-        return match contains_word(haystack, word) {
-            true => Found::Whole,
-            false => Found::Nothing,
-        };
+        return find_ascii(word, tokens);
     }
-    if haystack.contains(word) {
-        return Found::Whole;
-    }
+    // The index keeps a Chinese run as its two-character windows.
     let found: Vec<bool> = chars
         .windows(2)
-        .map(|w| haystack.contains(w.iter().collect::<String>().as_str()))
+        .map(|w| tokens.contains(&w.iter().collect::<String>()))
         .collect();
     let seen = found.iter().filter(|f| **f).count();
     if seen == 0 {
         return Found::Nothing;
     }
-    if chars.len() >= 3 && seen as f64 / found.len() as f64 >= CJK_WINDOW_SHARE {
+    if seen == found.len()
+        || (chars.len() >= 3 && seen as f64 / found.len() as f64 >= CJK_WINDOW_SHARE)
+    {
         return Found::Whole;
     }
     // Name only the stretches no found window covers, so "错误码怎么编" reports 怎么编.
@@ -162,14 +194,26 @@ fn find(word: &str, haystack: &str) -> Found {
     Found::Part(rest)
 }
 
-/// True when `word` appears with no letter or digit right before or after it, so "port"
-/// is not found in "report".
-fn contains_word(haystack: &str, word: &str) -> bool {
-    let joined = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
-    haystack.match_indices(word).any(|(at, _)| {
-        !joined(haystack[..at].chars().next_back())
-            && !joined(haystack[at + word.len()..].chars().next())
-    })
+/// A word made of letters, digits and `_-.` is mentioned when the index holds it whole, as
+/// the index writes it (`gpui-kit` as `gpui_kit`, and `auth` as a part of `AuthService`), so
+/// "port" is not found in "report". Holding only some of its parts touches it but leaves it
+/// named as not mentioned.
+fn find_ascii(word: &str, tokens: &HashSet<String>) -> Found {
+    let terms = tokenize_query_terms(word);
+    let Some((whole, parts)) = terms.split_first() else {
+        return Found::Nothing;
+    };
+    if tokens.contains(whole) {
+        return Found::Whole;
+    }
+    let some_part = parts
+        .iter()
+        .filter(|p| !p.chars().all(|c| c.is_ascii_digit()))
+        .any(|p| tokens.contains(p));
+    match some_part {
+        true => Found::Part(vec![word.to_string()]),
+        false => Found::Nothing,
+    }
 }
 
 #[cfg(test)]
@@ -190,6 +234,7 @@ mod tests {
             review: false,
             conflicts_with: vec![],
             cite: String::new(),
+            aliases: vec![],
         }
     }
 
@@ -260,6 +305,43 @@ mod tests {
         let mut cut = hit("部署", "回滚用 rollback.sh");
         cut.body = None;
         assert_eq!(term_coverage("rollback", &[cut]), Coverage::None);
+    }
+
+    #[test]
+    fn a_word_counts_where_the_index_matched_it() {
+        // An other-language name the piece goes by.
+        let mut release = hit("发版流程", "先跑端到端测试再打 tag");
+        release.aliases = vec!["release".into(), "release process".into()];
+        assert_eq!(
+            term_coverage("release process", std::slice::from_ref(&release)),
+            Coverage::All
+        );
+        // A part of a joined-up name, and a name written with another separator.
+        assert_eq!(
+            term_coverage("auth", &[hit("AuthService", "登录走这里")]),
+            Coverage::All
+        );
+        assert_eq!(
+            term_coverage("gpui_kit", &[hit("界面库", "用 gpui-kit 0.3")]),
+            Coverage::All
+        );
+        // Only some parts of a name: touched, but the name itself is not mentioned.
+        assert_eq!(
+            term_coverage("gpui-kit", &[hit("界面库", "gpui and a kit")]),
+            Coverage::Some {
+                missing: vec!["gpui-kit".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn unmentioned_names_every_word_also_when_none_is_mentioned() {
+        let hits = [hit("部署", "走流水线")];
+        assert_eq!(
+            unmentioned("rollback 回滚", &hits),
+            vec!["rollback", "回滚"]
+        );
+        assert!(unmentioned("rollback", &[]).is_empty());
     }
 
     #[test]
