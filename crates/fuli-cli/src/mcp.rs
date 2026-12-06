@@ -38,6 +38,8 @@ pub struct McpSession {
     /// `--client`, which wins over what the client says about itself.
     pub client_flag: Option<String>,
     pub session_flag: Option<String>,
+    /// The conversation id the client left in this process's environment, if it leaves one.
+    pub session_hint: Option<String>,
     /// `clientInfo.name` from `initialize`.
     pub client_info_name: Option<String>,
     /// The folder the conversation works in: this process's own folder until the client
@@ -51,6 +53,22 @@ pub struct McpSession {
     pub ask_roots: bool,
 }
 
+/// The conversation id a client leaves in its children's environment, for the clients that
+/// leave one (their names are listed with each client).
+pub fn session_from_env(client: &str) -> Option<String> {
+    session_from(client, |key| std::env::var(key).ok())
+}
+
+fn session_from(client: &str, var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    fuli_clients::registry::get(&normalize_client_id(client))?
+        .info()
+        .session_env_keys
+        .iter()
+        .filter_map(|key| var(key))
+        .map(|value| value.trim().to_string())
+        .find(|value| !value.is_empty())
+}
+
 impl McpSession {
     fn caller(&self) -> Caller {
         let raw = self
@@ -62,6 +80,7 @@ impl McpSession {
         Caller {
             client: normalize_client_id(raw),
             session_id: self.session_flag.clone(),
+            session_hint: self.session_hint.clone(),
             cwd: self.cwd.clone(),
             fuli_internal: self.fuli_internal,
         }
@@ -259,6 +278,7 @@ mod tests {
         McpSession {
             client_flag: None,
             session_flag: Some("s-9".into()),
+            session_hint: Some("env-1".into()),
             client_info_name: None,
             cwd: "/work/demo".into(),
             fuli_internal: false,
@@ -436,6 +456,7 @@ mod tests {
         assert_eq!(source, SOURCE_MCP);
         assert_eq!(caller.client, "claude-code", "clientInfo is the fallback");
         assert_eq!(caller.session_id.as_deref(), Some("s-9"));
+        assert_eq!(caller.session_hint.as_deref(), Some("env-1"));
         assert_eq!(caller.cwd, "/work/demo");
 
         // The --client flag wins; a string answer is passed as its own text.

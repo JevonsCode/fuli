@@ -276,7 +276,8 @@ fn title_of(arguments: &Value) -> String {
 fn who_and_where(app: &App, store: &Store, call: &ToolCall) -> Result<Ctx, StoreError> {
     let caller = &call.caller;
     let session = caller.session_id.as_deref();
-    let ctx = context::resolve(app, store, &caller.client, session, &caller.cwd)?;
+    let hint = caller.session_hint.as_deref();
+    let ctx = context::resolve_hinted(app, store, &caller.client, session, hint, &caller.cwd)?;
     if ctx.project.is_some() || ctx.session.is_some() {
         return Ok(ctx);
     }
@@ -289,7 +290,7 @@ fn who_and_where(app: &App, store: &Store, call: &ToolCall) -> Result<Ctx, Store
             None => return Ok(ctx),
         },
     };
-    let there = context::resolve(app, store, &caller.client, session, &folder)?;
+    let there = context::resolve_hinted(app, store, &caller.client, session, hint, &folder)?;
     if there.project.is_none() {
         return Ok(ctx);
     }
@@ -325,6 +326,7 @@ pub(crate) mod testing {
                 caller: Caller {
                     client: client.into(),
                     session_id: session.map(str::to_string),
+                    session_hint: None,
                     cwd: cwd.into(),
                     fuli_internal: false,
                 },

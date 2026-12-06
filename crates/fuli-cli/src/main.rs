@@ -75,9 +75,11 @@ fn run() -> i32 {
         Command::Mcp { client, session } => {
             drop(out);
             let cwd = current_dir();
+            let session_hint = client.as_deref().and_then(mcp::session_from_env);
             let mut mcp_session = mcp::McpSession {
                 client_flag: client,
                 session_flag: session,
+                session_hint,
                 client_info_name: None,
                 fuli_internal: is_fuli_internal() || is_inside_sandbox(&ctx.data_dir, &cwd),
                 cwd,
@@ -119,6 +121,7 @@ fn run() -> i32 {
             let caller = Caller {
                 client: normalize_client_id(client.as_deref().unwrap_or("cli")),
                 session_id: session,
+                session_hint: None,
                 cwd: current_dir(),
                 fuli_internal: is_fuli_internal(),
             };

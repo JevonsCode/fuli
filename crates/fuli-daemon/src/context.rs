@@ -36,8 +36,7 @@ impl Ctx {
     }
 }
 
-/// Works out the session, project and bot. Creates nothing: a folder that is in no
-/// project stays in none, since only the person makes projects.
+/// [`resolve_hinted`] for a caller with no hint.
 pub fn resolve(
     app: &App,
     store: &Store,
@@ -45,11 +44,33 @@ pub fn resolve(
     session_id: Option<&str>,
     cwd: &str,
 ) -> StoreResult<Ctx> {
+    resolve_hinted(app, store, client, session_id, None, cwd)
+}
+
+/// Works out the session, project and bot. Creates nothing: a folder that is in no
+/// project stays in none, since only the person makes projects.
+///
+/// `hint` is the conversation id found in a tool server's environment. A tool call always
+/// happens inside a turn of its own conversation, so the hint is believed exactly when that
+/// conversation is in a turn now; an old id left over from a cleared conversation is not.
+pub fn resolve_hinted(
+    app: &App,
+    store: &Store,
+    client: &str,
+    session_id: Option<&str>,
+    hint: Option<&str>,
+    cwd: &str,
+) -> StoreResult<Ctx> {
     let client = normalize_client_id(client);
     let named = session_id.map(str::trim).filter(|s| !s.is_empty());
     let recent = rfc3339_hours_ago(SESSION_GUESS_HOURS);
+    let hinted = match hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) if named.is_none() => store.session_if_in_a_turn(&client, id, &recent)?,
+        _ => None,
+    };
     let session = match named {
         Some(id) => store.get_session(&client, id)?,
+        None if hinted.is_some() => hinted,
         None => {
             let in_this_folder = store
                 .latest_session_of_client(&client, Some(cwd).filter(|c| !c.trim().is_empty()))?
@@ -199,6 +220,55 @@ mod tests {
 
     fn app() -> App {
         App::in_memory(&std::env::temp_dir().join("fuli-daemon-test-ctx")).unwrap()
+    }
+
+    #[test]
+    fn a_hint_is_believed_only_while_its_conversation_is_in_a_turn() {
+        let app = app();
+        let store = app.store();
+        let turn = |session: &str| {
+            store
+                .touch_session("claude-code", session, "/work/a", "", None, None)
+                .unwrap();
+            store
+                .begin_episode(&EpisodeStart {
+                    client_id: "claude-code".into(),
+                    session_id: session.into(),
+                    cwd: "/work/a".into(),
+                    prompt: "hi".into(),
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let ask = |hint: &str| {
+            resolve_hinted(&app, &store, "claude-code", None, Some(hint), "/work/a").unwrap()
+        };
+        // Two windows in one folder, both in a turn: each call lands in its own conversation.
+        turn("w-1");
+        turn("w-2");
+        assert_eq!(ask("w-1").session_id(), "w-1");
+        assert_eq!(ask("w-2").session_id(), "w-2");
+        // The first window was cleared: its turn ended, a new conversation began, and the tool
+        // server still carries the old id. The old id is not believed.
+        store
+            .finish_episode("claude-code", "w-1", "done", &[], None)
+            .unwrap();
+        store
+            .finish_episode("claude-code", "w-2", "done", &[], None)
+            .unwrap();
+        turn("w-3");
+        assert_eq!(ask("w-1").session_id(), "w-3");
+        // A named session always wins over a hint.
+        let named = resolve_hinted(
+            &app,
+            &store,
+            "claude-code",
+            Some("w-2"),
+            Some("w-3"),
+            "/work/a",
+        )
+        .unwrap();
+        assert_eq!(named.session_id(), "w-2");
     }
 
     #[test]

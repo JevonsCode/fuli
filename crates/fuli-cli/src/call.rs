@@ -57,6 +57,7 @@ mod tests {
         Caller {
             client: "cli".into(),
             session_id: None,
+            session_hint: None,
             cwd: "/work/demo".into(),
             fuli_internal: false,
         }

@@ -217,6 +217,31 @@ impl Store {
             .map_err(Into::into)
     }
 
+    /// This session, when it is in the middle of a turn begun since `since`.
+    pub fn session_if_in_a_turn(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        since: &str,
+    ) -> StoreResult<Option<Session>> {
+        let client = normalize_client_id(client_id);
+        let in_a_turn: bool = self.conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM episodes e
+                 WHERE e.client_id = ?1 AND e.session_id = ?2 AND e.ended_at = ''
+                   AND e.started_at >= ?3
+                   AND e.seq = (SELECT MAX(seq) FROM episodes
+                                WHERE client_id = e.client_id AND session_id = e.session_id))",
+            params![client, session_id, since],
+            |row| row.get(0),
+        )?;
+        if in_a_turn {
+            self.get_session(&client, session_id)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// The one session of a client that is in the middle of a turn begun since `since`
     /// (its last turn has no end yet). `None` when no session is, and when several are:
     /// then nothing says which of them a call belongs to.

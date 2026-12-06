@@ -85,6 +85,7 @@ impl Service for Pipe {
             caller: Caller {
                 client: "ui".into(),
                 session_id: None,
+                session_hint: None,
                 cwd: String::new(),
                 fuli_internal: false,
             },

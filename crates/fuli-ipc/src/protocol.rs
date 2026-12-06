@@ -81,6 +81,11 @@ pub struct Caller {
     pub client: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The conversation id the client left in the tool server's environment. It can be an
+    /// old one (the server outlives a cleared or resumed conversation), so it is believed
+    /// only while that conversation is in the middle of a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_hint: Option<String>,
     #[serde(default)]
     pub cwd: String,
     /// True inside a session FULI started itself.

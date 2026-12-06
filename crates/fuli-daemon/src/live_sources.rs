@@ -304,6 +304,7 @@ mod tests {
             caller: IpcCaller {
                 client: "claude-code".into(),
                 session_id: Some("s1".into()),
+                session_hint: None,
                 cwd: "/work/shop".into(),
                 fuli_internal: false,
             },
