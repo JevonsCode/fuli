@@ -19,8 +19,45 @@ pub(crate) const REDACTED: &str = "[redacted]";
 /// What one HTTP exchange produced before it is turned into a decision.
 pub(crate) enum Exchange {
     Answer(Value),
-    /// The endpoint rejected the request shape (400 or 422).
-    Rejected,
+    /// The endpoint refused the request (400 or 422); the start of what it said, without
+    /// the key.
+    Rejected(String),
+}
+
+/// The error for a refused request, by what the endpoint said. A prompt that is too long
+/// is this batch's fault, so a smaller batch may pass. Any other refusal comes back for
+/// every batch (a model name the endpoint does not know, a format it does not take), so
+/// the source cannot be used as it is set.
+pub(crate) fn refused(what: &str, said: &str) -> LlmError {
+    let text = if said.is_empty() {
+        what.to_string()
+    } else {
+        format!("{what}: {said}")
+    };
+    if looks_too_long(said) {
+        LlmError::Http {
+            status: 413,
+            body_snippet: text,
+        }
+    } else {
+        LlmError::Unavailable(text)
+    }
+}
+
+/// Whether a refusal says the prompt did not fit.
+fn looks_too_long(said: &str) -> bool {
+    let said = said.to_lowercase();
+    [
+        "context_length",
+        "context length",
+        "context window",
+        "maximum context",
+        "too long",
+        "too many tokens",
+        "too large",
+    ]
+    .iter()
+    .any(|sign| said.contains(sign))
 }
 
 /// Where one request goes and what it carries besides its body.
@@ -76,7 +113,13 @@ impl JsonPost<'_> {
                         ))
                     })
             }
-            400 | 422 => Ok(Exchange::Rejected),
+            400 | 422 => {
+                let text = self.read_body(&mut response).unwrap_or_default();
+                Ok(Exchange::Rejected(redact(
+                    self.secret,
+                    &snippet(&text, BODY_SNIPPET_CHARS),
+                )))
+            }
             401 | 403 => Err(LlmError::Auth),
             429 => Err(LlmError::RateLimited {
                 retry_after_secs: retry_after(&response),

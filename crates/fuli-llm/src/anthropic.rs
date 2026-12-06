@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::extract::extract_json;
-use crate::http::{Exchange, JsonPost, agent, redact};
+use crate::http::{Exchange, JsonPost, agent, redact, refused};
 use crate::port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
 
 /// The format version every `messages` endpoint accepts.
@@ -105,10 +105,7 @@ impl DecisionModel for AnthropicMessages {
         };
         match post.send(&agent(self.timeout), &self.body(req))? {
             Exchange::Answer(answer) => self.to_decision(&answer),
-            Exchange::Rejected => Err(LlmError::Http {
-                status: 400,
-                body_snippet: "the endpoint rejected the request".to_string(),
-            }),
+            Exchange::Rejected(said) => Err(refused("the endpoint rejected the request", &said)),
         }
     }
 }
@@ -277,7 +274,7 @@ mod tests {
                 retry_after_secs: Some(7)
             }
         );
-        assert!(matches!(errors[2], LlmError::Http { status: 400, .. }));
+        assert!(matches!(errors[2], LlmError::Unavailable(_)));
         assert!(matches!(errors[3], LlmError::Http { status: 500, .. }));
         assert!(matches!(errors[4], LlmError::BadOutput(_)));
         for error in errors {

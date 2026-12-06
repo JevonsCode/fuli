@@ -157,8 +157,9 @@ impl OneShotRunner for ClientRunner {
 }
 
 /// Sorts a client's failure the way tidying retries it: trouble with this one batch (it
-/// ran too long, answered without what was asked, or was too long to pass on) is tried
-/// again with fewer turns; anything else means the client cannot be used right now.
+/// answered without what was asked, or the prompt was too long to pass on) is tried
+/// again with fewer turns; anything else, a run that took too long included, means the
+/// client cannot be used right now.
 fn sort_client_error(err: ClientError) -> LlmError {
     match err {
         ClientError::Timeout { .. } => LlmError::Timeout,

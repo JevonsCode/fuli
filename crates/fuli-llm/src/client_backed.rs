@@ -11,7 +11,7 @@ use crate::port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
 /// `Err` says why the client could not answer, sorted the way an endpoint's errors are:
 /// a client that cannot start is `Unavailable`, one that ran too long is `Timeout`, and
 /// one that answered without what was asked is `BadOutput`. The caller retries the
-/// first kind later for everything and the other two with a smaller batch.
+/// first two later for everything and the last with a smaller batch.
 pub trait OneShotRunner {
     /// A stable id for the client, such as the one used in settings.
     fn id(&self) -> String;
