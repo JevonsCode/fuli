@@ -171,6 +171,32 @@ impl Store {
         Ok(rows)
     }
 
+    /// The memories whose evidence quotes any of these turns, each once, in the order they
+    /// were first given that evidence. Tidying uses it to show what was already kept from
+    /// the very turns it is reading.
+    pub fn targets_citing_episodes(
+        &self,
+        episode_ids: &[String],
+    ) -> StoreResult<Vec<(TargetKind, String)>> {
+        if episode_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT target_kind, target_id FROM evidence WHERE episode_id IN ({})
+             GROUP BY target_kind, target_id ORDER BY MIN(rowid)",
+            placeholders(episode_ids.len())
+        ))?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(episode_ids), |r| {
+                Ok((
+                    parse_column(r.get(0)?, TargetKind::parse, "target kind")?,
+                    r.get::<_, String>(1)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Links two memories. Adding the same edge again returns the stored one; a
     /// `conflicts_with` edge counts as the same in either direction.
     pub fn add_edge(
@@ -362,6 +388,36 @@ mod tests {
             .unwrap();
         assert_eq!(kept.len(), 2);
         assert_eq!(rejected, 2);
+    }
+
+    #[test]
+    fn the_memories_resting_on_given_turns_are_found_each_once() {
+        let s = store();
+        let ep1 = episode(&s, "s1", "the staging port is 8443", "ok");
+        let ep2 = episode(&s, "s2", "deploy from the main branch", "ok");
+        let ep3 = episode(&s, "s3", "unrelated chat", "ok");
+        let port = knowledge(&s, "staging port");
+        let deploy = knowledge(&s, "deploy branch");
+        s.add_evidence(TargetKind::Knowledge, &port, &[quote(&ep1, "staging port")])
+            .unwrap();
+        s.add_evidence(
+            TargetKind::Knowledge,
+            &deploy,
+            &[quote(&ep2, "main branch"), quote(&ep1, "8443")],
+        )
+        .unwrap();
+        let found = s
+            .targets_citing_episodes(&[ep1.clone(), ep2.clone()])
+            .unwrap();
+        assert_eq!(
+            found,
+            vec![
+                (TargetKind::Knowledge, port),
+                (TargetKind::Knowledge, deploy)
+            ]
+        );
+        assert!(s.targets_citing_episodes(&[ep3]).unwrap().is_empty());
+        assert!(s.targets_citing_episodes(&[]).unwrap().is_empty());
     }
 
     #[test]

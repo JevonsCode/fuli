@@ -336,20 +336,20 @@ fn clean_list(items: &[String], max: usize) -> Vec<String> {
 }
 
 /// Two operations with the same key say the same thing.
-fn dedupe_key(op: &CheckedOp) -> String {
-    let pick = |name: &str| {
-        op.payload[name]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_lowercase()
-    };
-    let subject = match op.op {
-        ProposalOp::AddHabit => pick("key"),
+pub(crate) fn dedupe_key(op: &CheckedOp) -> String {
+    dedupe_key_of(op.op, op.is_global, &op.payload)
+}
+
+/// The same key for a stored proposal, so a new operation can be compared with what the
+/// person already answered.
+pub(crate) fn dedupe_key_of(op: ProposalOp, is_global: bool, payload: &Value) -> String {
+    let pick = |name: &str| payload[name].as_str().unwrap_or("").trim().to_lowercase();
+    let subject = match op {
+        ProposalOp::AddHabit | ProposalOp::PromoteHabit => pick("key"),
         ProposalOp::AddKnowledge | ProposalOp::AddWorkflow => pick("title"),
         _ => pick("target_id"),
     };
-    format!("{}|{}|{}", op.op, op.is_global, subject)
+    format!("{op}|{is_global}|{subject}")
 }
 
 impl CheckedOp {

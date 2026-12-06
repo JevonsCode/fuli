@@ -2,23 +2,22 @@
 //! model once, check its answer, store what passed as proposals, apply the routine ones
 //! under the person's policy, and mark the turns as read.
 
-use std::collections::HashSet;
-
 use thiserror::Error;
 
 use fuli_domain::{
-    ApplyDecision, ApplyPolicy, EvidenceBasis, HabitScope, HabitStatus, HitKind, KnowledgeStatus,
-    ModelSourceKind, Proposal, ProposalOp, ProposalStatus, TargetKind, TidyRun, TidyStatus,
-    decide_apply,
+    ApplyDecision, ApplyPolicy, EvidenceBasis, HabitScope, HabitStatus, ModelSourceKind, Proposal,
+    ProposalOp, ProposalStatus, TidyRun, TidyStatus, decide_apply,
 };
 use fuli_llm::{DecisionModel, LlmError};
-use fuli_store::{IndexFilter, ProposalInput, Store, StoreError, StoreResult, TidyRunResult};
+use fuli_store::{ProposalInput, Store, StoreError, StoreResult, TidyRunResult};
 
 use crate::apply::{BY_POLICY, apply_proposal};
 use crate::check::{CheckLimits, CheckedOp, Rejected, check_answer, decide};
+use crate::context::{known_memory, said_no, suggestion_line, waiting_suggestions};
 use crate::gate::TidyCaps;
-use crate::prompt::{BatchContext, ExistingMemory, build_request};
-use crate::spans::{SpanLimits, SpanSheet, number_spans};
+use crate::hold::Holds;
+use crate::prompt::{BatchContext, build_request};
+use crate::spans::{SpanLimits, number_spans};
 
 /// Everything the person can set about tidying.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,11 +74,6 @@ pub struct TidyOutcome {
 
 /// Habits FULI may suggest lifting to global are found from this many projects up.
 const PROMOTION_MIN_PROJECTS: usize = 2;
-const KNOWN_SEARCH_SPANS: usize = 24;
-const KNOWN_PER_SPAN: usize = 3;
-/// Waiting suggestions looked at, and how many of them the model is shown.
-const WAITING_SCAN: usize = 200;
-const WAITING_SHOWN: usize = 30;
 
 /// Tidies the waiting turns of one project (`None` = turns outside any project).
 /// Returns `None` when nothing is waiting. The caller has already asked `gate::should_run`.
@@ -108,12 +102,15 @@ pub fn tidy_project(
             .map(|p| BatchContext {
                 project_name: Some(p.name),
                 project_description: p.description,
-                waiting: Vec::new(),
+                ..Default::default()
             })
             .unwrap_or_default(),
         None => BatchContext::default(),
     };
-    batch.waiting = waiting_suggestions(store, project_id)?;
+    batch.waiting = waiting_suggestions(store, project_id, &sheet)?;
+    let turned_down = said_no(store, project_id)?;
+    batch.said_no = turned_down.iter().filter_map(suggestion_line).collect();
+    let holds = Holds::load(store, project_id, &turned_down)?;
 
     let run = store.start_tidy_run(source_kind, &model.name(), "")?;
     let result = |status, note: String| TidyRunResult {
@@ -155,8 +152,15 @@ pub fn tidy_project(
         let mut waiting = Vec::new();
         let mut notes = Vec::new();
         for op in checked.accepted {
-            let decision = decide(&op, settings.policy);
-            let proposal = s.add_proposal(&proposal_input(op, project_id, &run.id))?;
+            let mut decision = decide(&op, settings.policy);
+            let held = holds.reason(s, &op)?;
+            let mut input = proposal_input(op, project_id, &run.id);
+            if let Some(why) = held {
+                decision = ApplyDecision::AskPerson;
+                notes.push(format!("{} waits for the person: {why}", input.op));
+                input.reason = format!("{} ({why})", input.reason).trim().to_string();
+            }
+            let proposal = s.add_proposal(&input)?;
             settle(
                 s,
                 proposal,
@@ -354,83 +358,6 @@ fn promotion_proposals(
             source: "tidy".into(),
             tidy_run_id: Some(run_id.to_string()),
         })?);
-    }
-    Ok(out)
-}
-
-/// What already waits for the person's answer, for this project or for everything they
-/// do, one line each. Without it a second run suggests again what the first one did.
-fn waiting_suggestions(store: &Store, project_id: Option<&str>) -> StoreResult<Vec<String>> {
-    let pending = store.list_proposals(Some(ProposalStatus::Pending), None, WAITING_SCAN)?;
-    Ok(pending
-        .iter()
-        .filter(|p| p.project_id.is_none() || p.project_id.as_deref() == project_id)
-        .filter_map(|p| {
-            let text = |name: &str| p.payload[name].as_str().unwrap_or("").trim();
-            let (name, rest) = match p.op {
-                ProposalOp::AddHabit => (text("key"), text("content")),
-                ProposalOp::AddKnowledge | ProposalOp::UpdateKnowledge => {
-                    (text("title"), text("body"))
-                }
-                ProposalOp::AddWorkflow => (text("title"), text("summary")),
-                _ => return None,
-            };
-            (!name.is_empty() || !rest.is_empty()).then(|| format!("{}: {name} | {rest}", p.op))
-        })
-        .take(WAITING_SHOWN)
-        .collect())
-}
-
-/// Memory that already exists and is close to what the turns talk about, found by
-/// searching with the pieces themselves. Only what is in effect is shown.
-fn known_memory(
-    store: &Store,
-    project_id: Option<&str>,
-    sheet: &SpanSheet,
-    max: usize,
-) -> StoreResult<Vec<ExistingMemory>> {
-    let kinds = [HitKind::Knowledge, HitKind::Habit];
-    let filter = IndexFilter {
-        project_id,
-        bot_id: None,
-        kinds: &kinds,
-        for_bot: true,
-    };
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for span in sheet.spans.iter().take(KNOWN_SEARCH_SPANS) {
-        for found in store.index_search(&span.text, &filter, KNOWN_PER_SPAN)? {
-            if out.len() >= max {
-                return Ok(out);
-            }
-            if !seen.insert(found.ref_id.clone()) {
-                continue;
-            }
-            let known = match found.kind {
-                HitKind::Knowledge => store
-                    .get_knowledge(&found.ref_id)?
-                    .filter(|k| k.status == KnowledgeStatus::Active)
-                    .map(|k| ExistingMemory {
-                        is_global: k.is_global(),
-                        id: k.id,
-                        kind: TargetKind::Knowledge,
-                        title: k.title,
-                        gist: k.body,
-                    }),
-                HitKind::Habit => store
-                    .get_habit(&found.ref_id)?
-                    .filter(|h| h.in_effect())
-                    .map(|h| ExistingMemory {
-                        is_global: h.scope == HabitScope::Global,
-                        id: h.id,
-                        kind: TargetKind::Habit,
-                        title: h.key,
-                        gist: h.content,
-                    }),
-                _ => None,
-            };
-            out.extend(known);
-        }
     }
     Ok(out)
 }

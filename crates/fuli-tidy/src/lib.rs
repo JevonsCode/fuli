@@ -3,7 +3,9 @@
 
 pub mod apply;
 pub mod check;
+mod context;
 pub mod gate;
+mod hold;
 pub mod ops;
 pub mod prompt;
 pub mod run;

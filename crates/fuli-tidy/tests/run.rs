@@ -225,8 +225,15 @@ fn what_was_applied_can_be_taken_back_and_what_waits_can_be_approved() {
     ]));
     let outcome = run(&store, &model, Some(&p));
 
-    // The new habit replaced the old one about the same thing.
-    let new_id = outcome.applied[0].applied_id.clone().unwrap();
+    // A habit that would replace one already in effect waits for the person.
+    assert!(outcome.applied.is_empty());
+    let habit = &outcome.waiting[0];
+    assert_eq!(habit.op, ProposalOp::AddHabit);
+    assert!(habit.reason.contains("replace a habit already in effect"));
+    let habit = apply_proposal(&store, &habit.id, BY_HUMAN).unwrap();
+
+    // Approved, the new habit replaced the old one about the same thing.
+    let new_id = habit.applied_id.clone().unwrap();
     assert_eq!(
         store.get_habit(&old.id).unwrap().unwrap().status,
         HabitStatus::Disabled
@@ -241,7 +248,7 @@ fn what_was_applied_can_be_taken_back_and_what_waits_can_be_approved() {
     );
 
     // Taking it back switches the new one off and the old one on again.
-    let undone = undo_proposal(&store, &outcome.applied[0].id).unwrap();
+    let undone = undo_proposal(&store, &habit.id).unwrap();
     assert_eq!(undone.status, ProposalStatus::Undone);
     assert_eq!(
         store.get_habit(&new_id).unwrap().unwrap().status,
@@ -251,13 +258,10 @@ fn what_was_applied_can_be_taken_back_and_what_waits_can_be_approved() {
         store.get_habit(&old.id).unwrap().unwrap().status,
         HabitStatus::Active
     );
-    assert!(
-        undo_proposal(&store, &outcome.applied[0].id).is_err(),
-        "only once"
-    );
+    assert!(undo_proposal(&store, &habit.id).is_err(), "only once");
 
     // The workflow waited; the person approves it.
-    let waiting = &outcome.waiting[0];
+    let waiting = &outcome.waiting[1];
     assert_eq!(waiting.op, ProposalOp::AddWorkflow);
     let approved = apply_proposal(&store, &waiting.id, BY_HUMAN).unwrap();
     assert_eq!(approved.status, ProposalStatus::Applied);
@@ -282,6 +286,7 @@ fn an_update_keeps_the_old_text_and_undo_puts_it_back() {
             project_id: Some(p.clone()),
             title: "测试环境地址".into(),
             body: "测试环境在 old.example.test".into(),
+            created_by: "tidy".into(),
             ..Default::default()
         })
         .unwrap();
@@ -311,6 +316,108 @@ fn an_update_keeps_the_old_text_and_undo_puts_it_back() {
     let restored = store.get_knowledge(&known.id).unwrap().unwrap();
     assert_eq!(restored.body, "测试环境在 old.example.test");
     assert_eq!(restored.status, KnowledgeStatus::Active);
+}
+
+#[test]
+fn a_change_to_what_the_person_wrote_or_a_second_copy_waits_for_the_person() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    let theirs = store
+        .save_knowledge(&KnowledgeInput {
+            project_id: Some(p.clone()),
+            title: "测试环境地址".into(),
+            body: "测试环境在 old.example.test".into(),
+            created_by: "person".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    turn(
+        &store,
+        "s1",
+        Some(&p),
+        "测试环境地址换了吗",
+        "换了，测试环境现在在 staging.example.test。",
+    );
+    let model = Scripted::answering(json!([
+        {
+            "op": "update_knowledge", "target_id": theirs.id, "title": "", "body": "测试环境在 staging.example.test",
+            "spans": ["S2"], "excerpt": "测试环境现在在 staging.example.test", "basis": "stated", "reason": "地址换了",
+        },
+        {
+            "op": "add_knowledge", "scope": "project", "kind": "fact", "title": " 测试环境地址 ",
+            "body": "测试环境在 staging.example.test", "spans": ["S2"],
+            "excerpt": "测试环境现在在 staging.example.test", "basis": "stated", "reason": "地址",
+        },
+    ]));
+    let outcome = run(&store, &model, Some(&p));
+    assert!(outcome.applied.is_empty(), "{:?}", outcome.applied);
+    assert!(
+        outcome.waiting[0]
+            .reason
+            .contains("changes what the person wrote")
+    );
+    assert!(outcome.waiting[1].reason.contains("already kept"));
+    assert!(outcome.run.note.contains("waits for the person"));
+    assert_eq!(
+        store.get_knowledge(&theirs.id).unwrap().unwrap().body,
+        "测试环境在 old.example.test"
+    );
+}
+
+#[test]
+fn what_the_person_turned_down_is_shown_and_never_applies_by_itself_again() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s1", Some(&p), HABIT, "好的。");
+    let model = Scripted::answering(json!([stated_habit()]));
+    let first = run(&store, &model, Some(&p));
+    assert_eq!(first.applied.len(), 1);
+    undo_proposal(&store, &first.applied[0].id).unwrap();
+
+    turn(&store, "s2", Some(&p), HABIT, "好的。");
+    let second = run(&store, &model, Some(&p));
+    assert!(second.applied.is_empty());
+    assert!(second.waiting[0].reason.contains("turned down before"));
+    let shown = model.shown.borrow();
+    assert!(
+        shown[1].contains("THE PERSON SAID NO TO:\n- add_habit: release.checks | "),
+        "{}",
+        shown[1]
+    );
+    assert!(!shown[0].contains("SAID NO"));
+}
+
+#[test]
+fn memory_resting_on_the_turns_being_read_is_shown_even_in_other_words() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s1", Some(&p), HABIT, "好的。");
+    let episode = store.episodes_waiting(Some(&p), 1).unwrap().remove(0);
+    let kept = store
+        .save_knowledge(&KnowledgeInput {
+            project_id: Some(p.clone()),
+            title: "Release checklist".into(),
+            body: "Run the end-to-end suite before shipping.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .add_evidence(
+            TargetKind::Knowledge,
+            &kept.id,
+            &[fuli_domain::QuoteRef {
+                episode_id: episode.id.clone(),
+                text: HABIT.into(),
+            }],
+        )
+        .unwrap();
+    let quiet = Scripted::answering(json!([]));
+    run(&store, &quiet, Some(&p));
+    assert!(
+        quiet.shown.borrow()[0].contains(&format!("[{}] knowledge", kept.id)),
+        "{}",
+        quiet.shown.borrow()[0]
+    );
 }
 
 #[test]
