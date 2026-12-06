@@ -412,7 +412,7 @@ mod tests {
         assert!(String::from_utf8(err).unwrap().contains("no-such-client"));
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        a.client = Some("dsh".into());
+        a.client = Some("kiro".into());
         assert_eq!(run(&ctx, &a, &target, &NoCommands, &mut out, &mut err), 1);
         assert!(
             String::from_utf8(err)

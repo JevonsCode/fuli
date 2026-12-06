@@ -385,6 +385,10 @@ impl Strings {
                 "DSH 下次启动时才会加载 FULI；已打开的 DSH 需要重启。",
                 "DSH loads FULI the next time it starts; restart any DSH that is open.",
             ),
+            SetupNote::DshStartOnceFirst => self.pick(
+                "DSH 还没启动过，没有可写入的设置文件。先打开一次 DSH，再运行这条命令。",
+                "DSH has not been started yet, so it has no settings file. Open DSH once, then run this again.",
+            ),
         }
     }
 

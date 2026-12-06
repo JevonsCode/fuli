@@ -177,10 +177,11 @@ mod tests {
                 .count(),
             1
         );
-        // DSH: FULI can wake it; setup and hooks are not claimed.
+        // DSH: FULI installs its tools and can wake it; hooks are not claimed.
         assert_eq!(
             get("dsh").unwrap().info().capabilities,
             Capabilities {
+                mcp: true,
                 streaming: true,
                 resume: true,
                 read_only: true,

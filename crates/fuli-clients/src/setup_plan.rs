@@ -84,6 +84,9 @@ pub enum SetupNote {
     AntigravityNewConversation,
     /// DSH reads a profile when it starts; an open DSH needs a restart.
     RestartDsh,
+    /// DSH makes a profile's own settings file the first time that profile starts; before
+    /// that there is nothing to add FULI to.
+    DshStartOnceFirst,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
