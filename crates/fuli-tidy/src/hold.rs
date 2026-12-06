@@ -96,14 +96,27 @@ impl Holds {
             }
             ProposalOp::UpdateKnowledge => {
                 let target = op.payload["target_id"].as_str().unwrap_or("");
-                store
-                    .get_knowledge(target)?
-                    .filter(|k| PERSON_AUTHORS.contains(&k.created_by.as_str()))
-                    .map(|_| "it changes what the person wrote")
+                person_wrote(store, target)?.then_some("it changes what the person wrote")
             }
             _ => None,
         })
     }
+}
+
+/// Whether the person wrote this knowledge or any version of it: an entry tidying or a
+/// bot started is the person's too once they corrected it.
+fn person_wrote(store: &Store, knowledge_id: &str) -> StoreResult<bool> {
+    let by_person = |author: &str| PERSON_AUTHORS.contains(&author);
+    if store
+        .get_knowledge(knowledge_id)?
+        .is_some_and(|k| by_person(&k.created_by))
+    {
+        return Ok(true);
+    }
+    Ok(store
+        .knowledge_versions(knowledge_id)?
+        .iter()
+        .any(|v| by_person(&v.changed_by)))
 }
 
 /// Trimmed and lower-cased, so spelling the same name differently does not count.

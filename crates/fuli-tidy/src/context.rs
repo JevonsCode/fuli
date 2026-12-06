@@ -16,8 +16,8 @@ const KNOWN_PER_SPAN: usize = 3;
 /// Waiting suggestions looked at, and how many of them the model is shown.
 const WAITING_SCAN: usize = 200;
 const WAITING_SHOWN: usize = 30;
-/// Suggestions the person turned down or took back, looked at and shown.
-const SAID_NO_SCAN: usize = 200;
+/// Suggestions the person turned down or took back that the model is shown. The holds
+/// compare with all of them.
 const SAID_NO_SHOWN: usize = 20;
 /// Habits of other projects shown so the same habit gets the same key everywhere.
 const OTHER_HABITS_SHOWN: usize = 8;
@@ -49,24 +49,22 @@ pub(crate) fn waiting_suggestions(
         .collect())
 }
 
-/// The suggestions the person rejected or took back, for this project or for
-/// everything, newest first.
+/// Every suggestion the person rejected or took back, for this project or for
+/// everything, newest first. However many there are: an old "no" still holds.
 pub(crate) fn said_no(store: &Store, project_id: Option<&str>) -> StoreResult<Vec<Proposal>> {
-    let mut out = Vec::new();
-    for status in [ProposalStatus::Rejected, ProposalStatus::Undone] {
-        out.extend(
-            store
-                .list_proposals(Some(status), None, SAID_NO_SCAN)?
-                .into_iter()
-                .filter(|p| p.project_id.is_none() || p.project_id.as_deref() == project_id),
-        );
-    }
-    out.sort_by(|a, b| {
-        let when = |p: &Proposal| p.decided_at.clone().unwrap_or_else(|| p.created_at.clone());
-        when(b).cmp(&when(a))
-    });
-    out.truncate(SAID_NO_SHOWN);
-    Ok(out)
+    store.proposals_in_reach(
+        &[ProposalStatus::Rejected, ProposalStatus::Undone],
+        project_id,
+    )
+}
+
+/// The newest of those, one line each, for the model.
+pub(crate) fn said_no_lines(said_no: &[Proposal]) -> Vec<String> {
+    said_no
+        .iter()
+        .filter_map(suggestion_line)
+        .take(SAID_NO_SHOWN)
+        .collect()
 }
 
 /// One plain line for a suggestion: what it is, its name and the start of its text.

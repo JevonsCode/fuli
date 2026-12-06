@@ -2,19 +2,16 @@
 //! habit goes into effect, whoever decided it, FULI looks whether the same habit now
 //! holds in several projects and, if so, suggests making it hold everywhere.
 
-use fuli_domain::{
-    EvidenceBasis, Habit, HabitScope, HabitStatus, Proposal, ProposalOp, ProposalStatus,
-};
+use fuli_domain::{EvidenceBasis, Habit, HabitScope, Proposal, ProposalOp, ProposalStatus};
 use fuli_store::{ProposalInput, Store, StoreResult};
 
 /// Habits FULI may suggest lifting to global are found from this many projects up.
 const PROMOTION_MIN_PROJECTS: usize = 2;
-/// Suggestions looked through to see whether the person was asked already.
-const ASKED_SCAN: usize = 500;
 
 /// A suggestion to lift this project habit to global, stored as waiting for the person,
-/// when the same habit is in effect in several projects, is not global yet and nobody
-/// was asked already (or said no). `None` otherwise.
+/// when the same habit is in effect in several projects, has no global habit under its
+/// key yet (one the person switched off counts) and nobody was asked already, said no,
+/// or took a lifting back. `None` otherwise.
 pub(crate) fn suggest_promotion(
     s: &Store,
     habit: &Habit,
@@ -28,8 +25,9 @@ pub(crate) fn suggest_promotion(
     if projects < PROMOTION_MIN_PROJECTS {
         return Ok(None);
     }
+    // Any status: a global habit the person switched off is their answer too.
     let already_global = s
-        .list_habits(Some(HabitScope::Global), None, Some(HabitStatus::Active))?
+        .list_habits(Some(HabitScope::Global), None, None)?
         .iter()
         .any(|h| h.key.trim().to_lowercase() == key);
     if already_global || asked_before(s, &key)? {
@@ -54,21 +52,18 @@ pub(crate) fn suggest_promotion(
     .map(Some)
 }
 
-/// Whether lifting this key is already waiting for the person, or the person said no.
+/// Whether lifting this key is already waiting for the person, or the person said no or
+/// took it back.
 fn asked_before(s: &Store, key: &str) -> StoreResult<bool> {
-    for status in [ProposalStatus::Pending, ProposalStatus::Rejected] {
-        let asked = s
-            .list_proposals(Some(status), None, ASKED_SCAN)?
-            .iter()
-            .any(|p| {
-                p.op == ProposalOp::PromoteHabit
-                    && p.payload["key"]
-                        .as_str()
-                        .is_some_and(|k| k.trim().to_lowercase() == key)
-            });
-        if asked {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let statuses = [
+        ProposalStatus::Pending,
+        ProposalStatus::Rejected,
+        ProposalStatus::Undone,
+    ];
+    Ok(s.proposals_in_reach(&statuses, None)?.iter().any(|p| {
+        p.op == ProposalOp::PromoteHabit
+            && p.payload["key"]
+                .as_str()
+                .is_some_and(|k| k.trim().to_lowercase() == key)
+    }))
 }

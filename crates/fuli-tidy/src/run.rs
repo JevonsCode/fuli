@@ -14,7 +14,7 @@ use fuli_store::{ProposalInput, Store, StoreError, StoreResult, TidyRunResult};
 use crate::apply::{BY_POLICY, apply_with_promotion};
 use crate::check::{CheckLimits, CheckedOp, Rejected, check_answer, decide};
 use crate::context::{
-    known_memory, other_project_habits, said_no, suggestion_line, waiting_suggestions,
+    known_memory, other_project_habits, said_no, said_no_lines, waiting_suggestions,
 };
 use crate::gate::TidyCaps;
 use crate::hold::Holds;
@@ -109,7 +109,7 @@ pub fn tidy_project(
     batch.waiting = waiting_suggestions(store, project_id, &sheet)?;
     batch.other_habits = other_project_habits(store, project_id, &sheet)?;
     let turned_down = said_no(store, project_id)?;
-    batch.said_no = turned_down.iter().filter_map(suggestion_line).collect();
+    batch.said_no = said_no_lines(&turned_down);
     let holds = Holds::load(store, project_id, &turned_down)?;
 
     let run = store.start_tidy_run(source_kind, &model.name(), "")?;
