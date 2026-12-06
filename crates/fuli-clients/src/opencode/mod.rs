@@ -56,6 +56,6 @@ impl Client for OpenCode {
         Some(self)
     }
     fn wake(&self) -> Option<&dyn ProviderAdapter> {
-        Some(&wake::ADAPTER)
+        Some(&wake::WAKE)
     }
 }

@@ -12,7 +12,7 @@ use crate::live::{
     Answer, Driver, Launch, LiveEvent, LiveTracker, Out, STOPPED, WAKE_TIMEOUT, first_line,
 };
 use crate::policy::looks_like_login_problem;
-use crate::process::{WAKE_ENV, kill_process_tree, os_command, resolve_cli_binary};
+use crate::process::{WAKE_ENV, kill_process_tree, os_command, resolve_cli_binary, wslenv};
 
 /// How long a client may take to exit after its turn is over before it is stopped.
 const EXIT_GRACE: Duration = Duration::from_secs(4);
@@ -113,6 +113,14 @@ fn run_once(
         .stderr(Stdio::piped());
     for (k, v) in &launch.env {
         cmd.env(k, v);
+    }
+    // A client inside WSL only sees the variables WSLENV names.
+    if launch.program == crate::opencode::wake::WSL_PROGRAM {
+        let keys = std::iter::once(WAKE_ENV).chain(launch.env.iter().map(|(k, _)| k.as_str()));
+        cmd.env(
+            "WSLENV",
+            wslenv(keys, std::env::var("WSLENV").ok().as_deref()),
+        );
     }
     if let Some(dir) = cwd.filter(|s| !s.trim().is_empty())
         && Path::new(dir).is_dir()

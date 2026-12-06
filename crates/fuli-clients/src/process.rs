@@ -16,6 +16,29 @@ use crate::setup_plan::CommandRunner;
 /// Set to `1` for a client FULI woke to answer a message.
 pub const WAKE_ENV: &str = "FULI_WAKE";
 
+/// The `WSLENV` value that carries `keys` into a WSL child (and back out to a Windows
+/// program it starts), keeping whatever the person already shares. Names WSLENV cannot hold
+/// are left out.
+pub fn wslenv<'a>(keys: impl Iterator<Item = &'a str>, existing: Option<&str>) -> String {
+    let mut names: Vec<&str> = existing
+        .unwrap_or("")
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .collect();
+    for key in keys {
+        let plain = !key.is_empty() && !key.contains([':', '/', '=']);
+        let listed = names.iter().any(|n| {
+            n.split('/')
+                .next()
+                .is_some_and(|n| n.eq_ignore_ascii_case(key))
+        });
+        if plain && !listed {
+            names.push(key);
+        }
+    }
+    names.join(":")
+}
+
 /// Windows refuses command lines longer than 32 767 UTF-16 units; stay well below.
 pub const MAX_COMMAND_LINE: usize = 30_000;
 
@@ -283,6 +306,23 @@ impl CommandRunner for SystemCommandRunner {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wslenv_adds_each_name_once_and_keeps_what_was_shared() {
+        use super::wslenv;
+        let keys = [
+            "FULI_WAKE",
+            "OPENCODE_CONFIG_CONTENT",
+            "fuli_wake",
+            "A:B",
+            "",
+        ];
+        assert_eq!(
+            wslenv(keys.into_iter(), Some("USERPROFILE/p:FULI_WAKE/u")),
+            "USERPROFILE/p:FULI_WAKE/u:OPENCODE_CONFIG_CONTENT"
+        );
+        assert_eq!(wslenv(["X"].into_iter(), None), "X");
+    }
+
     use super::*;
     use crate::testutil::TempDir;
 
