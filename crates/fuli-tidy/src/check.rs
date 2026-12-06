@@ -207,7 +207,6 @@ fn check_one(
                     "key": key,
                     "content": body,
                     "rationale": raw.reason.trim(),
-                    "work_kinds": clean_list(&raw.work_kinds, 6),
                     "occasion": raw.occasion.trim(),
                 }),
                 wants_global,

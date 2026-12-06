@@ -31,7 +31,8 @@ pub struct ResolvedHabits {
 /// Rules of the resolution:
 ///
 /// 1. Only habits `in_effect` (active and stood behind by a person) count.
-/// 2. A habit tied to kinds of work applies only when the turn's kind matches.
+/// 2. A habit tied to kinds of work stays out when the turn's kind is known and differs;
+///    an unknown kind leaves it in.
 /// 3. Hard rules: no preference overrides one. Two hard rules on one key with different
 ///    wording are both withheld and shown as a conflict; neither wins silently.
 /// 4. Preferences: dropped when a hard rule governs the key. Otherwise the narrowest
@@ -262,10 +263,10 @@ mod tests {
         let coding = resolve_habits(std::slice::from_ref(&prd), Some("coding"));
         assert!(coding.preferences.is_empty());
         assert_eq!(coding.excluded_by_occasion, 1);
-        assert_eq!(
-            resolve_habits(std::slice::from_ref(&prd), None).excluded_by_occasion,
-            1
-        );
+        // Nothing says what the work is: the habit stays in and the bot judges.
+        let unknown = resolve_habits(std::slice::from_ref(&prd), None);
+        assert_eq!(unknown.excluded_by_occasion, 0);
+        assert_eq!(unknown.preferences.len(), 1);
         assert_eq!(resolve_habits(&[prd], Some("PRD")).preferences.len(), 1);
     }
 }

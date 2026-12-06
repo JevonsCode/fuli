@@ -133,6 +133,7 @@ fn apply_op(s: &Store, proposal: &Proposal, decided_by: &str) -> StoreResult<(Ta
                 content: text(p, "content").to_string(),
                 rationale: text(p, "rationale").to_string(),
                 applicability: Applicability {
+                    // Only suggestions made before kinds of work were dropped carry them.
                     work_kinds: list(p, "work_kinds"),
                     occasion: text(p, "occasion").to_string(),
                 },

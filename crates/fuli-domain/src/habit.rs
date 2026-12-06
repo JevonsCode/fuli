@@ -71,8 +71,9 @@ text_enum! {
 /// When a habit applies. Empty = always.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applicability {
-    /// Kinds of work (`coding`, `prd`, `writing`…). A habit tied to kinds stays out of
-    /// turns whose kind is unknown, so a PRD habit never leaks into a coding turn.
+    /// Kinds of work (`coding`, `prd`, `writing`…). Only older habits carry them; when
+    /// the turn's kind is known, a habit tied to other kinds stays out. Nothing reports a
+    /// turn's kind today, so the bot judges from `occasion` instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_kinds: Vec<String>,
     /// The occasion in plain words, for the bot to judge ("写对外文案时").
@@ -81,14 +82,14 @@ pub struct Applicability {
 }
 
 impl Applicability {
+    /// Whether the habit applies to a turn of this kind of work. An unknown kind matches:
+    /// leaving a habit out because nobody said what the work is would silently drop the
+    /// person's rules.
     pub fn matches(&self, work_kind: Option<&str>) -> bool {
-        if self.work_kinds.is_empty() {
-            return true;
-        }
         let Some(wk) = work_kind.map(str::trim).filter(|s| !s.is_empty()) else {
-            return false;
+            return true;
         };
-        self.work_kinds.iter().any(|k| k.eq_ignore_ascii_case(wk))
+        self.work_kinds.is_empty() || self.work_kinds.iter().any(|k| k.eq_ignore_ascii_case(wk))
     }
 }
 
