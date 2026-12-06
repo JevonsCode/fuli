@@ -11,13 +11,19 @@ use crate::registry::ClientHooks;
 
 pub fn parse(event_name: &str, payload: &str) -> Result<HookEvent, ClientError> {
     let mut event = parse_claude_style(ID, event_name, &payload_object(payload)?);
-    event.client_started = prompt_opens_with(&event, APP_REQUEST);
+    event.client_started = APP_REQUESTS
+        .iter()
+        .any(|opening| prompt_opens_with(&event, opening));
     Ok(event)
 }
 
-/// How the Codex app opens a request it makes for itself, such as asking its model to
-/// suggest the person's next message.
-const APP_REQUEST: &str = "This is an app-generated request";
+/// How the Codex app opens the requests it makes for itself: asking its model to suggest the
+/// person's next message, and folding its own memory notes together. The person asked
+/// neither, so they are not turns to remember. Codex marks them no other way in the payload.
+const APP_REQUESTS: [&str; 2] = [
+    "This is an app-generated request",
+    "Consolidate the supplied rollout summaries into",
+];
 
 pub fn render_injection(text: &str) -> String {
     render_additional_context(text)
@@ -62,6 +68,12 @@ mod tests {
         )
         .unwrap();
         assert!(own.client_started);
+        let memory = parse(
+            "",
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"t-3","prompt":"Consolidate the supplied rollout summaries into `memory_summary.md` so another agent can use them."}"#,
+        )
+        .unwrap();
+        assert!(memory.client_started);
         assert!(render_injection("ctx").contains("additionalContext"));
         assert_eq!(render_injection(""), "");
     }

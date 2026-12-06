@@ -172,10 +172,15 @@ mod tests {
                 .count(),
             1
         );
-        // DSH: nothing verified, nothing claimed.
+        // DSH: FULI can wake it; setup and hooks are not claimed.
         assert_eq!(
             get("dsh").unwrap().info().capabilities,
-            Capabilities::default()
+            Capabilities {
+                streaming: true,
+                resume: true,
+                read_only: true,
+                ..Capabilities::default()
+            }
         );
     }
 }

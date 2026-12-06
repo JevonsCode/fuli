@@ -546,7 +546,7 @@ mod tests {
 
         set(settings::WAKE_CLIENT, "cursor");
         refused("not installed");
-        set(settings::WAKE_CLIENT, "antigravity");
+        set(settings::WAKE_CLIENT, "some-new-client");
         refused("cannot wake");
         set(settings::WAKE_CLIENT, "");
 

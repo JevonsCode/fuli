@@ -10,13 +10,16 @@
 //!   whole `servers` map, so `fuli setup` must edit it as YAML, not as text. Not built yet.
 //! - Hooks: no plugin offers a prompt or stop hook that runs a command.
 //! - ACP: the only documented start is `pnpm dsh --profile acp` from a source checkout.
-//! - Headless runs: `dsh headless "<task>"` needs its own key, not a login the person
-//!   already has; its output shape (JSON, schema support) is not documented.
+//! - Wake: `dsh --profile headless --json`, a new session or an earlier one by
+//!   `--session-id` (`wake.rs`). It uses whatever model the headless profile is set to.
 //!
-//! Every capability stays false until a DSH session is seen calling a FULI tool. Turn a
-//! flag on only together with an implementation and a test that pins the behavior.
+//! The setup and hook flags stay false until FULI can do them. Turn a flag on only together
+//! with an implementation and a test that pins the behavior.
+
+pub mod wake;
 
 use crate::capabilities::{Capabilities, ClientInfo};
+use crate::live::ProviderAdapter;
 use crate::registry::Client;
 
 pub const ID: &str = "dsh";
@@ -35,9 +38,9 @@ pub static INFO: ClientInfo = ClientInfo {
         hook_stop: false,
         hook_session_start: false,
         mcp: false,
-        streaming: false,
-        resume: false,
-        read_only: false,
+        streaming: true,
+        resume: true,
+        read_only: true,
         approvals: false,
         images: false,
         questions: false,
@@ -49,5 +52,8 @@ pub static INFO: ClientInfo = ClientInfo {
 impl Client for Dsh {
     fn info(&self) -> &'static ClientInfo {
         &INFO
+    }
+    fn wake(&self) -> Option<&dyn ProviderAdapter> {
+        Some(&wake::DshAdapter)
     }
 }

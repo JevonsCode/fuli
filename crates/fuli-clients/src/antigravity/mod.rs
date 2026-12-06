@@ -10,17 +10,20 @@
 //! (`one_shot.rs`) only after the person opted in: agy has no flag that turns tools off, so a
 //! one-shot run relies on plan mode plus the sandbox.
 //!
+//! Wake is its print mode with the event stream (`wake.rs`): a new conversation, or an
+//! earlier one by `--conversation <id>`; a read-only bot runs in plan mode.
+//!
 //! Not offered, because it is not verified:
-//! - Wake over `agy acp`: whether a read-only run is enforced (permission asks, tool kinds)
-//!   has not been checked against a recorded session.
 //! - Hooks: no hook mechanism shows in the help.
 //! - The JSON shape of `--output-format json` was not recorded from a real run; the parser
 //!   accepts the fields described in `one_shot.rs` and fails with `BadOutput` otherwise.
 
 pub mod one_shot;
 pub mod setup;
+pub mod wake;
 
 use crate::capabilities::{Capabilities, ClientInfo};
+use crate::live::ProviderAdapter;
 use crate::one_shot::OneShot;
 use crate::registry::{Client, ClientSetup};
 
@@ -40,9 +43,9 @@ pub static INFO: ClientInfo = ClientInfo {
         hook_stop: false,
         hook_session_start: false,
         mcp: true,
-        streaming: false,
-        resume: false,
-        read_only: false,
+        streaming: true,
+        resume: true,
+        read_only: true,
         approvals: false,
         images: false,
         questions: false,
@@ -60,5 +63,8 @@ impl Client for Antigravity {
     }
     fn one_shot(&self) -> Option<&dyn OneShot> {
         Some(self)
+    }
+    fn wake(&self) -> Option<&dyn ProviderAdapter> {
+        Some(&wake::AgyAdapter)
     }
 }

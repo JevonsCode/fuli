@@ -239,14 +239,9 @@ fn a_missing_folder_or_program_is_refused_before_starting() {
 }
 
 #[test]
-fn clients_without_a_wake_are_named_in_the_error() {
+fn a_client_fuli_does_not_know_is_named_in_the_error() {
     let tmp = TempDir::new("registry");
     let mut req = request(tmp.path(), BotPermissions::default());
-    // DSH has no verified way to be woken; nothing is started.
-    req.client_id = "dsh".into();
-    let err = wake_in_client(&req, &mut |_| {}).unwrap_err();
-    assert!(matches!(err, WakeError::CannotWake { .. }), "{err:?}");
-    assert!(err.to_string().contains("cannot be woken"));
     req.client_id = "fuli-wake-test-unknown".into();
     let err = wake_in_client(&req, &mut |_| {}).unwrap_err();
     assert!(matches!(err, WakeError::UnknownClient { .. }));
