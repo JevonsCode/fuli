@@ -32,10 +32,22 @@ fn object(properties: Value, required: &[&str]) -> Value {
     })
 }
 
+/// Shared by the tools that write into a project.
+const PROJECT: &str = "Name or id; default this folder's.";
+
 /// Every tool, in the order clients list them.
 pub fn tool_defs() -> Vec<ToolDef> {
-    let text = |description: &str| json!({"type": "string", "description": description});
-    let choice = |values: &[&str], description: &str| json!({"type": "string", "enum": values, "description": description});
+    // An empty description is left out: every client pays for each byte of this list.
+    let described = |mut field: Value, description: &str| {
+        if !description.is_empty() {
+            field["description"] = json!(description);
+        }
+        field
+    };
+    let text = |description: &str| described(json!({"type": "string"}), description);
+    let choice = |values: &[&str], description: &str| {
+        described(json!({"type": "string", "enum": values}), description)
+    };
     vec![
         ToolDef {
             name: TOOL_START,
@@ -45,7 +57,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "task": text("What the person asked, in one line."),
                     "work_item_id": text("Resume this board row; returns its last checkpoint."),
                     "bot": text("Only when the person addressed a bot by name."),
-                    "folder": text("The folder you work in (full path). Used when FULI cannot tell it otherwise."),
+                    "folder": text("Your working folder (full path), when FULI cannot tell it."),
                 }),
                 &["task"],
             ),
@@ -61,7 +73,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
                         "items": {"type": "string", "enum": ["knowledge", "habit", "bot_memory", "workflow", "episode", "source_doc"]},
                         "description": "Default: knowledge, habits, your own notes, workflows. Name `episode` to search raw past conversation."
                     },
-                    "id": text("Read one piece in full by its id (give `kinds` with its one kind)."),
+                    "id": text("Read one piece in full by its id."),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 30},
                 }),
                 &[],
@@ -80,6 +92,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "habit_class": choice(&["hard_rule", "preference"], ""),
                     "steps": {"type": "array", "items": {"type": "string"}, "description": "For a workflow."},
                     "scope": choice(&["project", "global"], "Default project."),
+                    "project": text(PROJECT),
                     "id": text("Rewrite one of your own notes."),
                 }),
                 &["kind", "title", "body"],
@@ -98,6 +111,8 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "next_steps": text(""),
                     "needs_decision": text("What the person has to decide; empty clears it."),
                     "summary": text("For checkpoint: what was done and what is left."),
+                    "decisions": text("For checkpoint: what was decided."),
+                    "project": text(PROJECT),
                     "all_projects": {"type": "boolean", "description": "For list: every project, not just this one."},
                 }),
                 &["action"],
@@ -175,6 +190,39 @@ mod tests {
         }
         assert!(is_known_tool("fuli_recall"));
         assert!(!is_known_tool("fuli_delete_everything"));
+    }
+
+    #[test]
+    fn a_bot_can_name_the_project_it_saves_into_or_works_on() {
+        // The service already reads `project`; a closed schema must let a bot send it.
+        for def in tool_defs()
+            .iter()
+            .filter(|d| [TOOL_SAVE, TOOL_BOARD].contains(&d.name))
+        {
+            assert!(
+                def.input_schema["properties"].get("project").is_some(),
+                "{}",
+                def.name
+            );
+        }
+        let board = tool_defs()
+            .into_iter()
+            .find(|d| d.name == TOOL_BOARD)
+            .unwrap();
+        assert!(board.input_schema["properties"].get("decisions").is_some());
+    }
+
+    #[test]
+    fn an_empty_description_is_left_out() {
+        let save = tool_defs()
+            .into_iter()
+            .find(|d| d.name == TOOL_SAVE)
+            .unwrap();
+        assert!(
+            save.input_schema["properties"]["kind"]
+                .get("description")
+                .is_none()
+        );
     }
 
     #[test]
