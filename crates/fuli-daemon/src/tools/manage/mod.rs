@@ -3,6 +3,8 @@
 
 use serde_json::{Value, json};
 
+use fuli_domain::Project;
+
 use super::{Env, Outcome, Source, ToolError, ToolResult, args};
 use crate::settings;
 
@@ -25,6 +27,9 @@ pub enum Tier {
     Write,
     /// Erases something or touches a secret. The person, or a bot the person allowed to manage.
     Admin,
+    /// Puts back into force what the person switched off or what waits for them. Only the
+    /// person: a bot must never be able to say yes for them.
+    Person,
 }
 
 pub struct Action {
@@ -88,6 +93,32 @@ fn allowed(env: &Env<'_>, action: &Action) -> Result<(), ToolError> {
             "{} erases data or touches a secret, so the person does it in the FULI window (or allows this bot to manage FULI)",
             action.name
         ))),
+        Tier::Person => Err(ToolError::not_allowed(format!(
+            "{} is the person's own say; ask them, they can do it in the FULI window",
+            action.name
+        ))),
+    }
+}
+
+/// Whether the caller may see memory tied to `project_id`: the person sees every
+/// project, a bot its own project and what belongs to none.
+pub(super) fn in_reach(env: &Env<'_>, project_id: Option<&str>) -> bool {
+    env.source.is_person() || project_id.is_none() || project_id == env.ctx.project_id()
+}
+
+/// The project a look is about: the one named in `field`, else the caller's. A bot may
+/// name only its own; other projects are the person's to look at.
+pub(super) fn readable_project(
+    env: &Env<'_>,
+    a: &Value,
+    field: &str,
+) -> Result<Option<Project>, ToolError> {
+    let project = args::project(env, a, field)?;
+    match &project {
+        Some(p) if !in_reach(env, Some(&p.id)) => Err(ToolError::not_allowed(
+            "a bot sees its own project's memory and the global pieces; the person can look at other projects in the FULI window",
+        )),
+        _ => Ok(project),
     }
 }
 
@@ -100,6 +131,7 @@ fn help(about: Option<&str>) -> Outcome {
             "who": match action.tier {
                 Tier::Read | Tier::Write => "anyone",
                 Tier::Admin => "the person, or a bot allowed to manage",
+                Tier::Person => "the person",
             },
         })),
         // One line per action; the arguments come with `help` for one action.
