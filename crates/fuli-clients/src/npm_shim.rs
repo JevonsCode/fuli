@@ -19,7 +19,10 @@ pub(crate) fn direct_command(shim: &Path) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     let folder = shim.parent()?;
-    let script = folder.join(script_in(&std::fs::read_to_string(shim).ok()?)?);
+    // The shim writes the path the Windows way; taken piece by piece it names the same file
+    // wherever this runs.
+    let mut script = folder.to_path_buf();
+    script.extend(script_in(&std::fs::read_to_string(shim).ok()?)?.split('\\'));
     if !script.is_file() {
         return None;
     }
@@ -76,10 +79,7 @@ mod tests {
 
         let (node, found) = direct_command(&shim).expect("an npm shim");
         assert_eq!(node, PathBuf::from("node"));
-        assert_eq!(
-            found,
-            tmp.path().join("node_modules\\@acme\\tool\\dist\\cli.js")
-        );
+        assert_eq!(found, script.join("cli.js"));
         // node installed beside the shim is the one it would have used.
         std::fs::write(tmp.path().join("node.exe"), "").unwrap();
         assert_eq!(
