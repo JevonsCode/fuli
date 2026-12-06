@@ -31,7 +31,8 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 const FAILURES_KEY: &str = "tidy.failures";
 /// Failed runs in a row on one project's oldest turns; the project id (or `none`) follows.
 const PROJECT_FAILURES_PREFIX: &str = "tidy.failures.";
-/// After this many failures in a row on one project's turns, those turns are skipped.
+/// After at least this many failures in a row on one project's turns, and only once a try
+/// was down to a single turn, that one turn is skipped.
 const GIVE_UP_AFTER: u32 = 3;
 /// A run still marked running after this many timeouts was cut off by a stop.
 const STALE_AFTER_TIMEOUTS: u64 = 4;
@@ -41,8 +42,19 @@ const SEEN_EVENTS_KEPT_HOURS: i64 = 7 * 24;
 /// What a tool call can ask of the tidying thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TidyRequest {
-    /// Tidy what waits now, without waiting for the usual thresholds.
-    RunNow,
+    /// Look at what waits now. When the person asked, tidy it without waiting for the
+    /// usual thresholds, even when tidying is switched off. When a bot asked, it is only an
+    /// early look: tidying still has to be on, under the daily cap, and patient.
+    RunNow { by_person: bool },
+}
+
+impl TidyRequest {
+    /// Whether this request may skip the person's limits on tidying.
+    pub fn by_person(self) -> bool {
+        match self {
+            Self::RunNow { by_person } => by_person,
+        }
+    }
 }
 
 /// What happened to one project's waiting turns.
@@ -122,6 +134,7 @@ pub fn tidy_due(
         };
 
         let started = Instant::now();
+        let waiting_turns = batch.turns;
         let project_id = batch.project_id.as_deref();
         let failures_key = project_failures_key(project_id);
         let earlier_failures = count(store, &failures_key)?;
@@ -158,21 +171,26 @@ pub fn tidy_due(
             Err(TidyError::Model(err)) => {
                 runs_last_24h += 1;
                 let failures = earlier_failures + 1;
-                if failures < GIVE_UP_AFTER {
+                let one_turn = batch_settings.caps.max_turns_per_run <= 1 || waiting_turns <= 1;
+                if failures < GIVE_UP_AFTER || !one_turn {
+                    // Keep halving until the try holds a single turn, so only the turn
+                    // that fails is ever given up on.
                     store.set_setting(&failures_key, &failures.to_string())?;
                     BatchOutcome::Failed(err.to_string())
                 } else {
                     store.delete_setting(&failures_key)?;
                     let why = err.to_string();
+                    let mut single = batch_settings.clone();
+                    single.caps.max_turns_per_run = 1;
                     give_up_on_turns(
                         store,
                         picked.kind,
                         &picked.model.name(),
                         project_id,
-                        &batch_settings,
+                        &single,
                         &why,
                     )?;
-                    BatchOutcome::Failed(format!("{why}; these turns were skipped"))
+                    BatchOutcome::Failed(format!("{why}; this turn was skipped"))
                 }
             }
         };
@@ -295,7 +313,7 @@ fn background_loop(app: &App, db_path: &Path, requests: &Receiver<TidyRequest>) 
         let _ = tidy_due(&store, &pick, manual);
         let _ = source_sync::refresh_due(&store);
         manual = match requests.recv_timeout(LOOK_EVERY) {
-            Ok(TidyRequest::RunNow) => true,
+            Ok(request) => request.by_person(),
             Err(RecvTimeoutError::Timeout) => false,
             Err(RecvTimeoutError::Disconnected) => return,
         };
@@ -434,6 +452,79 @@ mod tests {
         );
     }
 
+    /// Fails every request with one fixed error.
+    struct FailingModel {
+        error: LlmError,
+    }
+
+    impl DecisionModel for FailingModel {
+        fn name(&self) -> String {
+            "failing-model".into()
+        }
+        fn decide(&self, _req: &DecisionRequest) -> Result<DecisionResponse, LlmError> {
+            Err(self.error.clone())
+        }
+    }
+
+    #[test]
+    fn trouble_with_the_source_waits_and_never_costs_a_project_its_turns() {
+        let errors = [
+            LlmError::Timeout,
+            LlmError::Unavailable(
+                "the endpoint rejected both structured and plain JSON requests".into(),
+            ),
+            LlmError::Auth,
+        ];
+        for error in errors {
+            let store = Store::open_in_memory().unwrap();
+            let shop = store.create_project("Shop", "").unwrap();
+            let blog = store.create_project("Blog", "").unwrap();
+            for n in 0..2 {
+                record_turn(&store, &shop.id, n);
+                record_turn(&store, &blog.id, n);
+            }
+            let failing = move |_: &Store| {
+                Ok(Some(Picked {
+                    kind: ModelSourceKind::ApiKey,
+                    model: Box::new(FailingModel {
+                        error: error.clone(),
+                    }),
+                }))
+            };
+            for _ in 0..8 {
+                let results = tidy_due(&store, &failing, true).unwrap();
+                let failed = results
+                    .iter()
+                    .filter(|r| matches!(r.outcome, BatchOutcome::Failed(_)))
+                    .count();
+                assert_eq!(failed, 1, "the second project is not asked: {results:?}");
+                assert!(
+                    !settings::text(&store, settings::TIDY_BACKOFF_UNTIL)
+                        .unwrap()
+                        .is_empty(),
+                    "the source is waited for"
+                );
+                for project in [&shop.id, &blog.id] {
+                    assert!(
+                        settings::text(&store, &format!("tidy.failures.{project}"))
+                            .unwrap()
+                            .is_empty(),
+                        "the project's tries are not spent"
+                    );
+                }
+                // The person presses "tidy now" after the wait, again and again.
+                store.delete_setting(settings::TIDY_BACKOFF_UNTIL).unwrap();
+            }
+            let waiting: usize = store
+                .waiting_batches()
+                .unwrap()
+                .iter()
+                .map(|b| b.turns)
+                .sum();
+            assert_eq!(waiting, 4, "no turn is skipped");
+        }
+    }
+
     /// Gives an unusable answer for the project named `Broken` and an empty one otherwise,
     /// and remembers how many turns each request carried.
     struct PickyModel {
@@ -536,6 +627,57 @@ mod tests {
             "a fresh start with what is left"
         );
         assert!(matches!(fourth[0].outcome, BatchOutcome::Failed(_)));
+    }
+
+    #[test]
+    fn a_big_batch_is_halved_down_to_one_turn_before_any_turn_is_skipped() {
+        let store = Store::open_in_memory().unwrap();
+        let broken = store.create_project("Broken", "").unwrap();
+        for n in 0..8 {
+            record_turn(&store, &broken.id, n);
+        }
+        store
+            .set_setting(settings::TIDY_MAX_TURNS_PER_RUN, "8")
+            .unwrap();
+        let turns_shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let shown = turns_shown.clone();
+        let picky = move |_: &Store| {
+            Ok(Some(Picked {
+                kind: ModelSourceKind::ApiKey,
+                model: Box::new(PickyModel {
+                    turns_shown: shown.clone(),
+                }),
+            }))
+        };
+        for _ in 0..3 {
+            tidy_due(&store, &picky, true).unwrap();
+        }
+        assert_eq!(*turns_shown.borrow(), vec![8, 4, 2]);
+        assert_eq!(
+            store.episodes_waiting(Some(&broken.id), 20).unwrap().len(),
+            8,
+            "three failures on a batch of two skip nothing"
+        );
+        let fourth = tidy_due(&store, &picky, true).unwrap();
+        let BatchOutcome::Failed(why) = &fourth[0].outcome else {
+            panic!("{:?}", fourth[0].outcome);
+        };
+        assert!(why.contains("this turn was skipped"), "{why}");
+        assert_eq!(*turns_shown.borrow(), vec![8, 4, 2, 1]);
+        assert_eq!(
+            store.episodes_waiting(Some(&broken.id), 20).unwrap().len(),
+            7,
+            "only the one failing turn is given up on"
+        );
+        let last = store.last_tidy_run().unwrap().unwrap();
+        assert_eq!(last.status, TidyStatus::Failed);
+        assert!(last.note.contains("skipped 1 turns"), "{}", last.note);
+    }
+
+    #[test]
+    fn only_the_person_s_request_skips_the_limits() {
+        assert!(TidyRequest::RunNow { by_person: true }.by_person());
+        assert!(!TidyRequest::RunNow { by_person: false }.by_person());
     }
 
     #[test]
