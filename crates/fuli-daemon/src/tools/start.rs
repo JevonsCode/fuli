@@ -2,13 +2,29 @@
 
 use serde_json::{Value, json};
 
-use fuli_domain::BoardQuery;
+use fuli_domain::{
+    BoardQuery, EvidenceStatus, Habit, HitKind, RecallScope, redact_secrets, rfc3339_hours_ago,
+};
+use fuli_search::{RecallRequest, recall};
+use fuli_store::Store;
 
-use super::{Env, Outcome, ToolResult, args, rows};
+use super::{Env, Outcome, ToolError, ToolResult, args, rows};
+use crate::calls::clip_chars;
 
 const MAX_HABITS: usize = 12;
 const MAX_WORK_ROWS: usize = 5;
 const MAX_NOTES: usize = 5;
+const MAX_OWNERS: usize = 8;
+/// "When it applies" stays short: the model judges from it, it is not a rule text.
+const WHEN_CHARS: usize = 80;
+const MAX_RELATED: usize = 5;
+/// A related title scoring under this share of the best one is left out.
+const RELATED_SCORE_SHARE: f64 = 0.25;
+const MAX_RECENT: usize = 3;
+const RECENT_HOURS: i64 = 24;
+const RECENT_PROMPT_CHARS: usize = 100;
+/// The whole answer stays under this many bytes; every task pays for it once.
+const MAX_START_BYTES: usize = 6000;
 
 pub fn run(env: &Env<'_>) -> ToolResult {
     let store = env.store;
@@ -55,25 +71,28 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             "name": p.name,
             "about": p.description,
         })),
-        "rules": habits.hard_rules.iter().map(|h| h.content.as_str()).collect::<Vec<_>>(),
+        "rules": habits.hard_rules.iter().map(rule_line).collect::<Vec<_>>(),
         "habits": habits
             .preferences
             .iter()
             .take(MAX_HABITS)
-            .map(|h| json!({ "key": h.key, "content": h.content }))
+            .map(habit_line)
             .collect::<Vec<_>>(),
     });
     let extra = data.as_object_mut().expect("built as an object above");
     if ctx.project.is_none() {
         extra.insert(
             "project_hint".into(),
-            json!("No project has the folder this call came from. If you work in a project's folder, call fuli_start again with `folder`."),
+            json!("This folder is in no FULI project, so only global memory applies. If you work in a project's folder, call fuli_start again with `folder`; otherwise the person can add this one to a project."),
         );
     }
     if habits.preferences.len() > MAX_HABITS {
         extra.insert(
             "more_habits".into(),
-            json!(habits.preferences.len() - MAX_HABITS),
+            json!(format!(
+                "{} more: fuli_manage habit.list",
+                habits.preferences.len() - MAX_HABITS
+            )),
         );
     }
     if !habits.conflicts.is_empty() {
@@ -87,12 +106,6 @@ pub fn run(env: &Env<'_>) -> ToolResult {
                     .map(|c| c.key.as_str())
                     .collect::<Vec<_>>()
             ),
-        );
-    }
-    if ctx.project.is_none() {
-        extra.insert(
-            "note".into(),
-            json!("This folder is in no FULI project, so only global memory applies. The person can add it to a project."),
         );
     }
     if bot.is_none() && !ctx.bot_candidates.is_empty() {
@@ -112,6 +125,7 @@ pub fn run(env: &Env<'_>) -> ToolResult {
         .list_bots(false)?
         .iter()
         .filter(|other| Some(other.id.as_str()) != bot_id && !other.permissions.owns.is_empty())
+        .take(MAX_OWNERS)
         .map(|other| json!({ "bot": other.name, "owns": other.permissions.owns }))
         .collect();
     if !owned.is_empty() {
@@ -129,7 +143,23 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             include_done: false,
             limit: Some(MAX_WORK_ROWS),
         })?;
-        extra.insert("work".into(), work.iter().map(rows::work).collect());
+        let mut lines = Vec::new();
+        for row in &work {
+            let by = match row.bot_id.as_deref() {
+                Some(id) => store.get_bot(id)?.map(|b| b.name),
+                None => None,
+            };
+            lines.push(rows::board_line(row, by.as_deref()));
+        }
+        extra.insert("work".into(), json!(lines));
+        let recent = recent_elsewhere(env, project_id)?;
+        if !recent.is_empty() {
+            extra.insert("recent".into(), json!(recent));
+        }
+    }
+    let waiting = store.pending_proposal_count_for(project_id)?;
+    if waiting > 0 {
+        extra.insert("waiting_for_you".into(), json!(waiting));
     }
     if let Some(work_item_id) = args::given(env.args, "work_item_id") {
         extra.insert("resume".into(), resume(env, work_item_id, session)?);
@@ -150,6 +180,17 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             );
         }
     }
+    if let Some(task) = args::given(env.args, "task") {
+        let related = related(store, task, project_id, bot_id)?;
+        if !related.is_empty() {
+            extra.insert("related".into(), json!(related));
+            extra.insert(
+                "related_note".into(),
+                json!("Titles only: fuli_recall with `id` reads one in full."),
+            );
+        }
+    }
+    fit(&mut data);
     Ok(Outcome::noted(
         data,
         match (&bot, &ctx.project) {
@@ -159,6 +200,132 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             (None, None) => "outside any project".to_string(),
         },
     ))
+}
+
+/// A hard rule as one line, clipped, with when it applies.
+fn rule_line(rule: &Habit) -> String {
+    let mut line = rows::preview(&rule.content);
+    let occasion = rule.applicability.occasion.trim();
+    if !occasion.is_empty() {
+        line.push_str(&format!(" (when: {})", clip_chars(occasion, WHEN_CHARS)));
+    }
+    line
+}
+
+/// A preference, clipped. Its id comes along only when the text was cut, to read it whole.
+fn habit_line(habit: &Habit) -> Value {
+    let content = rows::preview(&habit.content);
+    let mut line = json!({ "key": habit.key, "content": content });
+    if habit.content.chars().count() > rows::PREVIEW_CHARS {
+        line["id"] = json!(habit.id);
+    }
+    let occasion = habit.applicability.occasion.trim();
+    if !occasion.is_empty() {
+        line["when"] = json!(clip_chars(occasion, WHEN_CHARS));
+    }
+    line
+}
+
+/// Workflows, knowledge and the bot's notes whose titles share words with the task, as
+/// titles only. Fetched for this task, not pushed into every prompt.
+fn related(
+    store: &Store,
+    task: &str,
+    project_id: Option<&str>,
+    bot_id: Option<&str>,
+) -> Result<Vec<Value>, ToolError> {
+    let found = recall(
+        store,
+        &RecallRequest {
+            query: task.to_string(),
+            scope: RecallScope {
+                project_id: project_id.map(str::to_string),
+                bot_id: bot_id.map(str::to_string),
+                kinds: vec![HitKind::Workflow, HitKind::Knowledge, HitKind::BotMemory],
+            },
+            limit: MAX_RELATED,
+            // Titles only: no body is sent, so none counts as used.
+            budget_bytes: 0,
+            for_bot: true,
+        },
+    )?;
+    if found.status == EvidenceStatus::Insufficient {
+        return Ok(Vec::new());
+    }
+    let best = found.hits.iter().map(|h| h.score).fold(0.0, f64::max);
+    Ok(found
+        .hits
+        .iter()
+        .filter(|h| h.score >= best * RELATED_SCORE_SHARE)
+        .map(|h| json!({ "kind": h.kind, "id": h.id, "title": h.title }))
+        .collect())
+}
+
+/// Other sessions in this project over the last day, newest first: where to pick up when
+/// the person moved here from another client, even if no checkpoint was written.
+fn recent_elsewhere(env: &Env<'_>, project_id: &str) -> Result<Vec<Value>, ToolError> {
+    let store = env.store;
+    let sessions = store.sessions_between(
+        &rfc3339_hours_ago(RECENT_HOURS),
+        // Any time from then on.
+        "9999",
+        Some(project_id),
+        MAX_RECENT + 1,
+    )?;
+    let mut out = Vec::new();
+    for s in sessions {
+        if s.client_id == env.ctx.client
+            && Some(s.session_id.as_str()) == env.ctx.session_id.as_deref()
+        {
+            continue;
+        }
+        let mut line = json!({
+            "client": s.client_id,
+            "at": s.last_at,
+            "said": clip_chars(&redact_secrets(&s.last_prompt), RECENT_PROMPT_CHARS),
+        });
+        if let Some(last) = store
+            .episodes_of_session(&s.client_id, &s.session_id, 1)?
+            .pop()
+        {
+            line["episode"] = json!(last.id);
+        }
+        out.push(line);
+        if out.len() == MAX_RECENT {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Keeps the answer under `MAX_START_BYTES`: the last rows of the lists go first, in this
+/// order, and the answer says it was cut.
+fn fit(data: &mut Value) {
+    const TRIM_ORDER: [&str; 7] = [
+        "related",
+        "recent",
+        "your_notes",
+        "owned_by_others",
+        "work",
+        "habits",
+        "rules",
+    ];
+    let mut cut = false;
+    for field in TRIM_ORDER {
+        while data.to_string().len() > MAX_START_BYTES {
+            let Some(list) = data.get_mut(field).and_then(Value::as_array_mut) else {
+                break;
+            };
+            if list.pop().is_none() {
+                break;
+            }
+            cut = true;
+        }
+    }
+    if cut {
+        data["cut"] =
+            json!("Cut to size: fuli_manage habit.list and fuli_board list show the rest.");
+    }
 }
 
 /// The board row to pick up again and where it was left.
@@ -325,6 +492,13 @@ mod tests {
         assert_eq!(data["rules"], json!(["Never push without asking."]));
         assert_eq!(data["habits"][0]["key"], "reply.style");
         assert_eq!(data["work"][0]["title"], "Checkout page");
+        // The board row is the caller's own project: no ids it cannot use, the bot by name.
+        assert_eq!(data["work"][0]["bot"], "Mira");
+        assert!(data["work"][0].get("project_id").is_none());
+        assert!(data["work"][0].get("bot_id").is_none());
+        assert!(data["work"][0].get("updated_at").is_none());
+        assert!(data.get("waiting_for_you").is_none());
+        assert!(data.get("recent").is_none());
         assert_eq!(
             data["resume"]["last_checkpoint"]["state"],
             "form built, payment left"
@@ -354,12 +528,204 @@ mod tests {
         .unwrap();
         assert_eq!(data["you"]["name"], "Otto");
         assert!(data["project"].is_null());
-        assert!(data["note"].as_str().unwrap().contains("no FULI project"));
+        let hint = data["project_hint"].as_str().unwrap();
+        assert!(hint.contains("no FULI project") && hint.contains("`folder`"));
+        assert!(
+            data.get("note").is_none(),
+            "one note, not two saying the same"
+        );
         let session = app.store().get_session("codex", "s9").unwrap().unwrap();
         assert_eq!(session.bot_id.as_deref(), Some(other.id.as_str()));
 
         let (code, _) =
             bot_call(&app, TOOL_START, json!({"task": "x", "bot": "nobody"})).unwrap_err();
         assert_eq!(code, "not_found");
+    }
+
+    #[test]
+    fn start_names_the_memory_that_shares_words_with_the_task_as_titles_only() {
+        use fuli_domain::WorkflowStatus;
+        use fuli_store::{KnowledgeInput, WorkflowInput};
+
+        let app = app("start-related");
+        let (project_id, _) = shop_with_mira(&app);
+        let steps = {
+            let store = app.store();
+            store
+                .save_knowledge(&KnowledgeInput {
+                    project_id: Some(project_id.clone()),
+                    title: "Tea suppliers".into(),
+                    body: "Two farms in the hills.".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            store
+                .save_workflow(&WorkflowInput {
+                    project_id: Some(project_id.clone()),
+                    title: "Release steps".into(),
+                    steps: vec!["tag".into(), "publish".into()],
+                    status: WorkflowStatus::Active,
+                    ..Default::default()
+                })
+                .unwrap()
+                .id
+        };
+        let data = bot_call(&app, TOOL_START, json!({"task": "release 0.27.5"})).unwrap();
+        assert_eq!(
+            data["related"],
+            json!([{"kind": "workflow", "id": steps, "title": "Release steps"}])
+        );
+        assert!(
+            data["related_note"]
+                .as_str()
+                .unwrap()
+                .contains("fuli_recall")
+        );
+
+        let plain = bot_call(&app, TOOL_START, json!({"task": "say hello"})).unwrap();
+        assert!(plain.get("related").is_none() && plain.get("related_note").is_none());
+    }
+
+    #[test]
+    fn start_shows_other_recent_sessions_of_the_project_but_not_the_callers_own() {
+        use fuli_store::EpisodeStart;
+
+        let app = app("start-recent");
+        let (project_id, _) = shop_with_mira(&app);
+        let theirs = {
+            let store = app.store();
+            let turn = |client: &str, session: &str, prompt: &str| {
+                let turn = store
+                    .begin_episode(&EpisodeStart {
+                        client_id: client.into(),
+                        session_id: session.into(),
+                        project_id: Some(project_id.clone()),
+                        prompt: prompt.into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                store
+                    .finish_episode(client, session, "ok", &[], None)
+                    .unwrap();
+                turn.id
+            };
+            turn("codex", "s1", "my own turn");
+            turn("claude-code", "s7", "start the refund page");
+            // Cut off by the quota: no Stop ever came.
+            store
+                .begin_episode(&EpisodeStart {
+                    client_id: "claude-code".into(),
+                    session_id: "s7".into(),
+                    project_id: Some(project_id.clone()),
+                    prompt: format!("wire the refund button {}", "x".repeat(300)),
+                    ..Default::default()
+                })
+                .unwrap()
+                .id
+        };
+        let data = bot_call(&app, TOOL_START, json!({"task": "go on"})).unwrap();
+        let recent = data["recent"].as_array().unwrap();
+        assert_eq!(recent.len(), 1, "{recent:?}");
+        assert_eq!(recent[0]["client"], "claude-code");
+        assert_eq!(recent[0]["episode"], theirs.as_str());
+        let said = recent[0]["said"].as_str().unwrap();
+        assert!(said.starts_with("wire the refund button"));
+        assert_eq!(said.chars().count(), 100);
+    }
+
+    #[test]
+    fn start_says_how_many_suggestions_wait_for_the_person_only_when_some_do() {
+        use fuli_domain::{EvidenceBasis, ProposalOp};
+        use fuli_store::ProposalInput;
+
+        let app = app("start-waiting");
+        let (project_id, _) = shop_with_mira(&app);
+        let quiet = bot_call(&app, TOOL_START, json!({"task": "x"})).unwrap();
+        assert!(quiet.get("waiting_for_you").is_none());
+        {
+            let store = app.store();
+            let other = store.create_project("Blog", "").unwrap();
+            for project in [Some(project_id.clone()), None, Some(other.id)] {
+                store
+                    .add_proposal(&ProposalInput {
+                        op: ProposalOp::AddKnowledge,
+                        project_id: project,
+                        payload: json!({"title": "t", "body": "b"}),
+                        quotes: Vec::new(),
+                        basis: EvidenceBasis::Inferred,
+                        reason: String::new(),
+                        source: String::new(),
+                        tidy_run_id: None,
+                    })
+                    .unwrap();
+            }
+        }
+        let data = bot_call(&app, TOOL_START, json!({"task": "x"})).unwrap();
+        assert_eq!(
+            data["waiting_for_you"], 2,
+            "this project's and the global one"
+        );
+    }
+
+    #[test]
+    fn long_habits_are_clipped_occasions_are_shown_and_the_answer_stays_small() {
+        use fuli_domain::Applicability;
+
+        let app = app("start-small");
+        let (project_id, _) = shop_with_mira(&app);
+        {
+            let store = app.store();
+            store
+                .save_habit(&HabitInput {
+                    scope: HabitScope::Project,
+                    scope_id: project_id.clone(),
+                    class: HabitClass::HardRule,
+                    key: "copy.tone".into(),
+                    content: "Plain words only.".into(),
+                    applicability: Applicability {
+                        occasion: "writing text people read".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .unwrap();
+            for n in 0..15 {
+                store
+                    .save_habit(&HabitInput {
+                        key: format!("habit.{n:02}"),
+                        content: format!("{n} {}", "word ".repeat(80)),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        let data = bot_call(&app, TOOL_START, json!({"task": "x"})).unwrap();
+        assert_eq!(
+            data["rules"][0],
+            "Plain words only. (when: writing text people read)"
+        );
+        let first = &data["habits"][0];
+        assert!(first["content"].as_str().unwrap().chars().count() <= 160);
+        assert!(
+            first["id"].is_string(),
+            "a clipped habit can be read whole by id"
+        );
+        assert_eq!(data["more_habits"], "3 more: fuli_manage habit.list");
+        assert!(data.get("cut").is_none());
+
+        // However many rules pile up, the answer keeps its size and says it was cut.
+        for n in 0..60 {
+            app.store()
+                .save_habit(&HabitInput {
+                    class: HabitClass::HardRule,
+                    key: format!("rule.{n:02}"),
+                    content: format!("{n} {}", "never ".repeat(60)),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let data = bot_call(&app, TOOL_START, json!({"task": "x"})).unwrap();
+        assert!(data.to_string().len() <= super::MAX_START_BYTES);
+        assert!(data["cut"].as_str().unwrap().contains("habit.list"));
     }
 }
