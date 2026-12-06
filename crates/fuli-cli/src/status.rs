@@ -1,10 +1,12 @@
 //! `fuli status`: whether the background service runs and how it is doing, then one line per
-//! client saying whether it is installed and what FULI can do with it.
+//! client saying whether it is installed, whether FULI is connected to it right now, and what
+//! FULI can do with it.
 
 use std::collections::HashSet;
 use std::io::Write;
+use std::path::Path;
 
-use fuli_clients::{Capabilities, registry};
+use fuli_clients::{Capabilities, Client, registry};
 use fuli_ipc::{IpcResponse, MemorySnapshot, UiLifecycleState};
 use serde_json::{Value, json};
 
@@ -23,11 +25,24 @@ pub struct ServiceState {
     pub window: UiLifecycleState,
 }
 
+/// Whether FULI is set up in a client, read from the client's own files right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    /// Everything `fuli setup` would write is already there.
+    Connected,
+    /// Something of FULI's is there, but `fuli setup` would still change it.
+    Outdated,
+    NotConnected,
+    /// FULI has no setup for this client, or its files could not be read.
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClientRow {
     pub id: &'static str,
     pub name: &'static str,
     pub installed: bool,
+    pub connection: Connection,
     pub capabilities: Capabilities,
 }
 
@@ -51,18 +66,40 @@ pub fn run(ctx: &Context, json: bool, out: &mut dyn Write) -> i32 {
 
 fn gather(ctx: &Context) -> Report {
     let installed: HashSet<&str> = registry::installed().iter().map(|c| c.info().id).collect();
+    let home = fuli_clients::process::home_dir();
+    let bin = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
     let clients = registry::capability_table()
         .into_iter()
         .map(|(id, name, capabilities)| ClientRow {
             id,
             name,
             installed: installed.contains(id),
+            connection: registry::get(id)
+                .map_or(Connection::Unknown, |c| connection(c, &home, &bin)),
             capabilities,
         })
         .collect();
     Report {
         service: service_state(ctx),
         clients,
+    }
+}
+
+/// Asks the client's own setup what it would still change. Nothing is written.
+pub fn connection(client: &dyn Client, home: &Path, fuli_bin: &str) -> Connection {
+    let Some(setup) = client.setup() else {
+        return Connection::Unknown;
+    };
+    match setup.install_plan(home, fuli_bin) {
+        Ok(plan) if plan.is_noop() => Connection::Connected,
+        Ok(_) => match setup.uninstall_plan(home) {
+            Ok(plan) if plan.is_noop() => Connection::NotConnected,
+            Ok(_) => Connection::Outdated,
+            Err(_) => Connection::Unknown,
+        },
+        Err(_) => Connection::Unknown,
     }
 }
 
@@ -138,9 +175,10 @@ pub fn render(strings: &Strings, report: &Report) -> String {
             can.join(strings.list_separator())
         };
         text += &format!(
-            "  {:<name_width$}  {:<14}{can}\n",
+            "  {:<name_width$}  {:<14}{:<18}{can}\n",
             row.name,
-            strings.installed(row.installed)
+            strings.installed(row.installed),
+            strings.connection(row.connection)
         );
     }
     text
@@ -166,6 +204,12 @@ pub fn to_json(report: &Report) -> Value {
                 "id": c.id,
                 "name": c.name,
                 "installed": c.installed,
+                "connection": match c.connection {
+                    Connection::Connected => "connected",
+                    Connection::Outdated => "outdated",
+                    Connection::NotConnected => "not_connected",
+                    Connection::Unknown => "unknown",
+                },
                 "hooks": hooks,
                 "mcp": mcp,
                 "waking": waking,
@@ -194,6 +238,7 @@ mod tests {
                 id: "codex",
                 name: "Codex",
                 installed: true,
+                connection: Connection::Connected,
                 capabilities: Capabilities {
                     hook_prompt: true,
                     mcp: true,
@@ -206,6 +251,7 @@ mod tests {
                 id: "dsh",
                 name: "DSH",
                 installed: false,
+                connection: Connection::Unknown,
                 capabilities: Capabilities::default(),
             },
         ]
@@ -223,11 +269,11 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("Codex  installed     hooks, MCP, waking, one-shot\n"),
+            text.contains("Codex  installed     connected         hooks, MCP, waking, one-shot\n"),
             "{text}"
         );
         assert!(
-            text.contains("DSH    not installed nothing yet\n"),
+            text.contains("DSH    not installed -                 nothing yet\n"),
             "{text}"
         );
         let zh = render(&Strings::new(Lang::Zh), &report);
@@ -236,6 +282,40 @@ mod tests {
         assert_eq!(v["running"], false);
         assert_eq!(v["clients"][0]["waking"], true);
         assert_eq!(v["clients"][1]["installed"], false);
+        assert_eq!(v["clients"][0]["connection"], "connected");
+    }
+
+    #[test]
+    fn connection_is_read_from_the_clients_own_files() {
+        let home = TempDir::new("status-conn");
+        let pi = registry::get("pi").unwrap();
+        assert_eq!(
+            connection(pi, home.path(), "/opt/fuli"),
+            Connection::NotConnected
+        );
+        let plan = pi
+            .setup()
+            .unwrap()
+            .install_plan(home.path(), "/opt/fuli")
+            .unwrap();
+        for file in &plan.files {
+            std::fs::create_dir_all(file.path.parent().unwrap()).unwrap();
+            std::fs::write(&file.path, file.after.as_deref().unwrap()).unwrap();
+        }
+        assert_eq!(
+            connection(pi, home.path(), "/opt/fuli"),
+            Connection::Connected
+        );
+        // Another FULI program path: what is there no longer matches.
+        assert_eq!(
+            connection(pi, home.path(), "/other/fuli"),
+            Connection::Outdated
+        );
+        let kiro = registry::get("kiro").unwrap();
+        assert_eq!(
+            connection(kiro, home.path(), "/opt/fuli"),
+            Connection::Unknown
+        );
     }
 
     #[test]

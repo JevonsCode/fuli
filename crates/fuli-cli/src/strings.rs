@@ -285,6 +285,16 @@ impl Strings {
         }
     }
 
+    pub fn connection(&self, state: crate::status::Connection) -> String {
+        use crate::status::Connection::*;
+        match state {
+            Connected => self.pick("已接入", "connected"),
+            Outdated => self.pick("要重新接入", "needs setup again"),
+            NotConnected => self.pick("未接入", "not connected"),
+            Unknown => "-".to_string(),
+        }
+    }
+
     /// Names for what FULI can do with a client: hooks, MCP, waking, one-shot.
     pub fn capability_names(&self) -> [String; 4] {
         match self.lang {

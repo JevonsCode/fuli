@@ -71,6 +71,7 @@ function hook(event: string, payload: Record<string, unknown>): Promise<string> 
     try {
       const p = spawn(FULI, ["hook", "--client", "opencode", "--event", event], {
         stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
       })
       const timer = setTimeout(() => {
         p.kill()
@@ -99,6 +100,7 @@ function notify(event: string, payload: Record<string, unknown>) {
     const p = spawn(FULI, ["hook", "--client", "opencode", "--event", event], {
       stdio: ["pipe", "ignore", "ignore"],
       detached: true,
+      windowsHide: true,
     })
     p.on("error", () => {})
     p.stdin.on("error", () => {})
