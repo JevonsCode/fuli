@@ -7,7 +7,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreResult;
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// Who and where: projects, their places, bots, and which bot works on which project.
 const DDL_WHO_AND_WHERE: &str = r#"
@@ -87,7 +87,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_bot ON sessions(bot_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, updated_at);
+"#;
 
+/// The turns. Kept apart from the sessions because a step below builds this table again.
+const DDL_EPISODES: &str = r#"
 CREATE TABLE IF NOT EXISTS episodes (
     id         TEXT PRIMARY KEY,
     client_id  TEXT NOT NULL,
@@ -100,13 +103,16 @@ CREATE TABLE IF NOT EXISTS episodes (
     prompt     TEXT NOT NULL DEFAULT '',
     reply      TEXT NOT NULL DEFAULT '',
     files_json TEXT NOT NULL DEFAULT '[]',
-    origin     TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'fuli_internal')),
+    origin     TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'fuli_internal', 'bot')),
     started_at TEXT NOT NULL,
     ended_at   TEXT NOT NULL DEFAULT '',
     -- The tidying run that read this turn; empty = not read yet.
     tidy_run_id TEXT NOT NULL DEFAULT '',
     UNIQUE(client_id, session_id, seq)
 );
+"#;
+
+const DDL_EPISODE_INDEXES: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_episodes_project ON episodes(project_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_episodes_bot ON episodes(bot_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_episodes_started ON episodes(started_at);
@@ -405,15 +411,32 @@ CREATE TABLE IF NOT EXISTS source_docs (
 );
 "#;
 
-const ALL_V1: &[&str] = &[
+/// Every table as this version has it. A new database is made from these alone.
+const ALL: &[&str] = &[
     DDL_WHO_AND_WHERE,
     DDL_RAW_WORDS,
+    DDL_EPISODES,
+    DDL_EPISODE_INDEXES,
     DDL_MEMORY,
     DDL_SEARCH,
     DDL_WORK,
     DDL_BOOKKEEPING,
     DDL_SOURCES,
 ];
+
+/// A change to a database an older FULI made. `to` is the version it brings it to.
+struct Step {
+    to: i32,
+    run: fn(&Connection) -> StoreResult<()>,
+}
+
+/// Oldest first. A database at version N runs every step past N, each in a transaction
+/// of its own that also writes the new version, so a step that fails leaves the database
+/// as it was and the next start tries again. A new database runs none of them.
+const STEPS: &[Step] = &[Step {
+    to: 2,
+    run: turns_may_come_from_a_bot,
+}];
 
 pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -423,13 +446,57 @@ pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
 
     let current: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if current < 1 {
-        for ddl in ALL_V1 {
+        for ddl in ALL {
             conn.execute_batch(ddl)?;
         }
-    }
-    if current < SCHEMA_VERSION {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        return Ok(());
     }
+    for step in STEPS.iter().filter(|step| current < step.to) {
+        (step.run)(conn)?;
+    }
+    Ok(())
+}
+
+/// Version 2: a turn may come from a bot FULI woke (`origin = 'bot'`). SQLite cannot
+/// change a CHECK in place, so the table is made again under the new rule and every row
+/// copied across, row ids included. Foreign keys are off meanwhile: with them on,
+/// dropping the old table would take every piece of evidence pointing at a turn with it.
+fn turns_may_come_from_a_bot(conn: &Connection) -> StoreResult<()> {
+    let new_table = DDL_EPISODES.replace(
+        "CREATE TABLE IF NOT EXISTS episodes (",
+        "CREATE TABLE episodes_next (",
+    );
+    let cols = "rowid, id, client_id, session_id, project_id, bot_id, seq, model, cwd, prompt, \
+                reply, files_json, origin, started_at, ended_at, tidy_run_id";
+    rebuild_in_one_step(
+        conn,
+        2,
+        &format!(
+            "{new_table}
+             INSERT INTO episodes_next ({cols}) SELECT {cols} FROM episodes;
+             DROP TABLE episodes;
+             ALTER TABLE episodes_next RENAME TO episodes;
+             {DDL_EPISODE_INDEXES}"
+        ),
+    )
+}
+
+/// Runs `sql` and writes `version` in one transaction with foreign keys off, then turns
+/// them back on whatever happened.
+fn rebuild_in_one_step(conn: &Connection, version: i32, sql: &str) -> StoreResult<()> {
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let done = conn.execute_batch("BEGIN IMMEDIATE").and_then(|()| {
+        conn.execute_batch(sql)
+            .and_then(|()| conn.pragma_update(None, "user_version", version))
+            .and_then(|()| conn.execute_batch("COMMIT"))
+            .inspect_err(|_| {
+                let _ = conn.execute_batch("ROLLBACK");
+            })
+    });
+    let back_on = conn.pragma_update(None, "foreign_keys", "ON");
+    done?;
+    back_on?;
     Ok(())
 }
 
@@ -450,6 +517,11 @@ mod tests {
 
     #[test]
     fn opening_twice_is_harmless_and_sets_the_version() {
+        assert_eq!(
+            STEPS.last().map(|step| step.to),
+            Some(SCHEMA_VERSION),
+            "the last step brings a database to this version"
+        );
         let conn = open();
         initialize_database(&conn).unwrap();
         let v: i32 = conn
@@ -582,6 +654,148 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    /// The turns table exactly as version 1 made it.
+    const V1_EPISODES: &str = r#"
+CREATE TABLE IF NOT EXISTS episodes (
+    id         TEXT PRIMARY KEY,
+    client_id  TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    bot_id     TEXT REFERENCES bots(id) ON DELETE SET NULL,
+    seq        INTEGER NOT NULL,
+    model      TEXT NOT NULL DEFAULT '',
+    cwd        TEXT NOT NULL DEFAULT '',
+    prompt     TEXT NOT NULL DEFAULT '',
+    reply      TEXT NOT NULL DEFAULT '',
+    files_json TEXT NOT NULL DEFAULT '[]',
+    origin     TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'fuli_internal')),
+    started_at TEXT NOT NULL,
+    ended_at   TEXT NOT NULL DEFAULT '',
+    -- The tidying run that read this turn; empty = not read yet.
+    tidy_run_id TEXT NOT NULL DEFAULT '',
+    UNIQUE(client_id, session_id, seq)
+);
+"#;
+
+    /// A database as version 1 left it on someone's computer, with a little of everything
+    /// that touches the turns.
+    fn version_one_database() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for ddl in ALL {
+            let ddl = match *ddl {
+                DDL_EPISODES => V1_EPISODES,
+                other => other,
+            };
+            conn.execute_batch(ddl).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let now = "2026-12-05T00:00:00Z";
+        conn.execute_batch(&format!(
+            "INSERT INTO projects (id, name, name_key, created_at, updated_at) VALUES ('p', 'P', 'p', '{now}', '{now}');
+             INSERT INTO bots (id, name, name_key, created_at, updated_at) VALUES ('b', 'B', 'b', '{now}', '{now}');
+             INSERT INTO sessions (client_id, session_id, project_id, bot_id, created_at, updated_at)
+                 VALUES ('codex', 's1', 'p', 'b', '{now}', '{now}');
+             INSERT INTO episodes (id, client_id, session_id, project_id, bot_id, seq, model, cwd, prompt, reply,
+                                   files_json, origin, started_at, ended_at, tidy_run_id)
+                 VALUES ('e1', 'codex', 's1', 'p', 'b', 1, 'm', 't:/shop', 'always run the tests', 'ok',
+                         '[\"a.md\"]', 'user', '{now}', '{now}', 'run-1');
+             INSERT INTO episodes (id, client_id, session_id, seq, origin, started_at)
+                 VALUES ('e2', 'codex', 's1', 2, 'fuli_internal', '{now}');
+             INSERT INTO episodes (id, client_id, session_id, project_id, seq, prompt, started_at)
+                 VALUES ('e3', 'codex', 's1', 'p', 3, 'still running', '{now}');
+             INSERT INTO knowledge (id, project_id, kind, status, title, body, valid_from, recorded_at, created_at, updated_at)
+                 VALUES ('k', 'p', 'fact', 'active', 'Tests', 'Run them', '{now}', '{now}', '{now}', '{now}');
+             INSERT INTO evidence (id, target_kind, target_id, episode_id, quote, created_at)
+                 VALUES ('ev', 'knowledge', 'k', 'e1', 'always run the tests', '{now}');
+             INSERT INTO proposals (id, op, project_id, quotes_json, status, created_at)
+                 VALUES ('pr', 'add_knowledge', 'p', '[{{\"episode_id\":\"e1\",\"text\":\"run\"}}]', 'pending', '{now}');
+             INSERT INTO memory_fts (kind, ref_id, project_id, bot_id, title_tokens, alias_tokens, body_tokens)
+                 VALUES ('episode', 'e1', 'p', '', 'always run', '', 'always run the tests ok');"
+        ))
+        .unwrap();
+        conn
+    }
+
+    fn every_turn(conn: &Connection) -> Vec<Vec<String>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT rowid, id, client_id, session_id, project_id, bot_id, seq, model, cwd, prompt,
+                        reply, files_json, origin, started_at, ended_at, tidy_run_id
+                 FROM episodes ORDER BY rowid",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            (0..16)
+                .map(|i| {
+                    row.get::<_, rusqlite::types::Value>(i)
+                        .map(|v| format!("{v:?}"))
+                })
+                .collect()
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_version_one_database_keeps_every_row_and_learns_that_a_bot_can_start_a_turn() {
+        let conn = version_one_database();
+        let before = every_turn(&conn);
+        assert!(
+            conn.execute(
+                "INSERT INTO episodes (id, client_id, session_id, seq, origin, started_at) VALUES ('x', 'c', 's', 9, 'bot', 'now')",
+                [],
+            )
+            .is_err(),
+            "version 1 does not know a bot's turn"
+        );
+
+        initialize_database(&conn).unwrap();
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(every_turn(&conn), before, "every turn kept as it was");
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM sessions"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM knowledge"), 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM evidence WHERE episode_id = 'e1'"),
+            1
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM proposals"), 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM memory_fts WHERE ref_id = 'e1'"),
+            1
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'episodes' AND name LIKE 'idx_%'"
+            ),
+            4,
+            "the indexes are back"
+        );
+        let foreign_keys: i32 = conn
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .unwrap();
+        assert_eq!(foreign_keys, 1);
+
+        conn.execute(
+            "INSERT INTO episodes (id, client_id, session_id, seq, origin, started_at) VALUES ('e4', 'codex', 's1', 4, 'bot', '2026-12-06T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // The evidence still points at the turn it quotes: erasing the turn takes it along.
+        conn.execute("DELETE FROM episodes WHERE id = 'e1'", [])
+            .unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM evidence"), 0);
+
+        // Opening again changes nothing more.
+        initialize_database(&conn).unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM episodes"), 3);
     }
 
     #[test]

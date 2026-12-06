@@ -37,8 +37,12 @@ text_enum! {
     pub enum EpisodeOrigin {
         /// A person (or a bot the person is driving) in a client.
         User => "user",
-        /// FULI itself started the session (tidying, a wake-up). Never tidied again.
+        /// FULI itself started the session (tidying). Never tidied again.
         FuliInternal => "fuli_internal",
+        /// FULI woke a bot in its own folder: the prompt is FULI's framing and another
+        /// bot's message, not the person's words. Kept and searchable as real work, but
+        /// never read as something the person said.
+        Bot => "bot",
     }
 }
 
@@ -79,10 +83,13 @@ impl Episode {
     }
 
     /// True when `quote` appears word for word in what the person typed this turn.
-    /// Words found only in the reply were said by the bot.
+    /// Words found only in the reply were said by the bot, and a prompt the person did
+    /// not type (a woken bot's, FULI's own) holds no words of theirs at all.
     pub fn person_said(&self, quote: &str) -> bool {
         let needle = squash_whitespace(quote);
-        !needle.is_empty() && squash_whitespace(&self.prompt).contains(&needle)
+        self.origin == EpisodeOrigin::User
+            && !needle.is_empty()
+            && squash_whitespace(&self.prompt).contains(&needle)
     }
 }
 
@@ -128,5 +135,15 @@ mod tests {
         assert!(ep.person_said("发版前一定要 先跑端到端测试"));
         assert!(!ep.person_said("测试库端口是 17699"));
         assert!(!ep.person_said(" "));
+    }
+
+    #[test]
+    fn a_prompt_the_person_did_not_type_holds_none_of_their_words() {
+        for origin in [EpisodeOrigin::Bot, EpisodeOrigin::FuliInternal] {
+            let mut woken = episode("always squash before a merge", "ok");
+            woken.origin = origin;
+            assert!(!woken.person_said("always squash before a merge"));
+            assert!(woken.contains_verbatim("always squash before a merge"));
+        }
     }
 }

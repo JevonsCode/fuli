@@ -98,6 +98,12 @@ fn take(
                 return Ok((None, "same turn told twice"));
             }
             if recording && !prompt.trim().is_empty() {
+                // A client at work in a bot's own folder is a bot FULI woke: its prompt is
+                // FULI's framing and another bot's message, never the person's words.
+                let origin = match paths::bot_of_folder(app.data_dir(), &event.cwd) {
+                    Some(_) => EpisodeOrigin::Bot,
+                    None => EpisodeOrigin::User,
+                };
                 store.begin_episode(&EpisodeStart {
                     client_id: ctx.client.clone(),
                     session_id: session_id.to_string(),
@@ -106,7 +112,7 @@ fn take(
                     model: model.to_string(),
                     cwd: event.cwd.clone(),
                     prompt: kept,
-                    origin: EpisodeOrigin::User,
+                    origin,
                     started_at: when.map(str::to_string),
                 })?;
             }
@@ -370,6 +376,55 @@ mod tests {
         let logged = store.calls(&CallQuery::default()).unwrap();
         assert_eq!(logged.len(), 1);
         assert_eq!(logged[0].tool, "hook.prompt");
+    }
+
+    #[test]
+    fn a_woken_bots_turn_is_kept_as_work_but_never_as_the_persons_words() {
+        let app = app("woken");
+        let bot = app
+            .store()
+            .create_bot("Mira", "builds", "en", None)
+            .unwrap();
+        let folder = paths::bot_dir(app.data_dir(), &bot.id)
+            .display()
+            .to_string();
+        let message = "Message from Kai: always squash before a merge";
+        send(
+            &app,
+            "ev-1",
+            test_event(
+                "claude-code",
+                HookEventKind::PromptSubmit,
+                "w1",
+                &folder,
+                message,
+            ),
+        );
+        send(
+            &app,
+            "ev-2",
+            test_event(
+                "claude-code",
+                HookEventKind::Stop,
+                "w1",
+                &folder,
+                "squashed",
+            ),
+        );
+
+        let store = app.store();
+        let turns = store.episodes_of_session("claude-code", "w1", 10).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].origin, EpisodeOrigin::Bot);
+        assert!(!turns[0].person_said("always squash before a merge"));
+        assert!(
+            store.episodes_waiting(None, 10).unwrap().is_empty(),
+            "tidying never reads it as something the person said"
+        );
+        let found = store
+            .index_search("squash", &fuli_store::IndexFilter::default(), 10)
+            .unwrap();
+        assert_eq!(found.len(), 1, "the work stays searchable");
     }
 
     #[test]
