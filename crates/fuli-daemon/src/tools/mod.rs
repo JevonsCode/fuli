@@ -183,13 +183,7 @@ pub fn call(app: &App, call: ToolCall) -> IpcResponse {
     if let Some(live) = &live {
         live.record(&store);
     }
-    let ctx = match context::resolve(
-        app,
-        &store,
-        &call.caller.client,
-        call.caller.session_id.as_deref(),
-        &call.caller.cwd,
-    ) {
+    let ctx = match who_and_where(app, &store, &call) {
         Ok(ctx) => ctx,
         Err(err) => return refused(&err.into()),
     };
@@ -275,6 +269,36 @@ fn title_of(arguments: &Value) -> String {
     String::new()
 }
 
+/// The caller's session, project and bot. When neither the folder the call comes from nor
+/// a conversation in progress places it, the folder the bot named at `fuli_start` does:
+/// some clients run one tool server for every conversation, outside every project, and
+/// have no hooks.
+fn who_and_where(app: &App, store: &Store, call: &ToolCall) -> Result<Ctx, StoreError> {
+    let caller = &call.caller;
+    let session = caller.session_id.as_deref();
+    let ctx = context::resolve(app, store, &caller.client, session, &caller.cwd)?;
+    if ctx.project.is_some() || ctx.session.is_some() {
+        return Ok(ctx);
+    }
+    let named_now = Some(args::text(&call.arguments, "folder"))
+        .filter(|folder| call.tool == TOOL_START && !folder.is_empty());
+    let folder = match named_now {
+        Some(folder) => folder.to_string(),
+        None => match app.said_folder(&ctx.client, &caller.cwd) {
+            Some(folder) => folder,
+            None => return Ok(ctx),
+        },
+    };
+    let there = context::resolve(app, store, &caller.client, session, &folder)?;
+    if there.project.is_none() {
+        return Ok(ctx);
+    }
+    if named_now.is_some() {
+        app.remember_said_folder(&ctx.client, &caller.cwd, &folder);
+    }
+    Ok(there)
+}
+
 /// Calls a tool the way a client would and returns its answer. For tests in this crate.
 #[cfg(test)]
 pub(crate) mod testing {
@@ -356,6 +380,64 @@ mod tests {
     use super::testing::*;
     use super::*;
     use fuli_domain::CallQuery;
+
+    #[test]
+    fn a_bot_whose_tool_server_runs_elsewhere_says_which_folder_it_works_in() {
+        let app = app("said-folder");
+        let (project_id, _) = shop_with_mira(&app);
+        let from_home = |tool: &str, arguments: Value| {
+            call_as(
+                &app,
+                "mcp",
+                "antigravity",
+                None,
+                "/home/mira",
+                tool,
+                arguments,
+            )
+            .unwrap()
+        };
+        // Nothing places the call: the answer says how to.
+        let lost = from_home("fuli_start", json!({ "task": "look around" }));
+        assert!(lost["project"].is_null());
+        assert!(lost["project_hint"].as_str().unwrap().contains("folder"));
+
+        let found = from_home(
+            "fuli_start",
+            json!({ "task": "look around", "folder": "/work/shop" }),
+        );
+        assert_eq!(found["project"]["id"], project_id.as_str());
+        assert_eq!(found["you"]["name"], "Mira");
+        assert!(found.get("project_hint").is_none());
+        // Later calls from the same tool server stay there without saying it again.
+        let row = from_home(
+            "fuli_board",
+            json!({ "action": "open", "title": "Tea page" }),
+        );
+        assert_eq!(row["row"]["project_id"], project_id.as_str());
+
+        // A folder of no project changes nothing, and another client is not affected.
+        let still = from_home("fuli_start", json!({ "task": "x", "folder": "/nowhere" }));
+        assert!(still["project"].is_null());
+        let other = call_as(
+            &app,
+            "mcp",
+            "dsh",
+            None,
+            "/home/mira",
+            "fuli_start",
+            json!({ "task": "x" }),
+        );
+        assert!(other.unwrap()["project"].is_null());
+        // A call that is already placed ignores what the bot says.
+        let placed = bot_call(
+            &app,
+            "fuli_start",
+            json!({ "task": "x", "folder": "/nowhere" }),
+        )
+        .unwrap();
+        assert_eq!(placed["project"]["id"], project_id.as_str());
+    }
 
     #[test]
     fn an_unknown_tool_and_fulis_own_sessions_are_refused() {

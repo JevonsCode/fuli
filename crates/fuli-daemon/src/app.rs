@@ -52,6 +52,9 @@ pub struct App {
     /// Sessions (client, session) in which a client began a turn by itself with no
     /// person's turn to add it to: the end of that turn is not recorded either.
     own_turns: Mutex<HashSet<(String, String)>>,
+    /// The folder a bot said it works in, by (client, the folder its tool server runs in):
+    /// for clients whose tool server runs outside every project and that have no hooks.
+    said_folders: Mutex<HashMap<(String, String), String>>,
 }
 
 impl App {
@@ -105,6 +108,7 @@ impl App {
             secrets,
             source_logins: Mutex::new(HashMap::new()),
             own_turns: Mutex::new(HashSet::new()),
+            said_folders: Mutex::new(HashMap::new()),
         }
     }
 
@@ -150,6 +154,18 @@ impl App {
     /// True once for a session whose running turn was the client's own.
     pub(crate) fn own_turn_ended(&self, client: &str, session_id: &str) -> bool {
         lock(&self.own_turns).remove(&(client.to_string(), session_id.to_string()))
+    }
+
+    /// Remembers the folder a bot named for calls of `client` that come from `cwd`.
+    pub(crate) fn remember_said_folder(&self, client: &str, cwd: &str, folder: &str) {
+        lock(&self.said_folders).insert((client.to_string(), cwd.to_string()), folder.to_string());
+    }
+
+    /// The folder last named for calls of `client` that come from `cwd`.
+    pub(crate) fn said_folder(&self, client: &str, cwd: &str) -> Option<String> {
+        lock(&self.said_folders)
+            .get(&(client.to_string(), cwd.to_string()))
+            .cloned()
     }
 
     pub(crate) fn source_login(&self, login_id: &str) -> Option<serde_json::Value> {

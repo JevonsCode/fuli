@@ -45,6 +45,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "task": text("What the person asked, in one line."),
                     "work_item_id": text("Resume this board row; returns its last checkpoint."),
                     "bot": text("Only when the person addressed a bot by name."),
+                    "folder": text("The folder you work in (full path). Used when FULI cannot tell it otherwise."),
                 }),
                 &["task"],
             ),

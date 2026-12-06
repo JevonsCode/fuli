@@ -64,6 +64,12 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             .collect::<Vec<_>>(),
     });
     let extra = data.as_object_mut().expect("built as an object above");
+    if ctx.project.is_none() {
+        extra.insert(
+            "project_hint".into(),
+            json!("No project has the folder this call came from. If you work in a project's folder, call fuli_start again with `folder`."),
+        );
+    }
     if habits.preferences.len() > MAX_HABITS {
         extra.insert(
             "more_habits".into(),
