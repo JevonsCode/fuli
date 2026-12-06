@@ -8,12 +8,15 @@ use crate::extract::extract_json;
 use crate::port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
 
 /// Runs one prompt through an installed client and returns its raw answer.
-/// `Err` carries a short, human-readable reason the client could not answer.
+/// `Err` says why the client could not answer, sorted the way an endpoint's errors are:
+/// a client that cannot start is `Unavailable`, one that ran too long is `Timeout`, and
+/// one that answered without what was asked is `BadOutput`. The caller retries the
+/// first kind later for everything and the other two with a smaller batch.
 pub trait OneShotRunner {
     /// A stable id for the client, such as the one used in settings.
     fn id(&self) -> String;
     /// Runs `prompt` once, asking for JSON matching `json_schema`.
-    fn run_json(&self, prompt: &str, json_schema: &Value) -> Result<String, String>;
+    fn run_json(&self, prompt: &str, json_schema: &Value) -> Result<String, LlmError>;
 }
 
 /// Adapts a [`OneShotRunner`] to the [`DecisionModel`] port.
@@ -50,10 +53,7 @@ impl<R: OneShotRunner> DecisionModel for ClientBacked<R> {
     /// Runs the client once and extracts the JSON from its answer.
     /// Clients do not report token use, so both counts are 0.
     fn decide(&self, req: &DecisionRequest) -> Result<DecisionResponse, LlmError> {
-        let text = self
-            .runner
-            .run_json(&join_prompt(req), &req.json_schema)
-            .map_err(LlmError::Unavailable)?;
+        let text = self.runner.run_json(&join_prompt(req), &req.json_schema)?;
         Ok(DecisionResponse {
             json: extract_json(&text)?,
             model: self.runner.id(),
@@ -71,14 +71,14 @@ mod tests {
 
     /// Returns a fixed answer and remembers what it was asked.
     struct FakeRunner {
-        answer: Result<String, String>,
+        answer: Result<String, LlmError>,
         seen: RefCell<Vec<(String, Value)>>,
     }
 
     impl FakeRunner {
-        fn answering(answer: Result<&str, &str>) -> Self {
+        fn answering(answer: Result<&str, LlmError>) -> Self {
             Self {
-                answer: answer.map(str::to_string).map_err(str::to_string),
+                answer: answer.map(str::to_string),
                 seen: RefCell::new(Vec::new()),
             }
         }
@@ -89,7 +89,7 @@ mod tests {
             "fake-client".to_string()
         }
 
-        fn run_json(&self, prompt: &str, json_schema: &Value) -> Result<String, String> {
+        fn run_json(&self, prompt: &str, json_schema: &Value) -> Result<String, LlmError> {
             self.seen
                 .borrow_mut()
                 .push((prompt.to_string(), json_schema.clone()));
@@ -142,12 +142,12 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_failure_is_reported_as_unavailable() {
-        let source = ClientBacked::new(FakeRunner::answering(Err("client not signed in")));
-        assert_eq!(
-            source.decide(&request()).unwrap_err(),
-            LlmError::Unavailable("client not signed in".to_string())
-        );
+    fn a_runner_failure_is_passed_on_as_the_runner_sorted_it() {
+        let gone = LlmError::Unavailable("client not installed".to_string());
+        let source = ClientBacked::new(FakeRunner::answering(Err(gone.clone())));
+        assert_eq!(source.decide(&request()).unwrap_err(), gone);
+        let slow = ClientBacked::new(FakeRunner::answering(Err(LlmError::Timeout)));
+        assert_eq!(slow.decide(&request()).unwrap_err(), LlmError::Timeout);
     }
 
     #[test]

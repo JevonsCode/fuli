@@ -51,8 +51,9 @@ impl Default for TidySettings {
 pub enum TidyError {
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The model could not answer. The turns stay waiting; a rate limit should start a
-    /// back-off (see `gate::rate_limit_backoff_until`).
+    /// The model could not answer, or its answer could not be used. The turns stay
+    /// waiting; the caller decides from the kind of error whether to wait for the source
+    /// or to retry this batch smaller (see `fuli_llm::is_source_trouble`).
     #[error("the tidying model could not answer: {0}")]
     Model(LlmError),
 }
@@ -141,6 +142,13 @@ pub fn tidy_project(
         project_id.is_none(),
         &settings.checks,
     );
+    // No list, or a list where nothing passed: the answer says nothing about the turns,
+    // so they stay waiting. An empty list is a real answer ("nothing worth keeping").
+    if checked.accepted.is_empty() && !checked.rejected.is_empty() {
+        let why = unusable_answer(&checked.rejected);
+        store.finish_tidy_run(&run.id, &result(TidyStatus::Failed, why.clone()))?;
+        return Err(TidyError::Model(LlmError::BadOutput(why)));
+    }
 
     let outcome = store.in_transaction(|s| {
         let mut applied = Vec::new();
@@ -201,6 +209,59 @@ pub fn tidy_project(
         })
     })?;
     Ok(Some(outcome))
+}
+
+/// Gives up on the turns tidying keeps failing on: the same turns a run would read now
+/// are marked read under a Failed run whose note says why, so they show in the run
+/// history instead of holding up the project for ever. Returns that run, or `None` when
+/// nothing was waiting.
+pub fn give_up_on_turns(
+    store: &Store,
+    source_kind: ModelSourceKind,
+    source_name: &str,
+    project_id: Option<&str>,
+    settings: &TidySettings,
+    why: &str,
+) -> StoreResult<Option<TidyRun>> {
+    let episodes = store.episodes_waiting(project_id, settings.caps.max_turns_per_run)?;
+    if episodes.is_empty() {
+        return Ok(None);
+    }
+    let sheet = number_spans(&episodes, &settings.spans);
+    let run = store.start_tidy_run(source_kind, source_name, "")?;
+    let note = format!(
+        "skipped {} turns without tidying them, after failing on them several times: {why}",
+        sheet.episode_ids.len()
+    );
+    store
+        .in_transaction(|s| {
+            s.mark_episodes_tidied(&sheet.episode_ids, &run.id)?;
+            s.finish_tidy_run(
+                &run.id,
+                &TidyRunResult {
+                    episodes_seen: sheet.episode_ids.len() as i64,
+                    proposals_made: 0,
+                    auto_applied: 0,
+                    rejected_by_checks: 0,
+                    tokens_in: 0,
+                    tokens_out: 0,
+                    status: TidyStatus::Failed,
+                    note,
+                    model: String::new(),
+                },
+            )
+        })
+        .map(Some)
+}
+
+/// Why an answer could not be used, short enough for a run note.
+fn unusable_answer(rejected: &[Rejected]) -> String {
+    let reasons: Vec<&str> = rejected.iter().take(3).map(|r| r.reason.as_str()).collect();
+    format!(
+        "nothing in the answer could be used ({} dropped: {})",
+        rejected.len(),
+        reasons.join("; ")
+    )
 }
 
 /// Applies a stored proposal when the policy allows; one that cannot be applied (its

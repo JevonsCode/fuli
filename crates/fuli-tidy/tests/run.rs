@@ -11,7 +11,10 @@ use fuli_domain::{
 };
 use fuli_llm::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
 use fuli_store::{EpisodeStart, HabitInput, KnowledgeInput, Store};
-use fuli_tidy::{BY_HUMAN, TidyError, TidySettings, apply_proposal, tidy_project, undo_proposal};
+use fuli_tidy::{
+    BY_HUMAN, TidyError, TidySettings, apply_proposal, give_up_on_turns, tidy_project,
+    undo_proposal,
+};
 
 /// Answers with a fixed JSON value and remembers what it was shown.
 struct Scripted {
@@ -446,6 +449,77 @@ fn a_model_that_cannot_answer_leaves_the_turns_waiting_and_records_the_failure()
     assert_eq!(last.status, TidyStatus::Failed);
     assert_eq!(last.episodes_seen, 1);
     assert!(store.list_proposals(None, None, 10).unwrap().is_empty());
+}
+
+#[test]
+fn an_unusable_answer_leaves_the_turns_waiting_and_an_empty_list_does_not() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    turn(&store, "s1", Some(&p), HABIT, "好的。");
+    let tidy = |model: &Scripted| {
+        tidy_project(
+            &store,
+            model,
+            ModelSourceKind::ApiKey,
+            Some(&p),
+            &TidySettings::default(),
+        )
+    };
+
+    let no_list = Scripted {
+        answer: Ok(json!({"result": "done"})),
+        shown: RefCell::new(Vec::new()),
+    };
+    let nothing_passed = Scripted::answering(json!([
+        { "op": "add_knowledge", "title": "没有出处", "body": "x", "spans": ["S42"], "basis": "stated" },
+    ]));
+    for model in [&no_list, &nothing_passed] {
+        let err = tidy(model).unwrap_err();
+        assert!(
+            matches!(err, TidyError::Model(LlmError::BadOutput(_))),
+            "{err}"
+        );
+        assert_eq!(store.episodes_waiting(Some(&p), 10).unwrap().len(), 1);
+        let last = store.last_tidy_run().unwrap().unwrap();
+        assert_eq!(last.status, TidyStatus::Failed);
+        assert!(last.note.contains("nothing in the answer could be used"));
+    }
+
+    let empty = Scripted::answering(json!([]));
+    assert!(tidy(&empty).unwrap().is_some());
+    assert!(store.episodes_waiting(Some(&p), 10).unwrap().is_empty());
+}
+
+#[test]
+fn turns_given_up_on_are_marked_read_under_a_failed_run_that_says_so() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    for n in 0..3 {
+        turn(
+            &store,
+            &format!("s{n}"),
+            Some(&p),
+            &format!("第 {n} 轮"),
+            "好",
+        );
+    }
+    let mut settings = TidySettings::default();
+    settings.caps.max_turns_per_run = 2;
+    let run = give_up_on_turns(
+        &store,
+        ModelSourceKind::Client,
+        "codex",
+        Some(&p),
+        &settings,
+        "the model call timed out",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(run.status, TidyStatus::Failed);
+    assert_eq!(run.episodes_seen, 2);
+    assert!(run.note.contains("skipped 2 turns"));
+    assert!(run.note.contains("timed out"));
+    assert_eq!(store.episodes_waiting(Some(&p), 10).unwrap().len(), 1);
 }
 
 #[test]
