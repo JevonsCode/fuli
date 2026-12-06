@@ -80,6 +80,14 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             .collect::<Vec<_>>(),
     });
     let extra = data.as_object_mut().expect("built as an object above");
+    // The folder the bot named, only when it is what placed this answer: its tool server
+    // then works from there. A call already placed by its own folder or conversation
+    // ignores the named one, and says nothing here.
+    if let Some(folder) =
+        args::given(env.args, "folder").filter(|f| ctx.project.is_some() && *f == ctx.cwd)
+    {
+        extra.insert("folder".into(), json!(folder));
+    }
     if ctx.project.is_none() {
         extra.insert(
             "project_hint".into(),
