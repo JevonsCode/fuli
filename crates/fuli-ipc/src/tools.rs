@@ -52,7 +52,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: TOOL_RECALL,
-            description: "Look something up in memory before asking the person or guessing. Returns small pieces and says whether they are enough. Try other words or the other language on a miss.",
+            description: "Look something up in memory before asking the person or guessing. Returns small pieces and says which words it did not find. Put key words in both languages in one query (发版 release).",
             input_schema: object(
                 json!({
                     "query": text("Keywords or a short question."),
