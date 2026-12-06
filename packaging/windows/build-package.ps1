@@ -1,8 +1,8 @@
 ﻿# Packages the FULI NEXT Windows x64 portable folder: fuli-daemon (background service and
 # tray icon), fuli (the command AI clients call) and fuli-ui (the window).
-# Usage: pwsh -File packaging/windows/build-package.ps1 [-Version "1.0.0-next.8"] [-OutDir "dist-next"]
+# Usage: pwsh -File packaging/windows/build-package.ps1 [-Version "1.0.0-next.9"] [-OutDir "dist-next"]
 param(
-    [string]$Version = "1.0.0-next.8",
+    [string]$Version = "1.0.0-next.9",
     [string]$OutDir = "dist-next"
 )
 

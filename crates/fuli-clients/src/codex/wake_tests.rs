@@ -64,6 +64,8 @@ fn read_only_resume_forks_and_write_resume_continues_the_thread() {
         panic!()
     };
     assert!(w.contains("thread/fork") && w.contains("th-9") && w.contains(r#""ephemeral":true"#));
+    // The app-server refuses an ephemeral fork that does not leave the old turns out.
+    assert!(w.contains(r#""excludeTurns":true"#));
     let mut rw = CodexDriver::new(&LaunchRequest {
         prompt: "q".into(),
         session_id: Some("th-9".into()),
@@ -75,6 +77,7 @@ fn read_only_resume_forks_and_write_resume_continues_the_thread() {
         panic!()
     };
     assert!(w.contains("thread/resume") && w.contains("workspace-write"));
+    assert!(!w.contains("excludeTurns"));
 }
 
 #[test]

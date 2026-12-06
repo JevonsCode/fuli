@@ -146,6 +146,8 @@ impl CodexDriver {
                     "thread/resume"
                 } else {
                     params["ephemeral"] = json!(true);
+                    // The app-server refuses an ephemeral fork that would send the old turns back.
+                    params["excludeTurns"] = json!(true);
                     "thread/fork"
                 }
             }

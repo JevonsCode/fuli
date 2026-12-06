@@ -12,6 +12,7 @@ pub mod hook_event;
 mod image;
 pub mod live;
 pub mod live_run;
+mod npm_shim;
 pub mod one_shot;
 pub mod policy;
 pub mod process;

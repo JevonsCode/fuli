@@ -64,7 +64,8 @@ pub fn home_dir() -> PathBuf {
 }
 
 /// Finds a CLI on PATH and in the usual per-user install folders (a GUI app often starts
-/// without the shell's PATH). On Windows, `.exe`, `.cmd`, `.bat` and `.com` shims count.
+/// without the shell's PATH). On Windows only `.exe`, `.cmd`, `.bat` and `.com` count: npm puts a
+/// shell script with no extension next to each `.cmd` shim, and Windows cannot start that one.
 pub fn resolve_cli_binary(program: &str) -> Option<PathBuf> {
     let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
@@ -95,7 +96,7 @@ pub fn resolve_cli_binary_in(program: &str, path_dirs: &[PathBuf], home: &Path) 
         dirs.push(home.join(".npm-global").join("bin"));
     }
     let exts: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat", ".com"]
+        &[".exe", ".cmd", ".bat", ".com"]
     } else {
         &[""]
     };
@@ -125,9 +126,17 @@ pub fn clean_model_name(raw: &str) -> Option<String> {
     ok.then(|| m.to_string())
 }
 
-/// A [`Command`] for a resolved program, without a console window on Windows.
+/// A [`Command`] for a resolved program, without a console window on Windows. An npm shim is
+/// started as node on its script, so that arguments with line breaks get through.
 pub(crate) fn os_command(resolved: &Path, args: &[String]) -> Command {
-    let mut c = Command::new(resolved);
+    let mut c = match crate::npm_shim::direct_command(resolved) {
+        Some((node, script)) => {
+            let mut c = Command::new(node);
+            c.arg(script);
+            c
+        }
+        None => Command::new(resolved),
+    };
     c.args(args);
     #[cfg(windows)]
     {
@@ -288,6 +297,9 @@ mod tests {
             "fakecli"
         };
         std::fs::write(bin.join(name), "").unwrap();
+        // npm also leaves a shell script with no extension beside its `.cmd` shim; on
+        // Windows that one cannot be started, so it must not be the one found.
+        std::fs::write(bin.join("fakecli"), "").unwrap();
         let found = resolve_cli_binary_in("fakecli", std::slice::from_ref(&bin), tmp.path());
         assert_eq!(found, Some(bin.join(name)));
         let local = tmp.path().join(".local").join("bin");

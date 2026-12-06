@@ -4,7 +4,7 @@ set -euo pipefail
 # Package FULI NEXT native macOS FULI NEXT.app bundle + compressed .dmg
 # Usage: bash packaging/macos/build-app-and-dmg.sh [version] [out_dir]
 
-VERSION="${1:-1.0.0-next.8}"
+VERSION="${1:-1.0.0-next.9}"
 OUT_DIR="${2:-dist-next}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 REL_DIR="$REPO_ROOT/target/release"

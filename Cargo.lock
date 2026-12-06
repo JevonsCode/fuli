@@ -2137,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-cli"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "fuli-clients",
  "fuli-domain",
@@ -2149,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-clients"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "agent-client-protocol-schema",
  "chrono",
@@ -2161,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-connectors"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "base64 0.22.1",
  "fuli-domain",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-daemon"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "chrono",
  "fuli-clients",
@@ -2205,7 +2205,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-domain"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "chrono",
  "serde",
@@ -2216,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-ipc"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "interprocess",
  "serde",
@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-llm"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -2235,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-search"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "fuli-domain",
  "fuli-store",
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-session-finder"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "chrono",
  "fuli-clients",
@@ -2255,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-store"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "chrono",
  "fuli-domain",
@@ -2267,7 +2267,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-tidy"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "chrono",
  "fuli-domain",
@@ -2280,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "fuli-ui"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "chrono",
  "fuli-domain",
@@ -2293,14 +2293,14 @@ dependencies = [
 
 [[package]]
 name = "fuli-ui-kit"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "gpui-kit",
 ]
 
 [[package]]
 name = "fuli-wake"
-version = "1.0.0-next.8"
+version = "1.0.0-next.9"
 dependencies = [
  "fuli-clients",
  "fuli-domain",
