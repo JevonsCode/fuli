@@ -47,11 +47,24 @@ pub fn resolve(
 ) -> StoreResult<Ctx> {
     let client = normalize_client_id(client);
     let named = session_id.map(str::trim).filter(|s| !s.is_empty());
+    let recent = rfc3339_hours_ago(SESSION_GUESS_HOURS);
     let session = match named {
         Some(id) => store.get_session(&client, id)?,
-        None => store
-            .latest_session_of_client(&client, Some(cwd).filter(|c| !c.trim().is_empty()))?
-            .filter(|s| s.updated_at >= rfc3339_hours_ago(SESSION_GUESS_HOURS)),
+        None => {
+            let in_this_folder = store
+                .latest_session_of_client(&client, Some(cwd).filter(|c| !c.trim().is_empty()))?
+                .filter(|s| s.updated_at >= recent);
+            match in_this_folder {
+                Some(session) => Some(session),
+                // Some clients start their tool server somewhere that is no project's
+                // folder (Cursor does). The call then belongs to the conversation that
+                // client is in the middle of, when there is exactly one.
+                None if !folder_is_known(app, store, cwd)? => {
+                    store.session_in_a_turn(&client, &recent)?
+                }
+                None => None,
+            }
+        }
     };
     let session_id = named
         .map(str::to_string)
@@ -111,10 +124,78 @@ pub fn resolve(
     })
 }
 
+/// Whether a folder says by itself where a call belongs: a project's folder or a bot's.
+fn folder_is_known(app: &App, store: &Store, cwd: &str) -> StoreResult<bool> {
+    if cwd.trim().is_empty() {
+        return Ok(false);
+    }
+    if paths::bot_of_folder(app.data_dir(), cwd).is_some() {
+        return Ok(true);
+    }
+    Ok(store
+        .resolve_project(cwd, app.git_remote(cwd).as_deref())?
+        .project()
+        .is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use fuli_domain::{BotRole, DirKind};
+    use fuli_store::EpisodeStart;
+
+    #[test]
+    fn a_call_from_an_unknown_folder_joins_the_conversation_its_client_is_in() {
+        let app = app();
+        let store = app.store();
+        let project = store.create_project("Shop", "").unwrap();
+        store
+            .add_project_dir(&project.id, DirKind::DirPath, "/work/shop", "")
+            .unwrap();
+        let turn = |client: &str, session: &str, cwd: &str, project_id: Option<&str>| {
+            store
+                .touch_session(client, session, cwd, "", project_id, None)
+                .unwrap();
+            store
+                .begin_episode(&EpisodeStart {
+                    client_id: client.into(),
+                    session_id: session.into(),
+                    project_id: project_id.map(str::to_string),
+                    cwd: cwd.into(),
+                    prompt: "hi".into(),
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        // The hook told where the conversation is; the tool server runs in the home folder.
+        turn("cursor", "c-1", "/work/shop", Some(&project.id));
+        let ctx = resolve(&app, &store, "cursor", None, "/home/mira").unwrap();
+        assert_eq!(ctx.session_id(), "c-1");
+        assert_eq!(ctx.project_id(), Some(project.id.as_str()));
+        // Another client's conversation is not borrowed.
+        let other = resolve(&app, &store, "codex", None, "/home/mira").unwrap();
+        assert!(other.session.is_none() && other.project.is_none());
+
+        // A second conversation in a turn: nothing says which one the call is from.
+        turn("cursor", "c-2", "/elsewhere", None);
+        let unsure = resolve(&app, &store, "cursor", None, "/home/mira").unwrap();
+        assert!(unsure.session.is_none() && unsure.project.is_none());
+        // Its turn ends: the first conversation is the only one again.
+        store
+            .finish_episode("cursor", "c-2", "done", &[], None)
+            .unwrap();
+        let ctx = resolve(&app, &store, "cursor", None, "/home/mira").unwrap();
+        assert_eq!(ctx.session_id(), "c-1");
+
+        // A folder that is a project's own is never overridden by this.
+        let other_project = store.create_project("Blog", "").unwrap();
+        store
+            .add_project_dir(&other_project.id, DirKind::DirPath, "/work/blog", "")
+            .unwrap();
+        let ctx = resolve(&app, &store, "cursor", None, "/work/blog").unwrap();
+        assert_eq!(ctx.project_id(), Some(other_project.id.as_str()));
+        assert!(ctx.session.is_none());
+    }
 
     fn app() -> App {
         App::in_memory(&std::env::temp_dir().join("fuli-daemon-test-ctx")).unwrap()

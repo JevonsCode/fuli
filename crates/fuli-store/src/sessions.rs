@@ -175,6 +175,27 @@ impl Store {
             .map_err(Into::into)
     }
 
+    /// The one session of a client that is in the middle of a turn begun since `since`
+    /// (its last turn has no end yet). `None` when no session is, and when several are:
+    /// then nothing says which of them a call belongs to.
+    pub fn session_in_a_turn(&self, client_id: &str, since: &str) -> StoreResult<Option<Session>> {
+        let client = normalize_client_id(client_id);
+        let mut stmt = self.conn.prepare(
+            "SELECT e.session_id FROM episodes e
+             WHERE e.client_id = ?1 AND e.ended_at = '' AND e.started_at >= ?2
+               AND e.seq = (SELECT MAX(seq) FROM episodes
+                            WHERE client_id = e.client_id AND session_id = e.session_id)
+             LIMIT 2",
+        )?;
+        let in_a_turn = stmt
+            .query_map(params![client, since], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        match in_a_turn.as_slice() {
+            [only] => self.get_session(&client, only),
+            _ => Ok(None),
+        }
+    }
+
     pub fn recent_sessions(
         &self,
         project_id: Option<&str>,

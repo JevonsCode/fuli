@@ -36,8 +36,9 @@ pub use habit::{
 };
 pub use habit_resolve::{HabitConflict, ResolvedHabits, resolve_habits};
 pub use identity::{
-    RememberSignal, canonicalize_git_remote, detect_remember_signal, new_id, normalize_dir_path,
-    normalize_name_key, now_rfc3339, path_basename, rfc3339_hours_ago,
+    RememberSignal, canonicalize_git_remote, detect_remember_signal, dir_of_file_uri,
+    dir_of_uri_path, new_id, normalize_dir_path, normalize_name_key, now_rfc3339, path_basename,
+    rfc3339_hours_ago,
 };
 pub use knowledge::{
     KNOWLEDGE_BODY_SOFT_LIMIT_CHARS, Knowledge, KnowledgeKind, KnowledgeStatus, KnowledgeVersion,

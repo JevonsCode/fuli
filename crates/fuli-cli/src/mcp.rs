@@ -5,7 +5,7 @@
 
 use std::io::{self, BufRead, Write};
 
-use fuli_domain::normalize_client_id;
+use fuli_domain::{dir_of_file_uri, normalize_client_id};
 use fuli_ipc::tools::{SOURCE_MCP, is_known_tool, tool_defs};
 use fuli_ipc::{Caller, IpcRequest, IpcResponse, TraceCtx};
 use serde_json::{Value, json};
@@ -24,6 +24,9 @@ Look things up with fuli_recall before asking the person or guessing. \
 Keep what will matter again with fuli_save. Keep the board current with fuli_board. \
 fuli_manage with action `help` lists everything else.";
 
+/// The id of the one request this server sends: which folders the client works in.
+const ROOTS_REQUEST_ID: &str = "fuli-roots";
+
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -37,9 +40,15 @@ pub struct McpSession {
     pub session_flag: Option<String>,
     /// `clientInfo.name` from `initialize`.
     pub client_info_name: Option<String>,
+    /// The folder the conversation works in: this process's own folder until the client
+    /// names its workspace (some clients start the server somewhere else).
     pub cwd: String,
     pub fuli_internal: bool,
     pub lang: Lang,
+    /// The client said at `initialize` that it can list its workspace folders.
+    pub client_lists_roots: bool,
+    /// The folders should be asked for with the next thing written to the client.
+    pub ask_roots: bool,
 }
 
 impl McpSession {
@@ -76,12 +85,20 @@ pub fn serve(
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = handle_line(session, &line, daemon) {
-            output.write_all(reply.as_bytes())?;
+        let reply = handle_line(session, &line, daemon);
+        for message in reply.into_iter().chain(roots_request(session)) {
+            output.write_all(message.as_bytes())?;
             output.write_all(b"\n")?;
             output.flush()?;
         }
     }
+}
+
+/// The request for the client's workspace folders, once each time it is due.
+pub fn roots_request(session: &mut McpSession) -> Option<String> {
+    std::mem::take(&mut session.ask_roots).then(|| {
+        json!({ "jsonrpc": "2.0", "id": ROOTS_REQUEST_ID, "method": "roots/list" }).to_string()
+    })
 }
 
 /// Answers one JSON-RPC line; `None` for notifications and for replies the client sends us.
@@ -105,12 +122,24 @@ pub fn handle_line(session: &mut McpSession, line: &str, daemon: &dyn Daemon) ->
     };
     let id = object.get("id").cloned();
     let Some(method) = object.get("method").and_then(Value::as_str) else {
-        // A response to something we asked (we never ask), or junk with an id.
+        // The answer to our one question, or junk with an id.
+        if id.as_ref().and_then(Value::as_str) == Some(ROOTS_REQUEST_ID) {
+            work_in_first_root(session, object.get("result"));
+            return None;
+        }
         return id
             .filter(|_| !object.contains_key("result") && !object.contains_key("error"))
             .map(|id| error(id, INVALID_REQUEST, "missing method"));
     };
-    let id = id?; // Notifications get no answer.
+    let Some(id) = id else {
+        // Notifications get no answer. The client is ready, or its folders changed: ask.
+        let folders_may_be_known = matches!(
+            method,
+            "notifications/initialized" | "notifications/roots/list_changed"
+        );
+        session.ask_roots = folders_may_be_known && session.client_lists_roots;
+        return None;
+    };
     let params = object.get("params").cloned().unwrap_or(Value::Null);
     let outcome = match method {
         "initialize" => Ok(initialize(session, &params)),
@@ -129,7 +158,25 @@ fn error(id: Value, code: i64, message: &str) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }).to_string()
 }
 
+/// Takes the first folder the client lists as where the conversation works. No folder
+/// listed (or an answer that is an error) changes nothing.
+fn work_in_first_root(session: &mut McpSession, result: Option<&Value>) {
+    let first = result
+        .and_then(|r| r.get("roots"))
+        .and_then(Value::as_array)
+        .and_then(|roots| {
+            roots
+                .iter()
+                .filter_map(|root| root.get("uri").and_then(Value::as_str))
+                .find_map(dir_of_file_uri)
+        });
+    if let Some(dir) = first {
+        session.cwd = dir;
+    }
+}
+
 fn initialize(session: &mut McpSession, params: &Value) -> Value {
+    session.client_lists_roots = params.pointer("/capabilities/roots").is_some();
     if let Some(name) = params
         .pointer("/clientInfo/name")
         .and_then(Value::as_str)
@@ -216,7 +263,66 @@ mod tests {
             cwd: "/work/demo".into(),
             fuli_internal: false,
             lang: Lang::En,
+            client_lists_roots: false,
+            ask_roots: false,
         }
+    }
+
+    #[test]
+    fn a_client_that_lists_its_folders_is_asked_and_its_first_folder_is_used() {
+        let daemon = silent();
+        let mut s = session();
+        ask(
+            &mut s,
+            &daemon,
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{"roots":{"listChanged":true}}}}),
+        );
+        assert_eq!(
+            roots_request(&mut s),
+            None,
+            "not before the client is ready"
+        );
+        let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string();
+        assert_eq!(handle_line(&mut s, &ready, &daemon), None);
+        let asked: Value = serde_json::from_str(&roots_request(&mut s).unwrap()).unwrap();
+        assert_eq!(asked["method"], "roots/list");
+        assert_eq!(roots_request(&mut s), None, "asked once");
+
+        let answer = json!({"jsonrpc":"2.0","id":asked["id"],"result":{"roots":[
+            {"uri":"https://example.test/not-a-folder"},
+            {"uri":"file:///t%3A/fb/next-dev","name":"next-dev"},
+            {"uri":"file:///t:/other"}]}})
+        .to_string();
+        assert_eq!(handle_line(&mut s, &answer, &daemon), None);
+        assert_eq!(s.caller().cwd, "t:/fb/next-dev");
+
+        // The folders changed: asked again; an empty or failed answer keeps the last folder.
+        let changed = json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed"});
+        handle_line(&mut s, &changed.to_string(), &daemon);
+        assert!(roots_request(&mut s).is_some());
+        for reply in [
+            json!({"jsonrpc":"2.0","id":ROOTS_REQUEST_ID,"result":{"roots":[]}}),
+            json!({"jsonrpc":"2.0","id":ROOTS_REQUEST_ID,"error":{"code":-32601,"message":"no"}}),
+        ] {
+            assert_eq!(handle_line(&mut s, &reply.to_string(), &daemon), None);
+        }
+        assert_eq!(s.caller().cwd, "t:/fb/next-dev");
+    }
+
+    #[test]
+    fn a_client_that_does_not_list_folders_is_never_asked() {
+        let daemon = silent();
+        let mut s = session();
+        ask(
+            &mut s,
+            &daemon,
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}),
+        );
+        let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string();
+        handle_line(&mut s, &ready, &daemon);
+        assert_eq!(roots_request(&mut s), None);
+        assert_eq!(s.caller().cwd, "/work/demo");
     }
 
     fn ask(s: &mut McpSession, daemon: &FakeDaemon, line: Value) -> Value {

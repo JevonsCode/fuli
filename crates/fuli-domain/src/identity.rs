@@ -101,6 +101,56 @@ pub fn normalize_dir_path(raw: &str) -> String {
     s
 }
 
+/// A Windows folder written as a URI path (`/t:/work/shop`, how some clients name their
+/// workspace) without the leading slash; anything else as it is.
+pub fn dir_of_uri_path(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    let drive_follows = bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && matches!(bytes.get(3), None | Some(b'/'));
+    if drive_follows { &path[1..] } else { path }
+}
+
+/// The folder a `file://` URI names (`file:///t%3A/work/shop` is `t:/work/shop`,
+/// `file:///home/mira/shop` is `/home/mira/shop`). `None` for any other kind of URI.
+pub fn dir_of_file_uri(uri: &str) -> Option<String> {
+    let rest = uri.trim().strip_prefix("file://")?;
+    // What stands before the path is a host; only the local machine is a folder here.
+    let path = match rest.find('/') {
+        Some(0) => rest,
+        Some(at) if rest[..at].eq_ignore_ascii_case("localhost") => &rest[at..],
+        _ => return None,
+    };
+    let decoded = percent_decoded(path);
+    let dir = dir_of_uri_path(&decoded);
+    (!dir.is_empty()).then(|| dir.to_string())
+}
+
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match hex {
+            Some(byte) => {
+                out.push(byte);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Extract the final path segment (directory name) cleanly across `/` and `\`.
 pub fn path_basename(raw: &str) -> Option<String> {
     // Not from the folded path: a folder's name is shown to the person as they wrote it.
@@ -216,6 +266,40 @@ mod tests {
             Some("Fuli")
         );
         assert_eq!(path_basename("T:/"), None);
+    }
+
+    #[test]
+    fn folders_written_as_uris_are_read_back_as_folders() {
+        assert_eq!(dir_of_uri_path("/t:/fb/next-dev"), "t:/fb/next-dev");
+        assert_eq!(dir_of_uri_path("/C:"), "C:");
+        // Not a drive: an ordinary Unix path, a Windows path, a folder named like a drive.
+        assert_eq!(dir_of_uri_path("/home/mira/shop"), "/home/mira/shop");
+        assert_eq!(dir_of_uri_path("T:/work"), "T:/work");
+        assert_eq!(dir_of_uri_path("/t:x/work"), "/t:x/work");
+        assert_eq!(dir_of_uri_path(""), "");
+
+        assert_eq!(
+            dir_of_file_uri("file:///t%3A/fb/next-dev").as_deref(),
+            Some("t:/fb/next-dev")
+        );
+        assert_eq!(
+            dir_of_file_uri("file:///C:/Users/mira/My%20Shop").as_deref(),
+            Some("C:/Users/mira/My Shop")
+        );
+        assert_eq!(
+            dir_of_file_uri("file:///home/mira/%E5%BA%97").as_deref(),
+            Some("/home/mira/店")
+        );
+        assert_eq!(
+            dir_of_file_uri("file://localhost/home/mira").as_deref(),
+            Some("/home/mira")
+        );
+        assert_eq!(dir_of_file_uri("file://server/share"), None);
+        assert_eq!(dir_of_file_uri("https://example.test/x"), None);
+        assert_eq!(
+            dir_of_file_uri("file:///100%zz").as_deref(),
+            Some("/100%zz")
+        );
     }
 
     #[test]

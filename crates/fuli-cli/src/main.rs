@@ -82,6 +82,8 @@ fn run() -> i32 {
                 fuli_internal: is_fuli_internal() || is_inside_sandbox(&ctx.data_dir, &cwd),
                 cwd,
                 lang: ctx.lang,
+                client_lists_roots: false,
+                ask_roots: false,
             };
             let daemon = PipeDaemon::new(&ctx);
             match mcp::serve(

@@ -1,5 +1,5 @@
 //! Cursor hook payloads: `hook_event_name`, `conversation_id`, `cursor_version`,
-//! `workspace_roots` (instead of a cwd), `prompt`, `text` (the reply, on
+//! `workspace_roots` (instead of a cwd; on Windows written `/t:/work/shop`), `prompt`, `text` (the reply, on
 //! `afterAgentResponse`) and `model`. Added context goes back as `{"additional_context": …}`.
 //!
 //! What the model saw is in Cursor's local database keyed by the conversation, so the
@@ -28,7 +28,7 @@ pub(crate) fn parse_value(event_name: &str, v: &Value) -> HookEvent {
             .and_then(Value::as_array)
             .and_then(|a| a.first())
             .and_then(Value::as_str)
-            .map(str::to_string)
+            .map(|root| fuli_domain::dir_of_uri_path(root).to_string())
     });
     HookEvent {
         client_id: ID.to_string(),
@@ -87,6 +87,13 @@ mod tests {
         .unwrap();
         assert_eq!(prompt.event, HookEventKind::PromptSubmit);
         assert_eq!(prompt.prompt.as_deref(), Some("hi"));
+        // On Windows Cursor names the folder the way a URI does.
+        let on_windows = parse(
+            "prompt",
+            r#"{"conversation_id":"c-2","cursor_version":"3.29.9","workspace_roots":["/t:/fb/next-dev"],"prompt":"hi"}"#,
+        )
+        .unwrap();
+        assert_eq!(on_windows.cwd, "t:/fb/next-dev");
     }
 
     #[test]
