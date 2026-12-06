@@ -93,6 +93,8 @@ pub fn connection(client: &dyn Client, home: &Path, fuli_bin: &str) -> Connectio
         return Connection::Unknown;
     };
     match setup.install_plan(home, fuli_bin) {
+        // The client has nowhere to put FULI yet (DSH before its first start).
+        Ok(plan) if plan.waiting_for().is_some() => Connection::NotConnected,
         Ok(plan) if plan.is_noop() => Connection::Connected,
         Ok(_) => match setup.uninstall_plan(home) {
             Ok(plan) if plan.is_noop() => Connection::NotConnected,
@@ -315,6 +317,16 @@ mod tests {
         assert_eq!(
             connection(kiro, home.path(), "/opt/fuli"),
             Connection::Unknown
+        );
+    }
+
+    #[test]
+    fn a_dsh_with_no_profile_yet_is_not_connected() {
+        let home = TempDir::new("status-dsh");
+        let dsh = registry::get("dsh").unwrap();
+        assert_eq!(
+            connection(dsh, home.path(), "/opt/fuli"),
+            Connection::NotConnected
         );
     }
 

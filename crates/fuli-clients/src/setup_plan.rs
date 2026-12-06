@@ -89,6 +89,14 @@ pub enum SetupNote {
     DshStartOnceFirst,
 }
 
+impl SetupNote {
+    /// Whether FULI cannot be connected at all until the person does what the note says. A
+    /// plan with such a note writes nothing, and that does not mean FULI is already there.
+    pub fn blocks_setup(self) -> bool {
+        matches!(self, Self::DshStartOnceFirst)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetupPlan {
     pub client_id: String,
@@ -120,9 +128,15 @@ impl SetupPlan {
         }
     }
 
-    /// Nothing to do: FULI is already installed (or already removed).
+    /// Nothing to do: FULI is already installed (or already removed). A plan that cannot
+    /// connect FULI yet ([`Self::waiting_for`]) is not one.
     pub fn is_noop(&self) -> bool {
-        self.files.is_empty() && self.commands.is_empty()
+        self.files.is_empty() && self.commands.is_empty() && self.waiting_for().is_none()
+    }
+
+    /// What the person has to do before FULI can be connected, when the plan cannot do it yet.
+    pub fn waiting_for(&self) -> Option<SetupNote> {
+        self.notes.iter().copied().find(|note| note.blocks_setup())
     }
 }
 

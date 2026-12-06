@@ -5,7 +5,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use fuli_clients::setup_plan::{ChangeKind, CommandRunner, CommandStep, SetupPlan};
+use fuli_clients::setup_plan::{ChangeKind, CommandRunner, CommandStep, SetupNote, SetupPlan};
 use fuli_clients::{AppliedSetup, Client, ClientError, ClientSetup, registry};
 use serde_json::{Value, json};
 
@@ -39,8 +39,10 @@ impl SetupTarget {
 /// One client's result, for text and JSON output alike.
 enum Outcome {
     Planned(SetupPlan),
-    Applied(AppliedSetup, Vec<fuli_clients::setup_plan::SetupNote>),
+    Applied(AppliedSetup, Vec<SetupNote>),
     NothingToDo,
+    /// FULI cannot be connected until the person does what the note says.
+    Waiting(SetupNote),
     Undone,
     NothingToUndo,
     NoSetup,
@@ -142,6 +144,9 @@ fn run_one(
         Ok(plan) => plan,
         Err(e) => return fail(e),
     };
+    if let Some(note) = plan.waiting_for() {
+        return Outcome::Waiting(note);
+    }
     if mode == SetupMode::Preview {
         return Outcome::Planned(plan);
     }
@@ -240,6 +245,7 @@ fn render(strings: &Strings, client: &dyn Client, outcome: &Outcome) -> String {
             text
         }
         Outcome::NothingToDo => format!("{name}: {}\n", strings.nothing_to_change()),
+        Outcome::Waiting(note) => format!("{name}: {}\n", strings.setup_note(*note)),
         Outcome::Undone => format!("{name}: {}\n", strings.undone()),
         Outcome::NothingToUndo => format!("{name}: {}\n", strings.nothing_to_undo()),
         Outcome::NoSetup => format!("{}\n", strings.no_setup(name)),
@@ -255,6 +261,7 @@ fn to_json(client: &dyn Client, outcome: &Outcome) -> Value {
             json!({ "client": id, "applied": applied, "notes": notes })
         }
         Outcome::NothingToDo => json!({ "client": id, "changed": false }),
+        Outcome::Waiting(note) => json!({ "client": id, "changed": false, "waiting_for": note }),
         Outcome::Undone => json!({ "client": id, "undone": true }),
         Outcome::NothingToUndo => json!({ "client": id, "undone": false }),
         Outcome::NoSetup => json!({ "client": id, "error": "no_setup" }),
@@ -395,6 +402,38 @@ mod tests {
             serde_json::from_str::<Value>(&json_out).unwrap()[0]["changed"],
             false
         );
+    }
+
+    #[test]
+    fn a_dsh_that_never_started_says_to_open_it_first() {
+        let home = TempDir::new("setup-dsh-home");
+        let data = TempDir::new("setup-dsh-data");
+        let ctx = context("setup-dsh", data.path());
+        let target = SetupTarget {
+            home: home.path().to_path_buf(),
+            fuli_bin: "/opt/fuli/fuli".into(),
+        };
+        let open_first = "DSH: DSH has not been started yet, so it has no settings file. \
+                          Open DSH once, then run this again.\n";
+        for mode in [SetupMode::Preview, SetupMode::Apply] {
+            let mut a = args(mode, false);
+            a.client = Some("dsh".into());
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert_eq!(run(&ctx, &a, &target, &NoCommands, &mut out, &mut err), 0);
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(
+                text, open_first,
+                "{mode:?}: no preview hint, no 'nothing to change'"
+            );
+            assert!(!setup_store::exists(data.path(), "dsh"));
+
+            a.json = true;
+            let mut out = Vec::new();
+            run(&ctx, &a, &target, &NoCommands, &mut out, &mut Vec::new());
+            let parsed: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(parsed[0]["waiting_for"], "dsh_start_once_first");
+            assert_eq!(parsed[0]["changed"], false);
+        }
     }
 
     #[test]

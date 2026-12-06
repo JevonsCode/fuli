@@ -283,11 +283,15 @@ mod tests {
     }
 
     #[test]
-    fn a_dsh_that_never_ran_has_no_profile_to_add_to() {
+    fn a_dsh_that_never_ran_cannot_be_connected_yet() {
         let home = TempDir::new("dsh-none");
         let plan = install_plan(home.path(), "/opt/fuli").unwrap();
-        assert!(plan.is_noop());
-        assert_eq!(plan.notes, [SetupNote::DshStartOnceFirst]);
+        assert!(plan.files.is_empty() && plan.commands.is_empty());
+        assert!(
+            !plan.is_noop(),
+            "writing nothing is not the same as connected"
+        );
+        assert_eq!(plan.waiting_for(), Some(SetupNote::DshStartOnceFirst));
         assert!(uninstall_plan(home.path()).unwrap().is_noop());
     }
 
