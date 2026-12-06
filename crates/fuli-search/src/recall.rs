@@ -1,13 +1,15 @@
 //! Looking something up. Scope first (the asking bot's project plus global, and only its
-//! own notes), then keyword search, then as many bodies as fit the size budget, and a
-//! plain statement of whether what came back is enough. Only what is in effect now is
-//! returned; what used to be true is history, read through its own calls.
+//! own notes), then keyword search, then the bodies worth sending as far as the size
+//! budget goes, and a plain statement of what the program can know: nothing matched,
+//! pieces disagree, or which words of the question nothing returned mentions. Only what
+//! is in effect now is returned; what used to be true is history, read through its own
+//! calls.
 
 use std::collections::HashMap;
 
 use fuli_domain::{
     EvidenceStatus, HitKind, KnowledgeStatus, RECALL_BUDGET_BYTES, RecallHit, RecallResult,
-    RecallScope, WorkflowStatus,
+    RecallScope, WorkflowStatus, redact_secrets,
 };
 use fuli_store::{IndexFilter, IndexMatch, Store, StoreResult};
 
@@ -43,6 +45,14 @@ pub const DEFAULT_LIMIT: usize = 8;
 const MAX_LIMIT: usize = 30;
 /// Raw turns are long; only this much of one is ever returned.
 const EPISODE_BODY_CHARS: usize = 1200;
+const TURN_TITLE_CHARS: usize = 60;
+/// A match scoring below this share of the best one comes as a title only: it is kept, so
+/// nothing is lost, but a loosely related body is not paid for.
+const BODY_SCORE_SHARE: f64 = 0.25;
+/// When the matches mention none of the question's words, only this many titles return.
+const MISS_TITLES: usize = 3;
+/// Recent turns offered when a default lookup finds nothing.
+const RECENT_TURNS: usize = 3;
 
 pub fn recall(store: &Store, request: &RecallRequest) -> StoreResult<RecallResult> {
     let limit = request.limit.clamp(1, MAX_LIMIT);
@@ -57,73 +67,154 @@ pub fn recall(store: &Store, request: &RecallRequest) -> StoreResult<RecallResul
         kinds: &kinds,
         for_bot: request.for_bot,
     };
-    // Ask for extra: some matches are retired or stale and drop out below.
+    // Ask for extra: some matches are retired, stale or ruled out and drop out below.
     let matches = store.index_search(&request.query, &filter, limit * 3)?;
 
+    let mut authors = Authors::default();
     let mut hits = Vec::new();
     for found in &matches {
-        if let Some(hit) = load(store, found)? {
+        if let Some(hit) = load(store, found, &mut authors)? {
             hits.push(hit);
         }
     }
-    let omitted = hits.len().saturating_sub(limit);
+    let habit_conflicts = match request.for_bot {
+        true => settle_habits(store, &request.scope, &mut hits)?,
+        false => Vec::new(),
+    };
+    let mut omitted = hits.len().saturating_sub(limit);
     hits.truncate(limit);
 
-    let conflicts = mark_conflicts(store, &mut hits)?;
+    let stored_conflicts = mark_conflicts(store, &mut hits)?;
+    let conflicts = mark_habit_conflicts(&habit_conflicts, &mut hits) || stored_conflicts;
+    drop_weak_bodies(&mut hits);
+    let mut bytes = apply_budget(&mut hits, request.budget_bytes);
+
+    // Judged on what the bot is given: every title, and only the bodies still sent.
     let coverage = term_coverage(&request.query, &hits);
-    let bytes = apply_budget(&mut hits, request.budget_bytes);
+    if coverage == Coverage::None {
+        for hit in hits.iter_mut() {
+            hit.body = None;
+        }
+        omitted += hits.len().saturating_sub(MISS_TITLES);
+        hits.truncate(MISS_TITLES);
+        bytes = 0;
+    }
+    let more_by_title = only_in_titles(&request.query, &hits, &coverage);
 
-    let knowledge_ids: Vec<String> = hits
-        .iter()
-        .filter(|h| h.kind == HitKind::Knowledge)
-        .map(|h| h.id.clone())
-        .collect();
-    store.note_recalled(&knowledge_ids)?;
-
-    let (status, note) = judge(&hits, conflicts, coverage);
+    let (status, note) = judge(&Judged {
+        hits: &hits,
+        conflicts,
+        coverage: &coverage,
+        more_by_title,
+        searched_turns: request.scope.wants(HitKind::Episode),
+    });
+    // Counted only where a bot was handed the words: a title or a miss is not a use, and
+    // the person looking through the window is not a bot using it.
+    if request.for_bot && status != EvidenceStatus::Insufficient {
+        let used: Vec<String> = hits
+            .iter()
+            .filter(|h| h.kind == HitKind::Knowledge && h.body.is_some())
+            .map(|h| h.id.clone())
+            .collect();
+        store.note_recalled(&used)?;
+    }
+    let recent_turns = match hits.is_empty() && request.scope.kinds.is_empty() {
+        true => recent_turns(store, request)?,
+        false => Vec::new(),
+    };
     Ok(RecallResult {
         status,
+        not_mentioned: coverage.missing().to_vec(),
         hits,
         omitted,
         bytes,
+        recent_turns,
         note,
     })
 }
 
+/// Who wrote a piece, in words a bot can use; bot names are looked up once per lookup.
+#[derive(Default)]
+struct Authors {
+    bots: HashMap<String, String>,
+}
+
+impl Authors {
+    fn name(&mut self, store: &Store, created_by: &str) -> StoreResult<String> {
+        Ok(match created_by.split_once(':') {
+            Some(("bot", id)) => {
+                if !self.bots.contains_key(id) {
+                    let name = store
+                        .get_bot(id)?
+                        .map_or_else(|| "a bot".to_string(), |b| b.name);
+                    self.bots.insert(id.to_string(), name);
+                }
+                self.bots[id].clone()
+            }
+            Some(("client", client)) => client.to_string(),
+            _ => match created_by {
+                "human" => "person".to_string(),
+                "tidy" => "tidying".to_string(),
+                other => other.to_string(),
+            },
+        })
+    }
+}
+
+/// The day part of a stored time.
+fn day(at: &str) -> String {
+    at.get(..10).unwrap_or(at).to_string()
+}
+
 /// Reads the row a match points at. `None` when it is gone or no longer in effect.
-fn load(store: &Store, found: &IndexMatch) -> StoreResult<Option<RecallHit>> {
-    let hit = |title: String, body: String| RecallHit {
+fn load(
+    store: &Store,
+    found: &IndexMatch,
+    authors: &mut Authors,
+) -> StoreResult<Option<RecallHit>> {
+    let hit = |title: String, body: String, updated: &str| RecallHit {
         kind: found.kind,
         id: found.ref_id.clone(),
         title,
         body: Some(body),
         score: found.score,
         project_id: found.project_id.clone(),
-        valid_to: None,
+        updated: day(updated),
+        by: String::new(),
+        review: false,
         conflicts_with: Vec::new(),
         cite: String::new(),
     };
     Ok(match found.kind {
-        HitKind::Knowledge => store
-            .get_knowledge(&found.ref_id)?
-            .filter(|k| k.status == KnowledgeStatus::Active)
-            .map(|k| RecallHit {
-                valid_to: k.valid_to.clone(),
-                ..hit(k.title, k.body)
-            }),
+        HitKind::Knowledge => {
+            match store
+                .get_knowledge(&found.ref_id)?
+                .filter(|k| k.status == KnowledgeStatus::Active)
+            {
+                Some(k) => Some(RecallHit {
+                    by: authors.name(store, &k.created_by)?,
+                    review: k.needs_review,
+                    ..hit(k.title, k.body, &k.updated_at)
+                }),
+                None => None,
+            }
+        }
         HitKind::Habit => store
             .get_habit(&found.ref_id)?
             .filter(|h| h.in_effect())
             .map(|h| {
-                let body = match h.rationale.trim() {
-                    "" => h.content,
-                    why => format!("{}\n({why})", h.content),
-                };
-                hit(h.key, body)
+                let mut body = h.content.clone();
+                if !h.rationale.trim().is_empty() {
+                    body.push_str(&format!("\n({})", h.rationale.trim()));
+                }
+                if !h.applicability.occasion.trim().is_empty() {
+                    body.push_str(&format!("\n(when: {})", h.applicability.occasion.trim()));
+                }
+                hit(h.key, body, &h.updated_at)
             }),
         HitKind::BotMemory => store
             .get_bot_memory(&found.ref_id)?
-            .map(|m| hit(m.title, m.body)),
+            .map(|m| hit(m.title, m.body, &m.updated_at)),
         HitKind::Workflow => store
             .get_workflow(&found.ref_id)?
             .filter(|w| w.status == WorkflowStatus::Active)
@@ -139,21 +230,68 @@ fn load(store: &Store, found: &IndexMatch) -> StoreResult<Option<RecallHit>> {
                     .filter(|part| !part.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n");
-                hit(w.title, body)
+                hit(w.title, body, &w.updated_at)
             }),
         HitKind::Episode => store.get_episode(&found.ref_id)?.map(|e| {
-            let title = first_chars(e.prompt.trim(), 60);
+            // Raw words leave FULI only with secrets blanked out.
+            let prompt = redact_secrets(e.prompt.trim()).into_owned();
+            let reply = redact_secrets(e.reply.trim()).into_owned();
+            let title = first_chars(&prompt, TURN_TITLE_CHARS);
             let body = first_chars(
-                &format!("问：{}\n答：{}", e.prompt.trim(), e.reply.trim()),
+                &format!("prompt: {prompt}\nreply: {reply}"),
                 EPISODE_BODY_CHARS,
             );
-            hit(title, body)
+            RecallHit {
+                by: e.client_id.clone(),
+                ..hit(title, body, &e.started_at)
+            }
         }),
         HitKind::SourceDoc => store.get_source_doc(&found.ref_id)?.map(|d| RecallHit {
             cite: d.uri.clone(),
-            ..hit(d.title, d.body)
+            by: d.author.clone(),
+            ..hit(d.title, d.body, &d.updated_at)
         }),
     })
+}
+
+/// Applies to habit matches what `fuli_start` applies: a wider preference replaced by a
+/// narrower one, or silenced by a hard rule, is not returned. Returns the groups of habit
+/// ids that disagree, which the person has to settle.
+fn settle_habits(
+    store: &Store,
+    scope: &RecallScope,
+    hits: &mut Vec<RecallHit>,
+) -> StoreResult<Vec<Vec<String>>> {
+    if !hits.iter().any(|h| h.kind == HitKind::Habit) {
+        return Ok(Vec::new());
+    }
+    let resolved =
+        store.resolved_habits_for(scope.project_id.as_deref(), scope.bot_id.as_deref(), None)?;
+    hits.retain(|h| {
+        h.kind != HitKind::Habit
+            || !(resolved.overridden_ids.contains(&h.id) || resolved.suppressed_ids.contains(&h.id))
+    });
+    Ok(resolved
+        .conflicts
+        .iter()
+        .map(|c| c.candidates.iter().map(|h| h.id.clone()).collect())
+        .collect())
+}
+
+/// Marks habits that disagree with each other. Returns whether any returned habit does.
+fn mark_habit_conflicts(groups: &[Vec<String>], hits: &mut [RecallHit]) -> bool {
+    let mut any = false;
+    for hit in hits.iter_mut().filter(|h| h.kind == HitKind::Habit) {
+        for group in groups.iter().filter(|g| g.contains(&hit.id)) {
+            for other in group.iter().filter(|other| **other != hit.id) {
+                if !hit.conflicts_with.contains(other) {
+                    hit.conflicts_with.push(other.clone());
+                }
+                any = true;
+            }
+        }
+    }
+    any
 }
 
 /// Fills `conflicts_with` for pieces joined by a "these disagree" link. Returns whether
@@ -168,10 +306,24 @@ fn mark_conflicts(store: &Store, hits: &mut [RecallHit]) -> StoreResult<bool> {
     }
     for hit in hits.iter_mut() {
         if let Some(others) = by_id.get(hit.id.as_str()) {
-            hit.conflicts_with = others.clone();
+            hit.conflicts_with.extend(others.iter().cloned());
         }
     }
     Ok(!pairs.is_empty())
+}
+
+/// Matches far weaker than the best keep their title only.
+fn drop_weak_bodies(hits: &mut [RecallHit]) {
+    let best = hits.iter().map(|h| h.score).fold(f64::MIN, f64::max);
+    if best <= 0.0 {
+        return;
+    }
+    for hit in hits
+        .iter_mut()
+        .filter(|h| h.score < best * BODY_SCORE_SHARE)
+    {
+        hit.body = None;
+    }
 }
 
 /// Keeps bodies, best first, while they fit; the rest keep only their title. A piece too
@@ -189,32 +341,100 @@ fn apply_budget(hits: &mut [RecallHit], budget_bytes: usize) -> usize {
     used
 }
 
-fn judge(hits: &[RecallHit], conflicts: bool, coverage: Coverage) -> (EvidenceStatus, String) {
-    if hits.is_empty() {
+/// True when some words of the question appear only in titles of pieces sent without
+/// their body: reading those by id is the next step.
+fn only_in_titles(query: &str, hits: &[RecallHit], coverage: &Coverage) -> bool {
+    if *coverage == Coverage::None || hits.iter().all(|h| h.body.is_some()) {
+        return false;
+    }
+    let with_body: Vec<RecallHit> = hits.iter().filter(|h| h.body.is_some()).cloned().collect();
+    with_body.is_empty() || term_coverage(query, &with_body) != *coverage
+}
+
+struct Judged<'a> {
+    hits: &'a [RecallHit],
+    conflicts: bool,
+    coverage: &'a Coverage,
+    more_by_title: bool,
+    /// Raw past conversation was part of this lookup.
+    searched_turns: bool,
+}
+
+fn judge(j: &Judged<'_>) -> (EvidenceStatus, String) {
+    let elsewhere = match j.searched_turns {
+        false => "Try other words, or kinds [\"episode\"] for recent conversation.",
+        true => {
+            "Try other words; fuli_manage session.find also searches the clients' own past sessions."
+        }
+    };
+    if j.hits.is_empty() {
         return (
             EvidenceStatus::Insufficient,
-            "Nothing matched. Say you do not know instead of guessing; try other words or the other language."
-                .into(),
+            format!("Nothing matched. Say you do not know instead of guessing. {elsewhere}"),
         );
     }
-    if conflicts {
+    if *j.coverage == Coverage::None {
         return (
-            EvidenceStatus::Conflicting,
-            "Some pieces disagree (see conflicts_with). Show both and ask the person which holds."
-                .into(),
+            EvidenceStatus::Insufficient,
+            format!(
+                "The matches mention none of the words asked about; treat them as loosely related. {elsewhere}"
+            ),
         );
     }
-    match coverage {
-        Coverage::All => (EvidenceStatus::Sufficient, String::new()),
-        Coverage::Some { missing } => (
-            EvidenceStatus::Partial,
-            format!("Nothing found for: {}.", missing.join(", ")),
-        ),
-        Coverage::None => (
-            EvidenceStatus::Insufficient,
-            "The matches do not mention what was asked. Treat them as loosely related.".into(),
-        ),
+    let mut notes = Vec::new();
+    let status = match j.conflicts {
+        true => {
+            notes.push(
+                "Some pieces disagree (see conflicts_with). Show both and ask the person which holds."
+                    .to_string(),
+            );
+            EvidenceStatus::Conflicting
+        }
+        false => EvidenceStatus::Found,
+    };
+    let review: Vec<&str> = j
+        .hits
+        .iter()
+        .filter(|h| h.review)
+        .map(|h| h.id.as_str())
+        .collect();
+    if !review.is_empty() {
+        notes.push(format!(
+            "Marked for checking: {}; ask the person before relying on it.",
+            review.join(", ")
+        ));
     }
+    if j.more_by_title {
+        let titles = j.hits.iter().filter(|h| h.body.is_none()).count();
+        notes.push(format!("{titles} more by title: read by id."));
+    }
+    (status, notes.join(" "))
+}
+
+/// Recent turns that use the question's words, as titles only, for a default lookup that
+/// found nothing in settled memory.
+fn recent_turns(store: &Store, request: &RecallRequest) -> StoreResult<Vec<RecallHit>> {
+    let filter = IndexFilter {
+        project_id: request.scope.project_id.as_deref(),
+        bot_id: request.scope.bot_id.as_deref(),
+        kinds: &[HitKind::Episode],
+        for_bot: request.for_bot,
+    };
+    let mut authors = Authors::default();
+    let mut turns = Vec::new();
+    for found in store.index_search(&request.query, &filter, RECENT_TURNS * 3)? {
+        let Some(turn) = load(store, &found, &mut authors)? else {
+            continue;
+        };
+        if term_coverage(&request.query, std::slice::from_ref(&turn)) == Coverage::None {
+            continue;
+        }
+        turns.push(RecallHit { body: None, ..turn });
+    }
+    // Newest day first; within a day the better match first.
+    turns.sort_by(|a, b| b.updated.cmp(&a.updated));
+    turns.truncate(RECENT_TURNS);
+    Ok(turns)
 }
 
 fn first_chars(text: &str, max_chars: usize) -> String {

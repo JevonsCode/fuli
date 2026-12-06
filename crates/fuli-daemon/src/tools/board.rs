@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use fuli_domain::{BoardQuery, WorkItem, WorkStatus, normalize_name_key};
+use fuli_domain::{BoardQuery, DecisionRecord, WorkItem, WorkStatus, normalize_name_key};
 use fuli_store::{CheckpointInput, WorkItemUpdate};
 
 use super::{Env, Outcome, ToolError, ToolResult, args, rows};
@@ -139,12 +139,19 @@ fn checkpoint(env: &Env<'_>, finished: bool) -> ToolResult {
         None => return Err(ToolError::invalid("a checkpoint needs its `summary`")),
     };
     let next_steps = args::list(env.args, "next_steps");
+    let decisions: Vec<DecisionRecord> = args::list(env.args, "decisions")
+        .into_iter()
+        .map(|decision| DecisionRecord {
+            decision,
+            reason: String::new(),
+        })
+        .collect();
     let saved = store.in_transaction(|s| {
         let point = s.add_checkpoint(&CheckpointInput {
             work_item_id: row.id.clone(),
             goal: row.title.clone(),
             state: summary.clone(),
-            decisions: Vec::new(),
+            decisions: decisions.clone(),
             next_steps: next_steps.clone(),
             client_id: env.ctx.client.clone(),
             session_id: env.ctx.session_id().to_string(),
@@ -259,10 +266,21 @@ mod tests {
         let point = bot_call(
             &app,
             TOOL_BOARD,
-            json!({"action": "checkpoint", "summary": "payment wired", "next_steps": "- test refunds\n- ship"}),
+            json!({
+                "action": "checkpoint",
+                "summary": "payment wired",
+                "next_steps": "- test refunds\n- ship",
+                "decisions": "- Stripe, not PayPal",
+            }),
         )
         .unwrap();
         assert_eq!(point["checkpoint"], 1);
+        let row_id = point["row"]["id"].as_str().unwrap().to_string();
+        let kept = app.store().latest_checkpoint(&row_id).unwrap().unwrap();
+        assert_eq!(
+            kept.decisions[0].decision, "Stripe, not PayPal",
+            "what was decided is kept"
+        );
         let (code, _) = bot_call(&app, TOOL_BOARD, json!({"action": "checkpoint"})).unwrap_err();
         assert_eq!(code, "invalid");
 

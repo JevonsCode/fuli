@@ -9,7 +9,7 @@ use fuli_domain::{
 
 use crate::calls::clip_chars;
 
-const PREVIEW_CHARS: usize = 160;
+pub const PREVIEW_CHARS: usize = 160;
 
 pub fn preview(text: &str) -> String {
     clip_chars(text, PREVIEW_CHARS)
@@ -46,6 +46,24 @@ pub fn work(w: &WorkItem) -> Value {
         "needs_decision": w.needs_decision,
         "updated_at": w.updated_at,
     })
+}
+
+/// A board row as `fuli_start` gives it: the caller's own project, so no project id, and
+/// the bot by name.
+pub fn board_line(w: &WorkItem, bot_name: Option<&str>) -> Value {
+    let mut line = json!({
+        "id": w.id,
+        "title": w.title,
+        "status": w.status,
+        "state": preview(&w.state),
+    });
+    if !w.needs_decision.trim().is_empty() {
+        line["needs_decision"] = json!(preview(&w.needs_decision));
+    }
+    if let Some(name) = bot_name {
+        line["bot"] = json!(name);
+    }
+    line
 }
 
 /// A board row with its whole state and its next steps, for the person's window.

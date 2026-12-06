@@ -17,6 +17,7 @@ use crate::context::Ctx;
 pub const MAX_ENTRY_BYTES: usize = 1500;
 const MAX_HARD_RULES: usize = 8;
 const MAX_RULE_CHARS: usize = 200;
+const MAX_WHEN_CHARS: usize = 60;
 const MAX_WORK_ROWS: usize = 3;
 /// The block is said again after this many turns even when nothing changed, because a
 /// long conversation gets compacted and the first copy can be lost.
@@ -85,7 +86,16 @@ fn compose(store: &Store, ctx: &Ctx) -> StoreResult<Option<String>> {
     if !habits.hard_rules.is_empty() {
         lines.push("Rules the person set (never break them):".to_string());
         for rule in habits.hard_rules.iter().take(MAX_HARD_RULES) {
-            lines.push(format!("- {}", clip_chars(&rule.content, MAX_RULE_CHARS)));
+            let mut line = format!("- {}", clip_chars(&rule.content, MAX_RULE_CHARS));
+            // When it applies, so the model can judge whether it does now.
+            let occasion = rule.applicability.occasion.trim();
+            if !occasion.is_empty() {
+                line.push_str(&format!(
+                    " (when: {})",
+                    clip_chars(occasion, MAX_WHEN_CHARS)
+                ));
+            }
+            lines.push(line);
         }
         if habits.hard_rules.len() > MAX_HARD_RULES {
             lines.push(format!(
@@ -210,6 +220,37 @@ mod tests {
         // Another session gets its own first copy.
         let other = resolve(&app, &store, "codex", Some("s2"), "/work/shop").unwrap();
         assert!(for_prompt(&app, &store, &other).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_rule_with_an_occasion_says_when_it_applies() {
+        let app = app();
+        let store = app.store();
+        let bot = store.create_bot("Mira", "", "", None).unwrap();
+        store
+            .touch_session("codex", "s1", "", "", None, None)
+            .unwrap();
+        store.set_session_bot("codex", "s1", Some(&bot.id)).unwrap();
+        store
+            .save_habit(&HabitInput {
+                class: HabitClass::HardRule,
+                key: "copy.tone".into(),
+                content: "Plain words only.".into(),
+                applicability: fuli_domain::Applicability {
+                    occasion: format!("writing text people read {}", "x".repeat(100)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        let ctx = resolve(&app, &store, "codex", Some("s1"), "").unwrap();
+        let text = for_prompt(&app, &store, &ctx).unwrap().unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("- Plain words only."))
+            .unwrap();
+        assert!(line.contains(" (when: writing text people read"), "{line}");
+        assert!(line.ends_with("…)"), "the occasion is clipped: {line}");
     }
 
     #[test]

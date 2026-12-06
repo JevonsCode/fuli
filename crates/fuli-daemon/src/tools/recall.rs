@@ -1,20 +1,30 @@
 //! `fuli_recall`: look something up, or read one piece in full.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use fuli_domain::{HitKind, RECALL_BUDGET_BYTES, RecallScope, TargetKind};
+use fuli_domain::{
+    EvidenceStatus, HabitScope, HitKind, RECALL_BUDGET_BYTES, RecallScope, TargetKind,
+    redact_secrets,
+};
 use fuli_search::{DEFAULT_LIMIT, RecallRequest, recall};
 
 use super::{Env, Outcome, ToolError, ToolResult, args, said};
 
 /// Tried in this order when a piece is asked for by id without saying its kind.
-const KINDS_BY_ID: [HitKind; 5] = [
+const KINDS_BY_ID: [HitKind; 6] = [
     HitKind::Knowledge,
     HitKind::Habit,
     HitKind::Workflow,
     HitKind::BotMemory,
     HitKind::Episode,
+    HitKind::SourceDoc,
 ];
+/// A long text read by id keeps this many characters from its start and its end. One
+/// turn can hold 48,000 characters a side; nobody needs all of it in one answer.
+const HEAD_CHARS: usize = 4000;
+const TAIL_CHARS: usize = 2000;
+/// The text fields a piece read by id may carry.
+const LONG_FIELDS: [&str; 5] = ["body", "prompt", "reply", "summary", "content"];
 
 pub fn run(env: &Env<'_>) -> ToolResult {
     let kinds: Vec<HitKind> = args::list(env.args, "kinds")
@@ -25,9 +35,13 @@ pub fn run(env: &Env<'_>) -> ToolResult {
         return read_one(env, &kinds, id);
     }
     let query = args::required(env.args, "query")?;
-    // The person sees every project unless they name one; a bot sees its own.
+    // The person sees every project unless they name one, wherever the call comes from;
+    // a bot sees its own.
     let project_id = match env.source.is_person() {
-        true => args::project(env, env.args, "project")?.map(|p| p.id),
+        true => match args::given(env.args, "project") {
+            Some(_) => args::project(env, env.args, "project")?.map(|p| p.id),
+            None => None,
+        },
         false => env.ctx.project_id().map(str::to_string),
     };
     let request = RecallRequest {
@@ -45,7 +59,11 @@ pub fn run(env: &Env<'_>) -> ToolResult {
     if let Some(live) = env.live {
         live.add_to(&mut found);
     }
-    let note = format!("{} found, {}", found.hits.len(), found.status);
+    // "found" would only repeat itself; the other statuses are worth the words.
+    let note = match found.status {
+        EvidenceStatus::Found => format!("{} found", found.hits.len()),
+        other => format!("{} found, {other}", found.hits.len()),
+    };
     Ok(Outcome::noted(full(&found)?, note))
 }
 
@@ -56,7 +74,10 @@ fn read_one(env: &Env<'_>, kinds: &[HitKind], id: &str) -> ToolResult {
         kinds
     };
     for kind in order {
-        if let Some(piece) = read_kind(env, *kind, id)? {
+        if let Some(mut piece) = read_kind(env, *kind, id)? {
+            for field in LONG_FIELDS {
+                cap(&mut piece, field);
+            }
             return Ok(Outcome::noted(piece, format!("read one {kind}")));
         }
     }
@@ -66,12 +87,16 @@ fn read_one(env: &Env<'_>, kinds: &[HitKind], id: &str) -> ToolResult {
 }
 
 /// One piece in full, when it exists and the caller may see it: a bot reads its own
-/// project's memory, global memory, and its own notes.
+/// project's memory, global memory, and its own notes and habits. Knowing an id is not
+/// enough to read another project's or another bot's.
 fn read_kind(env: &Env<'_>, kind: HitKind, id: &str) -> Result<Option<Value>, ToolError> {
     let store = env.store;
+    let person = env.source.is_person();
     let in_reach = |project_id: Option<&str>| {
-        env.source.is_person() || project_id.is_none() || project_id == env.ctx.project_id()
+        person || project_id.is_none() || project_id == env.ctx.project_id()
     };
+    let own_or_shared =
+        |bot_id: Option<&str>| person || bot_id.is_none() || bot_id == env.ctx.bot_id();
     match kind {
         HitKind::Knowledge => {
             let Some(found) = store
@@ -87,26 +112,76 @@ fn read_kind(env: &Env<'_>, kind: HitKind, id: &str) -> Result<Option<Value>, To
                 evidence.push(said::quoted(store, &e.episode_id, &e.quote, &e.quote)?);
             }
             piece["evidence"] = Value::Array(evidence);
+            if !person {
+                // A bot asked for the whole piece: that is a use.
+                store.note_recalled(std::slice::from_ref(&found.id))?;
+            }
             Ok(Some(piece))
         }
-        HitKind::Habit => store.get_habit(id)?.map(|h| full(&h)).transpose(),
+        HitKind::Habit => store
+            .get_habit(id)?
+            .filter(|h| match h.scope {
+                HabitScope::Global => true,
+                HabitScope::Project => in_reach(Some(&h.scope_id)),
+                HabitScope::Bot => own_or_shared(Some(&h.scope_id)),
+            })
+            .map(|h| full(&h))
+            .transpose(),
         HitKind::Workflow => store
             .get_workflow(id)?
-            .filter(|w| in_reach(w.project_id.as_deref()))
+            .filter(|w| in_reach(w.project_id.as_deref()) && own_or_shared(w.bot_id.as_deref()))
             .map(|w| full(&w))
             .transpose(),
         HitKind::BotMemory => store
             .get_bot_memory(id)?
-            .filter(|n| env.source.is_person() || Some(n.bot_id.as_str()) == env.ctx.bot_id())
+            .filter(|n| person || Some(n.bot_id.as_str()) == env.ctx.bot_id())
             .map(|n| full(&n))
             .transpose(),
-        HitKind::Episode => store
-            .get_episode(id)?
-            .filter(|t| in_reach(t.project_id.as_deref()))
-            .map(|t| full(&t))
-            .transpose(),
-        HitKind::SourceDoc => store.get_source_doc(id)?.map(|d| full(&d)).transpose(),
+        HitKind::Episode => {
+            let Some(mut turn) = store
+                .get_episode(id)?
+                .filter(|t| in_reach(t.project_id.as_deref()))
+            else {
+                return Ok(None);
+            };
+            // Raw words leave FULI only with secrets blanked out.
+            turn.prompt = redact_secrets(&turn.prompt).into_owned();
+            turn.reply = redact_secrets(&turn.reply).into_owned();
+            full(&turn).map(Some)
+        }
+        HitKind::SourceDoc => {
+            let Some(doc) = store.get_source_doc(id)? else {
+                return Ok(None);
+            };
+            let source = store.get_source(&doc.source_id)?;
+            let reachable = person
+                || source.is_some_and(|s| {
+                    s.project_id.is_none() || s.project_id.as_deref() == env.ctx.project_id()
+                });
+            match reachable {
+                true => full(&doc).map(Some),
+                false => Ok(None),
+            }
+        }
     }
+}
+
+/// Keeps the start and the end of one long text and marks the cut with the full size,
+/// so the bot knows what it is missing.
+fn cap(piece: &mut Value, field: &str) {
+    let Some(text) = piece.get(field).and_then(Value::as_str) else {
+        return;
+    };
+    let total = text.chars().count();
+    if total <= HEAD_CHARS + TAIL_CHARS {
+        return;
+    }
+    let head: String = text.chars().take(HEAD_CHARS).collect();
+    let tail: String = text.chars().skip(total - TAIL_CHARS).collect();
+    let left_out = total - HEAD_CHARS - TAIL_CHARS;
+    piece[field] = json!(format!(
+        "{head}\n[… {left_out} of {total} characters left out …]\n{tail}"
+    ));
 }
 
 fn full<T: serde::Serialize>(value: &T) -> Result<Value, ToolError> {
@@ -204,5 +279,154 @@ mod tests {
 
         let (code, _) = bot_call(&app, TOOL_RECALL, json!({})).unwrap_err();
         assert_eq!(code, "invalid");
+
+        // Reading the whole piece is a use; the search that found it handed its body over too.
+        let stored = app.store().get_knowledge(&mine).unwrap().unwrap();
+        assert_eq!(stored.recall_count, 2);
+    }
+
+    #[test]
+    fn knowing_an_id_does_not_reach_another_projects_habit_workflow_or_document() {
+        use fuli_domain::{HabitScope, SourceKind};
+        use fuli_store::{HabitInput, SourceDocInput, WorkflowInput};
+
+        let app = app("recall-reach");
+        shop_with_mira(&app);
+        let (habit, workflow, doc, other_bots_habit) = {
+            let store = app.store();
+            let blog = store.create_project("Blog", "").unwrap();
+            let otto = store.create_bot("Otto", "", "en", None).unwrap();
+            let habit = store
+                .save_habit(&HabitInput {
+                    scope: HabitScope::Project,
+                    scope_id: blog.id.clone(),
+                    key: "post.length".into(),
+                    content: "Posts stay under 800 words.".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let other_bots_habit = store
+                .save_habit(&HabitInput {
+                    scope: HabitScope::Bot,
+                    scope_id: otto.id.clone(),
+                    key: "reply.style".into(),
+                    content: "Otto answers in rhyme.".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let workflow = store
+                .save_workflow(&WorkflowInput {
+                    project_id: Some(blog.id.clone()),
+                    title: "Publish a post".into(),
+                    steps: vec!["proofread".into(), "push".into()],
+                    ..Default::default()
+                })
+                .unwrap();
+            let source = store
+                .create_source(Some(&blog.id), "Blog notes", SourceKind::Feishu, &json!({}))
+                .unwrap();
+            let (doc, _) = store
+                .upsert_source_doc(
+                    &source.id,
+                    &SourceDocInput {
+                        uri: "https://example.test/blog/style".into(),
+                        title: "Style".into(),
+                        body: "Short words.".into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            (habit.id, workflow.id, doc.id, other_bots_habit.id)
+        };
+        for id in [&habit, &workflow, &doc, &other_bots_habit] {
+            let (code, _) = bot_call(&app, TOOL_RECALL, json!({"id": id})).unwrap_err();
+            assert_eq!(code, "not_found", "{id} is out of a Shop bot's reach");
+            assert!(window_call(&app, TOOL_RECALL, json!({"id": id})).is_ok());
+        }
+        // Source documents are tried by id too.
+        assert_eq!(
+            window_call(&app, TOOL_RECALL, json!({"id": doc})).unwrap()["title"],
+            "Style"
+        );
+    }
+
+    #[test]
+    fn a_long_turn_read_by_id_comes_as_its_start_and_end_with_the_cut_marked_and_no_secret() {
+        let app = app("recall-long");
+        shop_with_mira(&app);
+        let turn = {
+            let store = app.store();
+            let turn = store
+                .begin_episode(&EpisodeStart {
+                    client_id: "codex".into(),
+                    session_id: "s1".into(),
+                    prompt: "use ghp_abcdefghijklmnopqrstuvwxyz0123456789 to push".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let reply = format!(
+                "{}{}{}",
+                "a".repeat(10_000),
+                "b".repeat(30_000),
+                "c".repeat(8_000)
+            );
+            store
+                .finish_episode("codex", "s1", &reply, &[], None)
+                .unwrap();
+            turn.id
+        };
+        let piece = bot_call(&app, TOOL_RECALL, json!({"id": turn})).unwrap();
+        let reply = piece["reply"].as_str().unwrap();
+        assert!(reply.starts_with(&"a".repeat(super::HEAD_CHARS)));
+        assert!(reply.ends_with(&"c".repeat(super::TAIL_CHARS)));
+        assert!(
+            reply.contains("[… 42000 of 48000 characters left out …]"),
+            "the cut and the whole size are named"
+        );
+        assert!(
+            !piece["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+        );
+    }
+
+    #[test]
+    fn the_person_on_the_command_line_sees_every_project_unless_naming_one() {
+        let app = app("recall-cli");
+        let (shop, _) = shop_with_mira(&app);
+        {
+            let store = app.store();
+            let blog = store.create_project("Blog", "").unwrap();
+            for (project, title) in [
+                (&shop, "Deploy script"),
+                (&blog.id, "Deploy script of the blog"),
+            ] {
+                store
+                    .save_knowledge(&KnowledgeInput {
+                        project_id: Some(project.clone()),
+                        title: title.into(),
+                        body: "Run it.".into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        let from_shop_folder = |arguments: serde_json::Value| {
+            call_as(
+                &app,
+                "cli",
+                "cli",
+                None,
+                "/work/shop",
+                TOOL_RECALL,
+                arguments,
+            )
+            .unwrap()
+        };
+        let all = from_shop_folder(json!({"query": "deploy script"}));
+        assert_eq!(all["hits"].as_array().unwrap().len(), 2);
+        let named = from_shop_folder(json!({"query": "deploy script", "project": "Shop"}));
+        assert_eq!(named["hits"].as_array().unwrap().len(), 1);
     }
 }

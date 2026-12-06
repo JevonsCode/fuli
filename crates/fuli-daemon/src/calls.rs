@@ -31,6 +31,7 @@ pub struct CallNote<'a> {
 
 /// Writes one line. A log that cannot be written never fails the call it describes.
 pub fn log(store: &Store, ctx: &Ctx, trace: &TraceCtx, note: CallNote<'_>) -> Option<Call> {
+    let tokens_est = returned_tokens(note.returned_bytes, note.body.as_ref());
     let body = note.body.map(|value| {
         let text = redact_secrets(&value.to_string()).into_owned();
         clip_bytes(&text, MAX_BODY_BYTES)
@@ -49,7 +50,7 @@ pub fn log(store: &Store, ctx: &Ctx, trace: &TraceCtx, note: CallNote<'_>) -> Op
             bot_id: ctx.bot_id().map(str::to_string),
             ok: note.ok,
             duration_us: note.started.elapsed().as_micros() as i64,
-            tokens_est: (note.returned_bytes / 4) as i64,
+            tokens_est,
             body,
         })
         .ok()
@@ -72,10 +73,44 @@ pub fn finish(
             ok,
             detail: clip_chars(&redact_secrets(detail), 200),
             duration_us: started.elapsed().as_micros() as i64,
-            tokens_est: (returned_bytes / 4) as i64,
+            tokens_est: returned_tokens(returned_bytes, body.as_ref()),
             body: body.map(|value| clip_bytes(&redact_secrets(&value.to_string()), MAX_BODY_BYTES)),
         },
     );
+}
+
+/// A rough token count: about four ASCII characters make one token, while a Chinese (or
+/// any other non-ASCII) character is about one on its own. Counting bytes / 4 would
+/// undercount Chinese by half or more.
+pub fn tokens_est(text: &str) -> usize {
+    let (ascii, other) = text
+        .chars()
+        .fold((0, 0), |(ascii, other), c| match c.is_ascii() {
+            true => (ascii + 1, other),
+            false => (ascii, other + 1),
+        });
+    ascii / 4 + other
+}
+
+/// Tokens in what was handed back. The body carries that text (a tool's `result`, a
+/// prompt's `added` lines, a woken bot's `answer`); the field of exactly that size is the
+/// one counted. Without one, bytes / 4.
+fn returned_tokens(returned_bytes: usize, body: Option<&Value>) -> i64 {
+    if returned_bytes == 0 {
+        return 0;
+    }
+    let counted = body
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .find_map(|(_, value)| {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            (text.len() == returned_bytes).then(|| tokens_est(&text))
+        });
+    counted.unwrap_or(returned_bytes / 4) as i64
 }
 
 /// At most `max` characters on one line, with an ellipsis when something was cut.
@@ -137,6 +172,40 @@ mod tests {
         let body = store.call_body(&call.id).unwrap().unwrap();
         assert!(!body.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
         assert!(body.len() <= MAX_BODY_BYTES + '…'.len_utf8());
+    }
+
+    #[test]
+    fn chinese_is_counted_a_token_a_character_and_english_a_token_per_four() {
+        assert_eq!(tokens_est("abcdefgh"), 2);
+        assert_eq!(tokens_est("发版流程"), 4);
+        assert_eq!(tokens_est("deploy 发版"), 3);
+
+        let store = Store::open_in_memory().unwrap();
+        let ctx = Ctx {
+            client: "codex".into(),
+            ..Default::default()
+        };
+        let added = "规则：先跑测试再发版。".repeat(10);
+        let call = log(
+            &store,
+            &ctx,
+            &TraceCtx::default(),
+            CallNote {
+                source: CallSource::Hook,
+                tool: "hook.prompt",
+                title: "x",
+                detail: "entry lines added",
+                ok: true,
+                started: Instant::now(),
+                returned_bytes: added.len(),
+                body: Some(json!({ "added": added })),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            call.tokens_est, 110,
+            "one per Chinese character, not bytes / 4"
+        );
     }
 
     #[test]

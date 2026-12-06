@@ -7,15 +7,20 @@
 
 use fuli_connectors::{ConnectorFederation, DegradedReason, FederatedBatch};
 use fuli_domain::{
-    EvidenceStatus, HitKind, RecallHit, RecallResult, Source, SourceMode, SourceStatus,
+    EvidenceStatus, HitKind, RECALL_BUDGET_BYTES, RecallHit, RecallResult, Source, SourceMode,
+    SourceStatus,
 };
 use fuli_ipc::tools::TOOL_RECALL;
 use fuli_search::DEFAULT_LIMIT;
 use fuli_store::{ProjectFilter, Store};
 
 use crate::app::App;
+use crate::calls::clip_chars;
 use crate::context;
 use crate::tools::{Source as Caller, ToolCall, args};
+
+/// A live source's snippet is cut to this; the whole page is one link away.
+const SNIPPET_CHARS: usize = 600;
 
 /// What the live sources said for one lookup.
 #[derive(Debug, Default)]
@@ -116,10 +121,16 @@ impl LiveAnswer {
                 kind: HitKind::SourceDoc,
                 id: hit.uri.clone(),
                 title: hit.title,
-                body: Some(hit.snippet),
+                body: Some(clip_chars(&hit.snippet, SNIPPET_CHARS)),
                 score: hit.score.clamp(0.0, 1.0),
                 project_id: from.project_id.clone(),
-                valid_to: None,
+                updated: hit
+                    .updated_at
+                    .get(..10)
+                    .unwrap_or(&hit.updated_at)
+                    .to_string(),
+                by: hit.author,
+                review: false,
                 conflicts_with: Vec::new(),
                 cite: format!("[{}: {}]({})", from.kind.cite_label(), from.name, hit.uri),
             });
@@ -154,15 +165,24 @@ impl LiveAnswer {
         }
     }
 
-    /// Puts the live hits after what the local memory found, and says which sources
-    /// could not answer.
+    /// Puts the live hits after what the local memory found, inside the same size budget
+    /// (past it they come as titles with their link), and says which sources could not
+    /// answer.
     pub fn add_to(&self, found: &mut RecallResult) {
         if !self.hits.is_empty() && found.status == EvidenceStatus::Insufficient {
-            found.status = EvidenceStatus::Partial;
+            // The local miss note no longer holds: something did answer.
+            found.status = EvidenceStatus::Found;
+            found.note.clear();
         }
         for hit in &self.hits {
-            found.bytes += hit.body.as_deref().map_or(0, str::len);
-            found.hits.push(hit.clone());
+            let mut hit = hit.clone();
+            let size = hit.body.as_deref().map_or(0, str::len);
+            if found.bytes + size <= RECALL_BUDGET_BYTES {
+                found.bytes += size;
+            } else {
+                hit.body = None;
+            }
+            found.hits.push(hit);
         }
         if !self.notes.is_empty() {
             let said = self.notes.join("；");
@@ -204,8 +224,52 @@ mod tests {
             hits: Vec::new(),
             omitted: 0,
             bytes: 0,
+            not_mentioned: Vec::new(),
+            recent_turns: Vec::new(),
             note: "nothing matched".into(),
         }
+    }
+
+    fn candidate(title: &str, snippet: &str) -> ExternalCandidate {
+        ExternalCandidate {
+            source_id: "a".into(),
+            uri: format!("https://example.test/wiki/{title}"),
+            title: title.into(),
+            snippet: snippet.into(),
+            score: 0.5,
+            updated_at: "2026-11-30T08:00:00Z".into(),
+            author: "Wiki editor".into(),
+        }
+    }
+
+    #[test]
+    fn live_snippets_are_clipped_and_counted_inside_the_size_budget() {
+        let mut answer = LiveAnswer::default();
+        answer.take(
+            &[source("a", "团队 Wiki", SourceStatus::Ok)],
+            FederatedBatch {
+                hits: vec![
+                    candidate("long", &"长".repeat(5000)),
+                    candidate("short", "先跑单测"),
+                ],
+                failed: Vec::new(),
+                answered: vec!["a".into()],
+            },
+        );
+        let long = answer.hits[0].body.as_deref().unwrap();
+        assert_eq!(long.chars().count(), SNIPPET_CHARS);
+        assert_eq!(answer.hits[0].updated, "2026-11-30");
+        assert_eq!(answer.hits[0].by, "Wiki editor");
+
+        let mut found = nothing_found();
+        found.bytes = RECALL_BUDGET_BYTES - 100;
+        answer.add_to(&mut found);
+        assert!(
+            found.hits[0].body.is_none(),
+            "past the budget: title and link only"
+        );
+        assert!(found.hits[1].body.is_some());
+        assert!(found.bytes <= RECALL_BUDGET_BYTES);
     }
 
     #[test]
@@ -243,10 +307,11 @@ mod tests {
 
         let mut found = nothing_found();
         answer.add_to(&mut found);
-        assert_eq!(found.status, EvidenceStatus::Partial);
+        assert_eq!(found.status, EvidenceStatus::Found);
         assert_eq!(found.hits[0].title, "发版流程");
         assert_eq!(found.bytes, "先跑单测再推 tag".len());
-        assert_eq!(found.note, "nothing matched；产品文档：需要重新授权");
+        // The local "nothing matched" no longer holds once a source answered.
+        assert_eq!(found.note, "产品文档：需要重新授权");
     }
 
     #[test]

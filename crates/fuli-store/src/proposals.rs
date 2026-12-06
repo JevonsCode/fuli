@@ -128,6 +128,18 @@ impl Store {
         Ok(n as usize)
     }
 
+    /// Suggestions waiting for the person that touch one project, plus those tied to no
+    /// project. `None` counts only those tied to no project.
+    pub fn pending_proposal_count_for(&self, project_id: Option<&str>) -> StoreResult<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM proposals
+             WHERE status = 'pending' AND (project_id IS NULL OR project_id = ?1)",
+            params![given(project_id)],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
     /// Records that a proposal was applied and what it created or changed, so it can be
     /// taken back. A pending, rejected or undone proposal may be applied.
     pub fn mark_proposal_applied(
