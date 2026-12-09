@@ -23,10 +23,11 @@ pub const MIN_QUOTE_WEIGHT: usize = 12;
 
 /// A yes to a suggestion: the turn in which the person typed `quote` as the whole of
 /// their message (after folding case, spaces and punctuation), begun strictly after
-/// every time in `after` (when the suggestion was made, and when it was last decided).
-/// A fragment of a longer message never counts: "that" inside "no, don't do that" is
-/// not a yes. Words from a bot's reply, or a prompt the person did not type, are no
-/// evidence, and nothing counts when FULI cannot tell which conversation the call is from.
+/// every time in `after` (when the suggestion was made, and when it was last decided),
+/// and that message reads as a yes (see [`reads_as_yes`]). A fragment of a longer
+/// message never counts: "that" inside "no, don't do that" is not a yes. Words from a
+/// bot's reply, or a prompt the person did not type, are no evidence, and nothing counts
+/// when FULI cannot tell which conversation the call is from.
 pub fn whole_message_after(
     env: &Env<'_>,
     quote: &str,
@@ -40,7 +41,84 @@ pub fn whole_message_after(
         turn.origin == EpisodeOrigin::User
             && after.iter().all(|asked| began_after(turn, asked))
             && fold(&turn.prompt) == folded
+            && reads_as_yes(&turn.prompt)
     })
+}
+
+/// Words that make a message read as a yes, and words that make it read as anything but.
+///
+/// This is a safety gate, not a judgement of what the person meant: a bot may pass a
+/// message along as the person's yes only when it holds one of [`YES_WORDS`] and none of
+/// [`NO_WORDS`]. Anything else ("wait", "不行", "ok but not now") goes to the person in
+/// the FULI window instead. English words are matched whole ("no" is not found inside
+/// "now"); Chinese ones anywhere in the text, once the yes words are taken out, so the
+/// 没 of 没问题 is no "no" while the 不 of 不行 is.
+pub const YES_WORDS: &[&str] = &[
+    "好",
+    "可以",
+    "行",
+    "同意",
+    "批准",
+    "没问题",
+    "对",
+    "嗯",
+    "就这样",
+    "yes",
+    "ok",
+    "okay",
+    "sure",
+    "approve",
+    "approved",
+    "go ahead",
+    "lgtm",
+];
+
+/// See [`YES_WORDS`].
+pub const NO_WORDS: &[&str] = &[
+    "不", "别", "没", "否", "先别", "no", "not", "don't", "dont", "stop", "wait", "never",
+    "reject", "cancel",
+];
+
+/// Whether `message` holds one of [`YES_WORDS`] and none of [`NO_WORDS`].
+pub fn reads_as_yes(message: &str) -> bool {
+    let words = latin_words(message);
+    let mut rest = message.to_lowercase();
+    let mut yes = false;
+    for word in YES_WORDS {
+        if word.chars().any(is_cjk) {
+            if rest.contains(word) {
+                yes = true;
+                rest = rest.replace(word, " ");
+            }
+        } else if has_phrase(&words, word) {
+            yes = true;
+        }
+    }
+    let no = NO_WORDS.iter().any(|word| match word.chars().any(is_cjk) {
+        true => rest.contains(word),
+        false => has_phrase(&words, word),
+    });
+    yes && !no
+}
+
+/// The message's words in Latin letters and digits, lower case, an apostrophe dropped
+/// ("Don't" is "dont"); everything else splits them.
+fn latin_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .replace(['\'', '\u{2019}'], "")
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `phrase` (one word or several, apostrophes dropped) occurs as whole words.
+fn has_phrase(words: &[String], phrase: &str) -> bool {
+    let wanted = latin_words(phrase);
+    !wanted.is_empty()
+        && words
+            .windows(wanted.len())
+            .any(|run| run == wanted.as_slice())
 }
 
 /// Words that back a new save or a bot's edit, where no question was asked first: the
@@ -179,6 +257,36 @@ mod tests {
             "发布前先跑测试"
         ));
         assert!(!shares_a_search_word("好的好的好的", "发布前先跑测试"));
+    }
+
+    #[test]
+    fn a_message_reads_as_a_yes_only_with_a_yes_word_and_no_no_word() {
+        for yes in [
+            "好的，就这样",
+            "Yes!",
+            "ok",
+            "LGTM",
+            "go ahead",
+            "没问题",
+            "可以",
+            "yes, keep them small",
+        ] {
+            assert!(reads_as_yes(yes), "{yes}");
+        }
+        for not_yes in [
+            "no, don't do that",
+            "不行",
+            "不可以",
+            "先别",
+            "ok wait",
+            "yes but not now",
+            "ok, don\u{2019}t",
+            "that",
+            "now",
+            "go on ahead",
+        ] {
+            assert!(!reads_as_yes(not_yes), "{not_yes}");
+        }
     }
 
     #[test]
