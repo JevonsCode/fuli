@@ -139,7 +139,8 @@ fn has_phrase(words: &[String], phrase: &str) -> bool {
 /// Words that back a new save, where no question was asked first: the turn in which
 /// the person typed `quote` word for word, when the quote is substantial (at least
 /// [`MIN_QUOTE_WEIGHT`]) and carries the content (one of its telling search words, see
-/// [`is_telling`], also occurs in `content`, the save's title and body). A short "yes",
+/// [`is_telling`], also occurs in `content`, the save's title and body), and does not
+/// read as a refusal ([`reads_as_refusal`]). A short "yes",
 /// "ok" or "好的" never counts here, since nothing ties it to this save. When this finds
 /// nothing, the caller keeps the quote only as the bot's unchecked claim and the save
 /// waits for the person.
@@ -153,8 +154,9 @@ pub fn backs_the_content(
 
 /// Words that back a bot's edit: as [`backs_the_content`], but the telling word must be
 /// one the edit brings in, a search word of `after` (the new title and body) that is not
-/// in `before` (the old ones). "Don't change the opening hours" shares "hours" with a
-/// piece titled "Hours", yet says nothing for new opening times.
+/// in `before` (the old ones). "Keep the opening hours" shares "hours" with a piece
+/// titled "Hours", yet says nothing for new opening times; and words that refuse, such as
+/// "don't change the opening hours", back no edit even when they name what it brings in.
 pub fn backs_the_change(
     env: &Env<'_>,
     quote: &str,
@@ -169,17 +171,35 @@ pub fn backs_the_change(
     backs(env, quote, &changed)
 }
 
-/// The turn that backs `words`: `quote` says enough, shares a telling word with them, and
-/// the person typed it.
+/// The turn that backs `words`: `quote` says enough, does not read as a refusal, shares a
+/// telling word with them, and the person typed it.
 fn backs(
     env: &Env<'_>,
     quote: &str,
     words: &HashSet<String>,
 ) -> Result<Option<QuoteRef>, ToolError> {
-    if quote_weight(quote) < MIN_QUOTE_WEIGHT || !shares_a_telling_word(quote, words) {
+    if quote_weight(quote) < MIN_QUOTE_WEIGHT
+        || reads_as_refusal(quote)
+        || !shares_a_telling_word(quote, words)
+    {
         return Ok(None);
     }
     find_turn(env, quote, |turn| turn.person_said(quote))
+}
+
+/// Whether `quote` reads as a refusal or a hold: it holds 不, 别, 没, 算了, 取消, 等等 or
+/// 先别, or one of the whole English words no, not, don't, stop, wait, never or cancel.
+/// Such words back no save and no edit, even when they name the very thing: "don't
+/// change the opening hours" is no reason to change them. This errs on the safe side, so
+/// "never skip the tests" waits for the person too.
+fn reads_as_refusal(quote: &str) -> bool {
+    const CHINESE: &[&str] = &["不", "别", "没", "算了", "取消", "等等", "先别"];
+    const ENGLISH: &[&str] = &[
+        "no", "not", "don't", "dont", "stop", "wait", "never", "cancel",
+    ];
+    let words = latin_words(quote);
+    CHINESE.iter().any(|word| quote.contains(word))
+        || ENGLISH.iter().any(|word| has_phrase(&words, word))
 }
 
 /// The latest of the conversation's recent turns that `holds`, as a quote of `quote`.
@@ -369,6 +389,30 @@ mod tests {
             "go on ahead",
         ] {
             assert!(!reads_as_yes(not_yes), "{not_yes}");
+        }
+    }
+
+    #[test]
+    fn a_quote_that_refuses_or_holds_reads_as_a_refusal() {
+        for refusal in [
+            "don't change the opening hours",
+            "Don\u{2019}t touch the release script",
+            "no, keep the old rule",
+            "wait until Friday for that",
+            "never run the deploy by hand",
+            "不要改营业时间",
+            "先别动发布脚本",
+            "算了，保持原样",
+        ] {
+            assert!(reads_as_refusal(refusal), "{refusal}");
+        }
+        for plain in [
+            "the opening hours are 10 to 6 from today",
+            "now we release on Thursday",
+            "notes go in the wiki",
+            "以后提交前都要先跑测试",
+        ] {
+            assert!(!reads_as_refusal(plain), "{plain}");
         }
     }
 

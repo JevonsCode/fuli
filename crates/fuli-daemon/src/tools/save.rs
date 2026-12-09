@@ -176,8 +176,9 @@ pub(crate) struct Suggestion<'a> {
     pub reason: &'a str,
     /// The person's words the caller says this rests on. They count only when FULI finds
     /// them typed by the person in this conversation, they weigh at least
-    /// [`said::MIN_QUOTE_WEIGHT`] and they share a telling search word with what is saved
-    /// (for an edit, with what it changes); otherwise they stay in the reason marked
+    /// [`said::MIN_QUOTE_WEIGHT`], they do not read as a refusal ("don't", 不, wait…) and
+    /// they share a telling search word with what is saved (for an edit, with what it
+    /// changes); otherwise they stay in the reason marked
     /// "(not checked)" and the save waits. A bot's retirement never checks them: it
     /// always waits.
     pub quote: Option<&'a str>,
@@ -508,6 +509,27 @@ mod tests {
         };
         assert_eq!(save("commit.a", "好的"), "waiting");
         assert_eq!(save("commit.b", "提交前都要先跑测试"), "applied");
+    }
+
+    #[test]
+    fn words_that_refuse_back_no_save() {
+        let app = app("save-refusal");
+        shop_with_mira(&app);
+        person_types(&app, "ev-1", "stop running the nightly backup job");
+        let saved = bot_call(
+            &app,
+            TOOL_SAVE,
+            json!({"kind": "knowledge", "title": "Nightly backup", "body": "The nightly backup job runs at 2.", "quote": "stop running the nightly backup job"}),
+        )
+        .unwrap();
+        assert_eq!(saved["status"], "waiting");
+        let kept = app
+            .store()
+            .get_proposal(saved["proposal_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(kept.quotes.is_empty());
+        assert!(kept.reason.contains("(not checked)"), "{}", kept.reason);
     }
 
     #[test]

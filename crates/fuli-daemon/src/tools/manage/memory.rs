@@ -555,6 +555,41 @@ mod tests {
     }
 
     #[test]
+    fn words_that_refuse_back_no_edit_even_when_they_name_the_change() {
+        let app = app("memory-edit-refusal");
+        let id = shop_hours(&app);
+        let edit = |quote: &str| {
+            bot_call(
+                &app,
+                TOOL_MANAGE,
+                json!({"action": "knowledge.edit", "args": {"id": id, "body": "Opening hours: 10 to 6.", "quote": quote}}),
+            )
+            .unwrap()
+        };
+        // "opening" is a word the edit brings in, yet the person said not to change it.
+        person_types(&app, "ev-1", "don't change the opening hours");
+        let refused = edit("don't change the opening hours");
+        assert_eq!(refused["status"], "waiting");
+        let kept = app
+            .store()
+            .get_proposal(refused["proposal_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(kept.quotes.is_empty());
+        assert!(kept.reason.contains("(not checked)"), "{}", kept.reason);
+        assert_eq!(
+            app.store().get_knowledge(&id).unwrap().unwrap().body,
+            "Open 9 to 5."
+        );
+
+        person_types(&app, "ev-2", "the opening hours are 10 to 6 from today");
+        assert_eq!(
+            edit("the opening hours are 10 to 6 from today")["status"],
+            "applied"
+        );
+    }
+
+    #[test]
     fn a_bots_retirement_always_waits_and_its_quote_is_not_checked() {
         let app = app("memory-retire-quote");
         let id = shop_hours(&app);
