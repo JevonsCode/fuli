@@ -456,12 +456,9 @@ fn an_outage_of_several_rounds_followed_by_one_flaky_failure_skips_nothing() {
         );
         end_the_wait(&store);
     }
-    assert_eq!(sizes(&asked, "Blog"), vec![8, 4, 2, 1, 1, 1]);
-    assert_eq!(
-        probes(&asked).len(),
-        3,
-        "the empty batch failed too, each time"
-    );
+    // The failed empty batch shows the source is down, so the count starts over.
+    assert_eq!(sizes(&asked, "Blog"), vec![8, 4, 2, 1, 8, 4]);
+    assert_eq!(probes(&asked).len(), 1, "the empty batch failed too");
     assert_eq!(
         skipped_turns(&store),
         0,

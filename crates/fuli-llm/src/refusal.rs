@@ -34,6 +34,11 @@ fn sort(what: &str, said: &str, from_client: bool) -> LlmError {
     } else {
         format!("{what}: {said}")
     };
+    // A busy source may say "too many tokens" too ("too many tokens per minute, please
+    // wait"): that is the source asking us to wait, not a prompt that did not fit.
+    if sounds_busy(said) {
+        return LlmError::Unavailable(text);
+    }
     if looks_too_long(said) {
         return LlmError::Http {
             status: 413,
@@ -48,6 +53,24 @@ fn sort(what: &str, said: &str, from_client: bool) -> LlmError {
         status: 400,
         body_snippet: text,
     }
+}
+
+/// Whether a refusal asks us to slow down: a rate limit or a throttle.
+fn sounds_busy(said: &str) -> bool {
+    let said = said.to_lowercase();
+    [
+        "rate limit",
+        "rate_limit",
+        "rate-limit",
+        "ratelimit",
+        "too many requests",
+        "per minute",
+        "please wait",
+        "throttl",
+        "slow down",
+    ]
+    .iter()
+    .any(|word| said.contains(word))
 }
 
 /// Whether a refusal is about the account or the service rather than the request: a login,
@@ -157,6 +180,20 @@ mod tests {
         ] {
             let error = refused("rejected", said);
             assert_eq!(status(&error), Some(400), "{said}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn a_busy_source_that_counts_tokens_is_waited_for_not_given_smaller_batches() {
+        for said in [
+            "Too many tokens, please wait before trying again.",
+            "rate limit exceeded: too many tokens per minute",
+        ] {
+            let error = refused("the client reported a failure", said);
+            assert!(
+                matches!(error, LlmError::Unavailable(_)),
+                "{said}: {error:?}"
+            );
         }
     }
 

@@ -241,9 +241,11 @@ pub fn tidy_due(
                         ))
                     }
                     Some(Err(check_err)) => {
-                        // Keep the count: the source did not answer even the smallest
-                        // question, so nothing is skipped and it is waited for.
-                        store.set_setting(&failures_key, &failures.to_string())?;
+                        // The source did not answer even the smallest question, so these
+                        // failures were the source's, not the turn's: drop the count, skip
+                        // nothing, and wait for the source.
+                        store.delete_setting(&failures_key)?;
+                        store.delete_setting(&since_key)?;
                         BatchOutcome::Failed(format!(
                             "{why}; the source did not answer an empty batch either: {check_err}"
                         ))
