@@ -45,16 +45,15 @@ pub fn whole_message_after(
     })
 }
 
-/// Words that make a message read as a yes, and words that make it read as anything but.
+/// Words that make a message a plain yes.
 ///
 /// This is a safety gate, not a judgement of what the person meant: a bot may pass a
-/// message along as the person's yes only when it holds one of [`YES_WORDS`] and none of
-/// [`NO_WORDS`]. Anything else ("wait", "不行", "ok but not now") goes to the person in
-/// the FULI window instead. English words are matched whole ("no" is not found inside
-/// "now"); Chinese ones anywhere in the text, once the yes words are taken out, so the
-/// 没 of 没问题 is no "no" while the 不 of 不行 is.
+/// message along as the person's yes only when the whole message is nothing but these
+/// words (see [`reads_as_yes`]). Anything else ("wait", "不行", "好像有问题", "ok but not
+/// now") goes to the person in the FULI window instead.
 pub const YES_WORDS: &[&str] = &[
     "好",
+    "好的",
     "可以",
     "行",
     "同意",
@@ -63,6 +62,10 @@ pub const YES_WORDS: &[&str] = &[
     "对",
     "嗯",
     "就这样",
+    "就这么办",
+    "照做",
+    "去做",
+    "做吧",
     "yes",
     "ok",
     "okay",
@@ -71,34 +74,46 @@ pub const YES_WORDS: &[&str] = &[
     "approved",
     "go ahead",
     "lgtm",
+    "yep",
 ];
 
-/// See [`YES_WORDS`].
-pub const NO_WORDS: &[&str] = &[
-    "不", "别", "没", "否", "先别", "no", "not", "don't", "dont", "stop", "wait", "never",
-    "reject", "cancel",
-];
+/// Small words that only colour a Chinese sentence ("行吧", "好啊"); a yes stays a yes
+/// with or without them.
+const PARTICLES: &[char] = &['吧', '啊', '呀', '了', '的', '啦', '嘛', '哈', '呢'];
 
-/// Whether `message` holds one of [`YES_WORDS`] and none of [`NO_WORDS`].
+/// A plain yes is short: a longer message says something more than yes.
+const MAX_YES_CHARS: usize = 20;
+
+/// Whether `message` is nothing but a plain yes. A question ('?', '？' or 吗 anywhere) is
+/// never a yes. Otherwise the message is folded (case, spaces and punctuation dropped),
+/// the particles above dropped, and the yes words taken out, longest first; it reads as a
+/// yes only when nothing is left and the folded message is at most [`MAX_YES_CHARS`]
+/// long. So "好的，就这样" and "yes, go ahead" are a yes, while "好，算了", "好像有问题"
+/// and "I'm sure that is wrong" are not.
 pub fn reads_as_yes(message: &str) -> bool {
-    let words = latin_words(message);
-    let mut rest = message.to_lowercase();
-    let mut yes = false;
-    for word in YES_WORDS {
-        if word.chars().any(is_cjk) {
-            if rest.contains(word) {
-                yes = true;
-                rest = rest.replace(word, " ");
-            }
-        } else if has_phrase(&words, word) {
-            yes = true;
-        }
+    let folded = fold(message);
+    if message.contains(['?', '？']) || folded.contains('吗') {
+        return false;
     }
-    let no = NO_WORDS.iter().any(|word| match word.chars().any(is_cjk) {
-        true => rest.contains(word),
-        false => has_phrase(&words, word),
-    });
-    yes && !no
+    let mut rest = drop_particles(&folded);
+    if rest.is_empty() || folded.chars().count() > MAX_YES_CHARS {
+        return false;
+    }
+    // The yes words get the same folding, so 好的 and 做吧 match what is left.
+    let mut words: Vec<String> = YES_WORDS
+        .iter()
+        .map(|word| drop_particles(&fold(word)))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.sort_by_key(|word| std::cmp::Reverse(word.chars().count()));
+    for word in &words {
+        rest = rest.replace(word.as_str(), "");
+    }
+    rest.is_empty()
+}
+
+fn drop_particles(text: &str) -> String {
+    text.chars().filter(|c| !PARTICLES.contains(c)).collect()
 }
 
 /// The message's words in Latin letters and digits, lower case, an apostrophe dropped
@@ -311,22 +326,39 @@ mod tests {
     }
 
     #[test]
-    fn a_message_reads_as_a_yes_only_with_a_yes_word_and_no_no_word() {
+    fn a_message_reads_as_a_yes_only_when_it_is_nothing_but_a_yes() {
         for yes in [
-            "好的，就这样",
-            "Yes!",
-            "ok",
-            "LGTM",
-            "go ahead",
-            "没问题",
+            "好的",
             "可以",
-            "yes, keep them small",
+            "行吧",
+            "好的，就这样",
+            "OK",
+            "yes, go ahead",
+            "没问题",
+            "Yes!",
+            "LGTM",
+            "好啊",
+            "就这么办吧",
+            "做吧",
+            "okay",
         ] {
             assert!(reads_as_yes(yes), "{yes}");
         }
         for not_yes in [
+            "等一下再执行",
+            "执行前先给我看看",
+            "好像有问题",
+            "这样可以吗？",
+            "可以吗",
+            "ok?",
+            "好，算了",
+            "I'm sure that is wrong",
             "no, don't do that",
             "不行",
+            "yes, keep them small",
+            "",
+            "了",
+            "yes yes yes yes yes yes yes",
             "不可以",
             "先别",
             "ok wait",

@@ -159,7 +159,7 @@ fn approve(env: &Env<'_>, a: &Value) -> ToolResult {
 /// A bot passes a yes along only with the person's own words: the whole of one message
 /// they typed in this conversation after the suggestion was made and after it was last
 /// decided, and one that reads as a yes ([`said::reads_as_yes`]). A piece of a longer
-/// message is not a yes, and neither is "no, don't do that" or 不行 typed whole. The
+/// message is not a yes, and neither is "no, don't do that", 不行 or 可以吗 typed whole. The
 /// words stay in the call log with the approval.
 fn person_said_yes(env: &Env<'_>, a: &Value, asked: &Proposal) -> Result<(), ToolError> {
     let ask = |why: &str| {
@@ -171,7 +171,7 @@ fn person_said_yes(env: &Env<'_>, a: &Value, asked: &Proposal) -> Result<(), Too
         .ok_or_else(|| ask("only the person can say yes to a suggestion"))?;
     if !said::reads_as_yes(quote) {
         return Err(ask(
-            "those words do not read as a plain yes (a yes word such as yes, ok or 好, and no word such as no, wait or 不)",
+            "those words do not read as a plain yes (a short message that is nothing but a yes such as yes, ok or 好的, and no question)",
         ));
     }
     let mut since = vec![asked.created_at.as_str()];
@@ -350,13 +350,13 @@ mod tests {
             "a yes cannot come before the question"
         );
         assert_eq!(
-            approve(Some("keep them small, yes")).unwrap_err().0,
+            approve(Some("lgtm")).unwrap_err().0,
             "not_allowed",
             "words the person never typed"
         );
 
-        person_types(&app, "ev-2", "yes, keep them small", "2099-01-01T00:00:00Z");
-        let approved = approve(Some("yes, keep them small")).unwrap();
+        person_types(&app, "ev-2", "OK, go ahead", "2099-01-01T00:00:00Z");
+        let approved = approve(Some("OK, go ahead")).unwrap();
         assert_eq!(approved["status"], "applied");
         let store = app.store();
         let decided = store.get_proposal(&id).unwrap().unwrap();
@@ -438,9 +438,11 @@ mod tests {
         assert!(why.contains("plain yes"), "{why}");
         person_types(&app, "ev-2", "不行", "2099-01-02T00:00:00Z");
         assert_eq!(approve("不行").unwrap_err().0, "not_allowed");
-        // The same letters spaced into a yes by the bot: what counts is what the person typed.
-        person_types(&app, "ev-x", "ye sok", "2099-01-02T12:00:00Z");
-        assert_eq!(approve("yes ok").unwrap_err().0, "not_allowed");
+        // A question with its mark dropped by the bot: what counts is what the person typed.
+        person_types(&app, "ev-x", "ok?", "2099-01-02T12:00:00Z");
+        assert_eq!(approve("ok").unwrap_err().0, "not_allowed");
+        person_types(&app, "ev-y", "这样可以吗？", "2099-01-02T13:00:00Z");
+        assert_eq!(approve("这样可以吗").unwrap_err().0, "not_allowed");
         let still = app.store().get_proposal(&id).unwrap().unwrap();
         assert_eq!(still.status, fuli_domain::ProposalStatus::Pending);
 
