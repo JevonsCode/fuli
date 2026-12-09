@@ -140,10 +140,10 @@ fn has_phrase(words: &[String], phrase: &str) -> bool {
 /// the person typed `quote` word for word, when the quote is substantial (at least
 /// [`MIN_QUOTE_WEIGHT`]) and carries the content (one telling English word or two telling
 /// Chinese pairs also occur in `content`, the save's title and body; see
-/// [`shares_a_telling_word`]), and does not read as a refusal ([`reads_as_refusal`]). A short "yes",
-/// "ok" or "好的" never counts here, since nothing ties it to this save. When this finds
-/// nothing, the caller keeps the quote only as the bot's unchecked claim and the save
-/// waits for the person.
+/// [`shares_a_telling_word`]), and does not read as a refusal ([`reads_as_refusal`]).
+/// A short "yes", "ok" or "好的" never counts here, since nothing ties it to this save.
+/// When this finds nothing, the caller keeps the quote only as the bot's unchecked claim
+/// and the save waits for the person.
 pub fn backs_the_content(
     env: &Env<'_>,
     quote: &str,
@@ -152,11 +152,12 @@ pub fn backs_the_content(
     backs(env, quote, &search_words(content))
 }
 
-/// Words that back a bot's edit: as [`backs_the_content`], but the telling word must be
-/// one the edit brings in, a search word of `after` (the new title and body) that is not
-/// in `before` (the old ones). "Keep the opening hours" shares "hours" with a piece
-/// titled "Hours", yet says nothing for new opening times; and words that refuse, such as
-/// "don't change the opening hours", back no edit even when they name what it brings in.
+/// Words that back a bot's edit, or its habit that replaces one of the same name: as
+/// [`backs_the_content`], but the telling words must be ones the change brings in, search
+/// words of `after` (the new text) that are not in `before` (the old). "Keep the opening
+/// hours" shares "hours" with a piece titled "Hours", yet says nothing for new opening
+/// times; and words that refuse, such as "don't change the opening hours", back no edit
+/// even when they name what it brings in.
 pub fn backs_the_change(
     env: &Env<'_>,
     quote: &str,

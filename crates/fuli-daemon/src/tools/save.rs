@@ -5,8 +5,8 @@
 use serde_json::{Value, json};
 
 use fuli_domain::{
-    ApplyDecision, ApplyPolicy, EvidenceBasis, HabitClass, KnowledgeKind, ProposalOp, REDACTED,
-    contains_secret, decide_apply, redact_secrets,
+    ApplyDecision, ApplyPolicy, EvidenceBasis, HabitClass, HabitScope, HabitStatus, KnowledgeKind,
+    ProposalOp, REDACTED, contains_secret, decide_apply, redact_secrets,
 };
 use fuli_store::ProposalInput;
 use fuli_tidy::{BY_HUMAN, BY_POLICY, CheckLimits, apply_proposal};
@@ -177,10 +177,10 @@ pub(crate) struct Suggestion<'a> {
     /// The person's words the caller says this rests on. They count only when FULI finds
     /// them typed by the person in this conversation, they weigh at least
     /// [`said::MIN_QUOTE_WEIGHT`], they do not read as a refusal ("don't", 不, wait…) and
-    /// they share a telling search word with what is saved (for an edit, with what it
-    /// changes); otherwise they stay in the reason marked
-    /// "(not checked)" and the save waits. A bot's retirement never checks them: it
-    /// always waits.
+    /// they share a telling search word with what is saved (for an edit, or a habit that
+    /// replaces one of the same name, with what it changes); otherwise they stay in the
+    /// reason marked "(not checked)" and the save waits. A bot's retirement never checks
+    /// them: it always waits.
     pub quote: Option<&'a str>,
     /// What the answer calls it: knowledge, habit, workflow.
     pub what: &'a str,
@@ -197,10 +197,10 @@ pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
     let checked = match (s.op, s.quote) {
         // A bot's retirement always waits for the person: its quote is only a claim.
         (ProposalOp::RetireKnowledge, _) | (_, None) => None,
-        (ProposalOp::UpdateKnowledge, Some(quote)) => {
-            said::backs_the_change(env, quote, &before_edit(env, &s)?, &content_of(&s))?
-        }
-        (_, Some(quote)) => said::backs_the_content(env, quote, &content_of(&s))?,
+        (_, Some(quote)) => match replaced(env, &s)? {
+            Some(before) => said::backs_the_change(env, quote, &before, &content_of(&s))?,
+            None => said::backs_the_content(env, quote, &content_of(&s))?,
+        },
     };
     let basis = match checked {
         Some(_) => EvidenceBasis::Stated,
@@ -278,21 +278,37 @@ fn content_of(s: &Suggestion<'_>) -> String {
     )
 }
 
-/// The title and body an edit replaces, so that only what it changes is checked against
-/// the person's words; nothing when the piece is gone.
-fn before_edit(env: &Env<'_>, s: &Suggestion<'_>) -> Result<String, ToolError> {
-    let target = s.payload["target_id"].as_str().unwrap_or_default();
-    Ok(env
-        .store
-        .get_knowledge(target)?
-        .map(|old| {
-            format!(
-                "{}
-{}",
-                old.title, old.body
-            )
-        })
-        .unwrap_or_default())
+/// What a suggestion replaces, so that only what it changes is checked against the
+/// person's words: for an edit, the piece's old title and body (nothing when the piece is
+/// gone); for a habit whose name is already in use in the same place, the habit it
+/// replaces, as applying it switches that one off. `None` when the suggestion adds
+/// something new.
+fn replaced(env: &Env<'_>, s: &Suggestion<'_>) -> Result<Option<String>, ToolError> {
+    match s.op {
+        ProposalOp::UpdateKnowledge => {
+            let target = s.payload["target_id"].as_str().unwrap_or_default();
+            Ok(Some(
+                env.store
+                    .get_knowledge(target)?
+                    .map(|old| format!("{}\n{}", old.title, old.body))
+                    .unwrap_or_default(),
+            ))
+        }
+        ProposalOp::AddHabit => {
+            let key = s.payload["key"].as_str().unwrap_or_default();
+            let (scope, scope_id) = match &s.project_id {
+                Some(project) => (HabitScope::Project, Some(project.as_str())),
+                None => (HabitScope::Global, None),
+            };
+            Ok(env
+                .store
+                .list_habits(Some(scope), scope_id, Some(HabitStatus::Active))?
+                .into_iter()
+                .find(|old| old.key.eq_ignore_ascii_case(key.trim()))
+                .map(|old| format!("{}\n{}", old.key, old.content)))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The caller's why, and the person's words a bot gave that FULI could not check (a
@@ -681,5 +697,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved["status"], "applied");
+    }
+
+    #[test]
+    fn a_habit_that_replaces_one_is_backed_only_by_words_about_what_changes() {
+        let app = app("save-habit-replace");
+        let (project_id, _) = shop_with_mira(&app);
+        window_call(
+            &app,
+            TOOL_SAVE,
+            json!({"kind": "habit", "title": "commit.size", "body": "Keep commits under 200 lines.", "project": project_id}),
+        )
+        .unwrap();
+        let replace = |quote: &str| {
+            bot_call(
+                &app,
+                TOOL_SAVE,
+                json!({"kind": "habit", "title": "commit.size", "body": "Commits may run to 800 lines.", "quote": quote}),
+            )
+            .unwrap()
+        };
+        person_types(&app, "ev-1", "don't change the commit size rule");
+        assert_eq!(
+            replace("don't change the commit size rule")["status"],
+            "waiting"
+        );
+        // It names the habit, but says nothing about what the replacement changes.
+        person_types(&app, "ev-2", "the commit size rule is under review");
+        let named = replace("the commit size rule is under review");
+        assert_eq!(named["status"], "waiting");
+        let habits = app
+            .store()
+            .list_habits(None, None, Some(HabitStatus::Active))
+            .unwrap();
+        assert_eq!(habits.len(), 1);
+        assert_eq!(habits[0].content, "Keep commits under 200 lines.");
+
+        person_types(&app, "ev-3", "commits may run to 800 lines from now on");
+        assert_eq!(
+            replace("commits may run to 800 lines from now on")["status"],
+            "applied"
+        );
     }
 }
