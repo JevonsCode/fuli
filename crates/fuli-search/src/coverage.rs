@@ -18,10 +18,13 @@ pub enum Coverage {
     Some { missing: Vec<String> },
     /// Not one word of the question, nor any part of one, appears.
     None,
+    /// No word was found in what was read, but a body was longer than the part read (see
+    /// [`BODY_BYTES`]), so its rest may still mention them. Never judged a miss.
+    Unknown,
 }
 
 impl Coverage {
-    /// The parts of the question nothing mentions (empty for `All` and `None`).
+    /// The parts of the question nothing mentions (empty for `All`, `None` and `Unknown`).
     pub fn missing(&self) -> &[String] {
         match self {
             Coverage::Some { missing } => missing,
@@ -56,6 +59,9 @@ pub fn term_coverage(query: &str, hits: &[RecallHit]) -> Coverage {
     let (missing, touched) = check(&words, &tokens_of(hits));
     if missing.is_empty() {
         Coverage::All
+    } else if !touched && hits.iter().any(body_was_cut) {
+        // The words may sit in the part not read: a cut body never turns a match into a miss.
+        Coverage::Unknown
     } else if !touched {
         Coverage::None
     } else {
@@ -91,9 +97,15 @@ fn check(words: &[String], tokens: &HashSet<String>) -> (Vec<String>, bool) {
     (missing, touched)
 }
 
+/// Whether only the first [`BODY_BYTES`] of the hit's body were read.
+fn body_was_cut(hit: &RecallHit) -> bool {
+    hit.body.as_deref().is_some_and(|b| b.len() > BODY_BYTES)
+}
+
 /// Every token the search index makes of the hits' titles, other names and bodies. Only
 /// the first [`BODY_BYTES`] of each body are read (cut where a character ends), so a word
-/// that first appears further down a very long body counts as not mentioned.
+/// that first appears further down a very long body is not seen here (see
+/// [`Coverage::Unknown`]).
 fn tokens_of(hits: &[RecallHit]) -> HashSet<String> {
     let mut text = String::new();
     for hit in hits {
@@ -385,11 +397,33 @@ mod tests {
         assert!(!lead.is_char_boundary(BODY_BYTES));
         let near = hit("notes", &format!("{lead} rollback"));
         assert_eq!(
-            term_coverage("rollback", std::slice::from_ref(&near)),
-            Coverage::None,
+            unmentioned("rollback", std::slice::from_ref(&near)),
+            vec!["rollback"],
             "a word past the first 8 KB is not read"
         );
         let early = hit("notes", &format!("rollback {lead}"));
         assert_eq!(term_coverage("rollback", &[early]), Coverage::All);
+    }
+
+    #[test]
+    fn a_word_only_past_the_first_8_kb_is_not_judged_a_miss() {
+        // The only matching word sits past the part read: not known, never "none".
+        let long = hit("notes", &format!("{} rollback", "x ".repeat(5000)));
+        assert_eq!(
+            term_coverage("rollback", std::slice::from_ref(&long)),
+            Coverage::Unknown
+        );
+        // A short body that mentions nothing is still a miss.
+        assert_eq!(
+            term_coverage("rollback", &[hit("notes", "x y")]),
+            Coverage::None
+        );
+        // A word found elsewhere keeps the usual judgement.
+        assert_eq!(
+            term_coverage("rollback deploy", &[long, hit("rollback", "x")]),
+            Coverage::Some {
+                missing: vec!["deploy".into()]
+            }
+        );
     }
 }

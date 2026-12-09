@@ -431,6 +431,12 @@ fn judge(j: &Judged<'_>) -> (EvidenceStatus, String) {
         }
         false => EvidenceStatus::Found,
     };
+    if *j.coverage == Coverage::Unknown {
+        notes.push(
+            "The words asked about are not near the start of a long piece; read it by id to see the rest."
+                .to_string(),
+        );
+    }
     let review: Vec<&str> = j
         .hits
         .iter()

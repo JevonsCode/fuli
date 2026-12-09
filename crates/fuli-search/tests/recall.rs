@@ -437,6 +437,27 @@ fn a_piece_found_by_its_other_language_name_is_not_called_loosely_related() {
 }
 
 #[test]
+fn a_long_body_whose_only_match_is_past_8_kb_is_not_judged_a_miss() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store.create_project("alpha", "").unwrap().id;
+    // About 10 KB of other words, then the one the question asks about.
+    let body = format!(
+        "{}Payments roll back with rollback.sh.",
+        "Check the config and the deps before each deploy. ".repeat(200)
+    );
+    assert!(body.find("rollback").unwrap() > 8 * 1024);
+    let id = knowledge(&store, Some(&p), "Deploy handbook", &body);
+    let result = recall(
+        &store,
+        &RecallRequest::for_bot("rollback", scope(Some(&p), None)),
+    )
+    .unwrap();
+    assert_eq!(result.status, EvidenceStatus::Found, "{}", result.note);
+    assert_eq!(result.hits[0].id, id);
+    assert!(result.note.contains("read it by id"), "{}", result.note);
+}
+
+#[test]
 fn a_body_held_back_for_size_still_answers_and_points_at_reading_by_id() {
     let store = Store::open_in_memory().unwrap();
     let p = store.create_project("alpha", "").unwrap().id;
