@@ -24,7 +24,7 @@ const KINDS_BY_ID: [HitKind; 6] = [
 const HEAD_CHARS: usize = 4000;
 const TAIL_CHARS: usize = 2000;
 /// The text fields a piece read by id may carry.
-const LONG_FIELDS: [&str; 5] = ["body", "prompt", "reply", "summary", "content"];
+const LONG_FIELDS: [&str; 6] = ["body", "prompt", "reply", "added", "summary", "content"];
 
 pub fn run(env: &Env<'_>) -> ToolResult {
     let kinds: Vec<HitKind> = args::list(env.args, "kinds")
@@ -147,6 +147,7 @@ fn read_kind(env: &Env<'_>, kind: HitKind, id: &str) -> Result<Option<Value>, To
             // Raw words leave FULI only with secrets blanked out.
             turn.prompt = redact_secrets(&turn.prompt).into_owned();
             turn.reply = redact_secrets(&turn.reply).into_owned();
+            turn.added = redact_secrets(&turn.added).into_owned();
             full(&turn).map(Some)
         }
         HitKind::SourceDoc => {
@@ -370,12 +371,22 @@ mod tests {
                 "b".repeat(30_000),
                 "c".repeat(8_000)
             );
+            let added = format!(
+                "read in: token ghp_zyxwvutsrqponmlkjihgfedcba9876543210 {}",
+                "d".repeat(20_000)
+            );
+            store.add_to_open_episode("codex", "s1", &added).unwrap();
             store
                 .finish_episode("codex", "s1", &reply, &[], None)
                 .unwrap();
             turn.id
         };
         let piece = bot_call(&app, TOOL_RECALL, json!({"id": turn})).unwrap();
+        // What the client added is cut the same way and leaves without secrets too.
+        let added = piece["added"].as_str().unwrap();
+        assert!(added.starts_with("read in: token "), "{added:.80}");
+        assert!(!added.contains("ghp_zyxwvutsrqponmlkjihgfedcba9876543210"));
+        assert!(added.contains("characters left out"));
         let reply = piece["reply"].as_str().unwrap();
         assert!(reply.starts_with(&"a".repeat(super::HEAD_CHARS)));
         assert!(reply.ends_with(&"c".repeat(super::TAIL_CHARS)));

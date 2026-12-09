@@ -177,6 +177,13 @@ mod tests {
                 .count(),
             1
         );
+        // Only DSH's bridge fires the prompt hook for text that joins a running turn.
+        let repeat: Vec<&str> = all()
+            .iter()
+            .filter(|c| c.info().prompt_may_repeat_in_turn)
+            .map(|c| c.info().id)
+            .collect();
+        assert_eq!(repeat, ["dsh"]);
         // DSH: FULI installs its tools and, through DeepSeek's bridge, its prompt and stop
         // hooks, and can wake it.
         assert_eq!(

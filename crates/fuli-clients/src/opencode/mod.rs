@@ -29,6 +29,7 @@ pub static INFO: ClientInfo = ClientInfo {
     login_command: Some("opencode auth login"),
     session_env_keys: &[],
     needs_opt_in_for_one_shot: false,
+    prompt_may_repeat_in_turn: false,
     capabilities: Capabilities {
         hook_prompt: true,
         hook_stop: true,

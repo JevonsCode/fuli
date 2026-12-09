@@ -290,6 +290,7 @@ pub(crate) mod tests {
             cwd: String::new(),
             prompt: prompt.into(),
             reply: reply.into(),
+            added: String::new(),
             files: vec![],
             origin: EpisodeOrigin::User,
             started_at: "2026-12-05T00:00:00Z".into(),

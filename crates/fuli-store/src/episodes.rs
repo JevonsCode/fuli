@@ -15,7 +15,7 @@ use crate::store::{
 };
 
 const EPISODE_COLS: &str = "id, client_id, session_id, project_id, bot_id, seq, model, cwd, prompt, \
-     reply, files_json, origin, started_at, ended_at";
+     reply, files_json, origin, started_at, ended_at, added";
 /// Characters of the prompt used as the search title of an episode.
 const EPISODE_TITLE_CHARS: usize = 80;
 
@@ -35,6 +35,7 @@ fn row_to_episode(r: &rusqlite::Row<'_>) -> rusqlite::Result<Episode> {
         origin: parse_column(r.get(11)?, EpisodeOrigin::parse, "episode origin")?,
         started_at: r.get(12)?,
         ended_at: r.get(13)?,
+        added: r.get(14)?,
     })
 }
 
@@ -179,6 +180,28 @@ impl Store {
         Ok(true)
     }
 
+    /// Adds `text` to what the client put into the session's open turn while it ran: kept
+    /// with the turn and searchable once it ends, but never as the person's words. `false`
+    /// when the session has no open turn, and then nothing is written.
+    pub fn add_to_open_episode(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        text: &str,
+    ) -> StoreResult<bool> {
+        let client = normalize_client_id(client_id);
+        let session_id = require_text("session id", session_id)?;
+        let changed = self.conn.execute(
+            "UPDATE episodes
+             SET added = CASE WHEN added = '' THEN ?3 ELSE added || char(10) || char(10) || ?3 END
+             WHERE id = (SELECT id FROM episodes
+                         WHERE client_id = ?1 AND session_id = ?2 AND ended_at = ''
+                         ORDER BY seq DESC LIMIT 1)",
+            params![client, session_id, text],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Stores the reply of the session's latest open turn and closes it; a turn taken up
     /// again keeps what it already answered and the new reply follows. When no turn is
     /// open, one is made with an empty prompt so a reply is never lost.
@@ -245,7 +268,10 @@ impl Store {
 
     fn index_episode(&self, episode: &Episode) -> StoreResult<()> {
         let title: String = episode.prompt.chars().take(EPISODE_TITLE_CHARS).collect();
-        let body = format!("{}\n{}", episode.prompt, episode.reply);
+        let mut body = format!("{}\n{}", episode.prompt, episode.reply);
+        if !episode.added.is_empty() {
+            body = format!("{body}\n{}", episode.added);
+        }
         self.index_put(&IndexEntry {
             kind: HitKind::Episode,
             ref_id: &episode.id,
@@ -699,6 +725,36 @@ mod tests {
             .unwrap();
         assert_eq!((late.seq, late.prompt.as_str()), (2, ""));
         assert_eq!(s.episodes_waiting(None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_a_client_adds_to_an_open_turn_stays_apart_from_the_prompt() {
+        let s = store();
+        assert!(!s.add_to_open_episode("dsh", "s1", "too early").unwrap());
+        s.begin_episode(&start(
+            "s1",
+            "fix the build",
+            EpisodeOrigin::User,
+            "2026-12-05T00:00:00Z",
+        ))
+        .unwrap();
+        assert!(s.add_to_open_episode("codex", "s1", "use pnpm").unwrap());
+        assert!(
+            s.add_to_open_episode("codex", "s1", "goal: green tests")
+                .unwrap()
+        );
+        let done = s.finish_episode("codex", "s1", "", &[], None).unwrap();
+        assert_eq!(done.prompt, "fix the build");
+        assert_eq!(done.added, "use pnpm\n\ngoal: green tests");
+        assert!(!done.person_said("use pnpm"));
+        let hits = s.index_search("pnpm", &IndexFilter::default(), 10).unwrap();
+        assert_eq!(hits.len(), 1, "searchable once the turn ends");
+        assert!(
+            !s.add_to_open_episode("codex", "s1", "after the end")
+                .unwrap(),
+            "an ended turn takes nothing more"
+        );
+        assert_eq!(s.get_episode(&done.id).unwrap().unwrap().added, done.added);
     }
 
     #[test]

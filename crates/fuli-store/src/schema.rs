@@ -7,7 +7,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreResult;
 
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// Who and where: projects, their places, bots, and which bot works on which project.
 const DDL_WHO_AND_WHERE: &str = r#"
@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS episodes (
     ended_at   TEXT NOT NULL DEFAULT '',
     -- The tidying run that read this turn; empty = not read yet.
     tidy_run_id TEXT NOT NULL DEFAULT '',
+    -- What the client put into the turn while it ran; never the person's words.
+    added      TEXT NOT NULL DEFAULT '',
     UNIQUE(client_id, session_id, seq)
 );
 "#;
@@ -433,10 +435,16 @@ struct Step {
 /// Oldest first. A database at version N runs every step past N, each in a transaction
 /// of its own that also writes the new version, so a step that fails leaves the database
 /// as it was and the next start tries again. A new database runs none of them.
-const STEPS: &[Step] = &[Step {
-    to: 2,
-    run: turns_may_come_from_a_bot,
-}];
+const STEPS: &[Step] = &[
+    Step {
+        to: 2,
+        run: turns_may_come_from_a_bot,
+    },
+    Step {
+        to: 3,
+        run: turns_keep_what_the_client_added,
+    },
+];
 
 pub fn initialize_database(conn: &Connection) -> StoreResult<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -480,6 +488,22 @@ fn turns_may_come_from_a_bot(conn: &Connection) -> StoreResult<()> {
              {DDL_EPISODE_INDEXES}"
         ),
     )
+}
+
+/// Version 3: a turn keeps what the client put into it while it ran (`added`). A database
+/// that the step to version 2 has just rebuilt already has the column, because that step
+/// makes the table as this version has it.
+fn turns_keep_what_the_client_added(conn: &Connection) -> StoreResult<()> {
+    let has_it: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('episodes') WHERE name = 'added'",
+        [],
+        |r| r.get(0),
+    )?;
+    let sql = match has_it {
+        0 => "ALTER TABLE episodes ADD COLUMN added TEXT NOT NULL DEFAULT '';",
+        _ => "",
+    };
+    rebuild_in_one_step(conn, 3, sql)
 }
 
 /// Runs `sql` and writes `version` in one transaction with foreign keys off, then turns
@@ -796,6 +820,51 @@ CREATE TABLE IF NOT EXISTS episodes (
         // Opening again changes nothing more.
         initialize_database(&conn).unwrap();
         assert_eq!(count("SELECT COUNT(*) FROM episodes"), 3);
+    }
+
+    #[test]
+    fn a_version_two_database_keeps_every_row_and_gains_room_for_what_a_client_added() {
+        let added_line = "    added      TEXT NOT NULL DEFAULT '',\n";
+        let v2_episodes = DDL_EPISODES.replace(added_line, "");
+        assert_ne!(v2_episodes, DDL_EPISODES, "the line is spelled as above");
+        let conn = Connection::open_in_memory().unwrap();
+        for ddl in ALL {
+            match *ddl {
+                DDL_EPISODES => conn.execute_batch(&v2_episodes).unwrap(),
+                other => conn.execute_batch(other).unwrap(),
+            }
+        }
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.execute(
+            "INSERT INTO episodes (id, client_id, session_id, seq, prompt, origin, started_at) VALUES ('e1', 'dsh', 's1', 1, 'fix it', 'bot', 'now')",
+            [],
+        )
+        .unwrap();
+        let before = every_turn(&conn);
+
+        initialize_database(&conn).unwrap();
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(every_turn(&conn), before);
+        let added: String = conn
+            .query_row("SELECT added FROM episodes WHERE id = 'e1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(added, "");
+        // A version one database goes through both steps and ends up the same.
+        let old = version_one_database();
+        initialize_database(&old).unwrap();
+        let has_it: i64 = old
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('episodes') WHERE name = 'added'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_it, 1);
     }
 
     #[test]

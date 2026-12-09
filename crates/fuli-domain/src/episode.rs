@@ -62,6 +62,11 @@ pub struct Episode {
     pub cwd: String,
     pub prompt: String,
     pub reply: String,
+    /// What the client put into the turn while it ran, without the person typing a new
+    /// prompt (DSH steering, files it read in, scheduled messages). Kept and searchable,
+    /// but never read as the person's words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub added: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
     pub origin: EpisodeOrigin,
@@ -113,6 +118,7 @@ mod tests {
             cwd: String::new(),
             prompt: prompt.into(),
             reply: reply.into(),
+            added: String::new(),
             files: vec![],
             origin: EpisodeOrigin::User,
             started_at: "2026-12-05T00:00:00Z".into(),
@@ -135,6 +141,15 @@ mod tests {
         assert!(ep.person_said("发版前一定要 先跑端到端测试"));
         assert!(!ep.person_said("测试库端口是 17699"));
         assert!(!ep.person_said(" "));
+    }
+
+    #[test]
+    fn what_the_client_added_to_a_turn_is_not_the_persons_words() {
+        let mut ep = episode("fix the build", "");
+        ep.added = "goal: keep the tests green".into();
+        assert!(ep.person_said("fix the build"));
+        assert!(!ep.person_said("keep the tests green"));
+        assert!(!ep.contains_verbatim("keep the tests green"));
     }
 
     #[test]
