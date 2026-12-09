@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 
+use fuli_clients::setup_plan::HooksState;
 use fuli_clients::{Capabilities, Client, registry};
 use fuli_ipc::{IpcResponse, MemorySnapshot, UiLifecycleState};
 use serde_json::{Value, json};
@@ -44,6 +45,8 @@ pub struct ClientRow {
     pub installed: bool,
     pub connection: Connection,
     pub capabilities: Capabilities,
+    /// Whether FULI's hooks run there now: a client can need more than FULI's files.
+    pub hooks: HooksState,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,6 +82,9 @@ fn gather(ctx: &Context) -> Report {
             connection: registry::get(id)
                 .map_or(Connection::Unknown, |c| connection(c, &home, &bin)),
             capabilities,
+            hooks: registry::get(id)
+                .and_then(|c| c.setup())
+                .map_or(HooksState::WITH_THE_CONNECTION, |s| s.hooks_state(&home)),
         })
         .collect();
     Report {
@@ -127,10 +133,11 @@ fn service_state(ctx: &Context) -> Option<ServiceState> {
     }
 }
 
-/// hooks, MCP, waking, one-shot — in that order.
-fn supports(c: &Capabilities) -> [bool; 4] {
+/// hooks, MCP, waking, one-shot — in that order. Hooks count only when they run there now.
+fn supports(row: &ClientRow) -> [bool; 4] {
+    let c = &row.capabilities;
     [
-        c.hook_prompt || c.hook_stop,
+        (c.hook_prompt || c.hook_stop) && row.hooks.running,
         c.mcp,
         c.streaming,
         c.one_shot_json,
@@ -165,7 +172,7 @@ pub fn render(strings: &Strings, report: &Report) -> String {
         .max()
         .unwrap_or(0);
     for row in &report.clients {
-        let can: Vec<&str> = supports(&row.capabilities)
+        let can: Vec<&str> = supports(row)
             .iter()
             .zip(&names)
             .filter(|(yes, _)| **yes)
@@ -182,6 +189,9 @@ pub fn render(strings: &Strings, report: &Report) -> String {
             strings.installed(row.installed),
             strings.connection(row.connection)
         );
+        if let Some(note) = row.hooks.note {
+            text += &format!("  {:<name_width$}  {}\n", "", strings.setup_note(note));
+        }
     }
     text
 }
@@ -201,7 +211,7 @@ pub fn to_json(report: &Report) -> Value {
         .clients
         .iter()
         .map(|c| {
-            let [hooks, mcp, waking, one_shot] = supports(&c.capabilities);
+            let [hooks, mcp, waking, one_shot] = supports(c);
             json!({
                 "id": c.id,
                 "name": c.name,
@@ -216,6 +226,7 @@ pub fn to_json(report: &Report) -> Value {
                 "mcp": mcp,
                 "waking": waking,
                 "one_shot": one_shot,
+                "note": c.hooks.note,
             })
         })
         .collect();
@@ -248,6 +259,7 @@ mod tests {
                     one_shot_json: true,
                     ..Default::default()
                 },
+                hooks: HooksState::WITH_THE_CONNECTION,
             },
             ClientRow {
                 id: "dsh",
@@ -255,6 +267,7 @@ mod tests {
                 installed: false,
                 connection: Connection::Unknown,
                 capabilities: Capabilities::default(),
+                hooks: HooksState::WITH_THE_CONNECTION,
             },
         ]
     }
@@ -341,6 +354,7 @@ mod tests {
                 installed: true,
                 connection: Connection::Connected,
                 capabilities: info.capabilities,
+                hooks: HooksState::WITH_THE_CONNECTION,
             }],
         };
         let text = render(&Strings::new(Lang::En), &report);
@@ -375,10 +389,60 @@ mod tests {
             connection(dsh, home.path(), "/opt/fuli"),
             Connection::Connected
         );
+        assert!(dsh.setup().unwrap().hooks_state(home.path()).running);
         std::fs::remove_file(fuli_clients::dsh::hooks_file::path(home.path())).unwrap();
         assert_eq!(
             connection(dsh, home.path(), "/opt/fuli"),
             Connection::Outdated
+        );
+        assert!(!dsh.setup().unwrap().hooks_state(home.path()).running);
+    }
+
+    #[test]
+    fn a_dsh_with_no_hook_bridge_anywhere_records_no_turns_and_says_why() {
+        let home = TempDir::new("status-dsh-no-bridge");
+        let profile = home.path().join(".dsh").join("profiles").join("web");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("cordis.patch.yml"), "- id: a\n").unwrap();
+        let dsh = registry::get("dsh").unwrap();
+        let setup = dsh.setup().unwrap();
+        for file in &setup.install_plan(home.path(), "/opt/fuli").unwrap().files {
+            std::fs::write(&file.path, file.after.as_deref().unwrap()).unwrap();
+        }
+        assert_eq!(
+            connection(dsh, home.path(), "/opt/fuli"),
+            Connection::Connected,
+            "FULI's tools are in"
+        );
+        let info = dsh.info();
+        let report = Report {
+            service: None,
+            clients: vec![ClientRow {
+                id: info.id,
+                name: info.name,
+                installed: true,
+                connection: Connection::Connected,
+                capabilities: info.capabilities,
+                hooks: setup.hooks_state(home.path()),
+            }],
+        };
+        let text = render(&Strings::new(Lang::En), &report);
+        assert!(
+            text.contains("  DSH  installed     connected         MCP, waking\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("       Some DSH profiles lack DeepSeek's hook bridge"),
+            "{text}"
+        );
+        let v = to_json(&report);
+        assert_eq!(v["clients"][0]["hooks"], false);
+        assert_eq!(v["clients"][0]["note"], "dsh_hook_bridge_missing");
+        // Every other client's hooks run whenever FULI's files are in place.
+        let codex = registry::get("codex").unwrap().setup().unwrap();
+        assert_eq!(
+            codex.hooks_state(home.path()),
+            HooksState::WITH_THE_CONNECTION
         );
     }
 
