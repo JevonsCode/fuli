@@ -221,9 +221,9 @@ impl Store {
     /// conversation of the same client in the same folder has begun a turn since. A turn
     /// the person broke off (Esc in Claude Code) never gets an end, so an open turn alone
     /// does not show the conversation is still going: once another one starts in that
-    /// folder, the old one was most likely cleared. The cost: of two windows in one folder
-    /// both mid-turn, only the one that began later is believed, until the other begins
-    /// its next turn.
+    /// folder, the old one was most likely cleared. Two windows of one client in the same
+    /// folder are a known limit: while both are mid-turn only the one that began later is
+    /// believed, until the other begins its next turn.
     pub fn session_if_in_a_turn(
         &self,
         client_id: &str,
