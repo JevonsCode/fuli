@@ -8,7 +8,7 @@ use fuli_domain::{
 use fuli_search::{RecallRequest, recall};
 use fuli_store::Store;
 
-use super::start_size::{clip_decisions, clip_list, fit};
+use super::start_size::fit;
 use super::{Env, Outcome, ToolError, ToolResult, args, rows};
 use crate::calls::clip_chars;
 
@@ -306,8 +306,8 @@ fn recent_elsewhere(env: &Env<'_>, project_id: &str) -> Result<Vec<Value>, ToolE
     Ok(out)
 }
 
-/// The board row to pick up again and where it was left, each text clipped: they are
-/// stored with no limit.
+/// The board row to pick up again and where it was left, whole: a handoff cut short loses
+/// what the next session needs. `start_size::fit` clips it only when the answer is too large.
 fn resume(
     env: &Env<'_>,
     work_item_id: &str,
@@ -333,13 +333,13 @@ fn resume(
         "id": row.id,
         "title": row.title,
         "status": row.status,
-        "state": rows::preview(&row.state),
-        "next_steps": clip_list(&row.next_steps),
-        "needs_decision": rows::preview(&row.needs_decision),
+        "state": row.state,
+        "next_steps": row.next_steps,
+        "needs_decision": row.needs_decision,
         "last_checkpoint": last.map(|c| json!({
-            "state": rows::preview(&c.state),
-            "next_steps": clip_list(&c.next_steps),
-            "decisions": clip_decisions(&c.decisions),
+            "state": c.state,
+            "next_steps": c.next_steps,
+            "decisions": c.decisions,
             "by": c.client_id,
             "at": c.created_at,
         })),
@@ -772,6 +772,49 @@ mod tests {
         assert!(last["state"].as_str().unwrap().chars().count() <= 160);
         // Nine long steps were left; at most five come, and they are the first to give way.
         assert!(last["next_steps"].as_array().unwrap().len() <= 5);
+        let note = resume["cut"].as_str().unwrap();
+        assert!(
+            note.contains("left out") && note.contains("fuli_board"),
+            "{note}"
+        );
         assert!(data["you"]["duty"].as_str().unwrap().chars().count() <= 160);
+    }
+
+    #[test]
+    fn a_handoff_that_fits_comes_whole() {
+        let app = app("start-resume-whole");
+        let (project_id, bot_id) = shop_with_mira(&app);
+        let state = format!(
+            "form built;{}",
+            " payment needs the sandbox key.".repeat(20)
+        );
+        let steps: Vec<String> = (0..8).map(|n| format!("step {n}")).collect();
+        let row_id = {
+            let store = app.store();
+            let row = store
+                .create_work_item(&project_id, Some(&bot_id), "Checkout page", &state)
+                .unwrap();
+            store
+                .add_checkpoint(&CheckpointInput {
+                    work_item_id: row.id.clone(),
+                    goal: "Checkout page".into(),
+                    state: state.clone(),
+                    next_steps: steps.clone(),
+                    client_id: "claude-code".into(),
+                    session_id: "old".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            row.id
+        };
+        let data = bot_call(&app, TOOL_START, json!({"work_item_id": row_id})).unwrap();
+        assert!(state.chars().count() > 160);
+        assert_eq!(data["resume"]["state"], state.as_str());
+        assert_eq!(data["resume"]["last_checkpoint"]["state"], state.as_str());
+        assert_eq!(
+            data["resume"]["last_checkpoint"]["next_steps"],
+            json!(steps)
+        );
+        assert!(data["resume"].get("cut").is_none() && data.get("cut").is_none());
     }
 }

@@ -1,20 +1,25 @@
-//! Keeping `fuli_start`'s answer small: every task pays for it once. Text with no limit of
-//! its own is clipped where it is put in; lists lose their last rows when the whole is
-//! still too large; the person's hard rules go last, and only down to their names.
+//! Keeping `fuli_start`'s answer small: every task pays for it once. Nothing is cut while
+//! the whole fits. When it does not, the board row being picked up is clipped first (its
+//! long texts and lists, saying how much was left out), then any other long text, then
+//! lists lose their last rows; the person's hard rules go last, and only down to their names.
 
 use serde_json::{Value, json};
-
-use fuli_domain::DecisionRecord;
 
 use super::rows;
 
 /// The whole answer stays under this many bytes (see [`fit`] for the one exception).
 pub const MAX_START_BYTES: usize = 6000;
-/// Steps or decisions of a board row shown when picking it up again.
+/// Steps or decisions of a board row kept when the answer has to be clipped.
 const MAX_RESUME_ITEMS: usize = 5;
-/// Lists (as JSON pointers) that lose their last rows first, in this order. Hard rules
-/// are not among them.
-const TRIM_ORDER: [&str; 9] = [
+/// The lists of the row being picked up, which keep their first few items when clipped.
+const RESUME_LISTS: [&str; 3] = [
+    "/resume/next_steps",
+    "/resume/last_checkpoint/next_steps",
+    "/resume/last_checkpoint/decisions",
+];
+/// Lists (as JSON pointers) that lose their last rows, in this order. Hard rules are not
+/// among them.
+const TRIM_ORDER: [&str; 11] = [
     "/related",
     "/recent",
     "/your_notes",
@@ -24,57 +29,137 @@ const TRIM_ORDER: [&str; 9] = [
     "/resume/last_checkpoint/next_steps",
     "/resume/next_steps",
     "/habits",
+    "/bots_here",
+    "/habits_in_conflict",
 ];
-const CUT_NOTE: &str = "Cut to size: fuli_manage habit.list shows every habit and rule in full (a rule given by name only too), fuli_board list the rest of the work and its steps.";
+/// Fields whose text is never clipped: FULI's own notes, the folder the bot named, and the
+/// hard rules, which are already clipped and later given by name only.
+const KEEP_WHOLE: [&str; 7] = [
+    "cut",
+    "project_hint",
+    "owned_note",
+    "related_note",
+    "more_habits",
+    "folder",
+    "rules",
+];
+const CUT_NOTE: &str = "Cut to size: fuli_manage habit.list shows every habit and rule in full (a rule given by name only too), bot.list every bot, fuli_board list the rest of the work and its steps.";
 
-/// The first few items of a list, each clipped.
-pub fn clip_list(items: &[String]) -> Vec<String> {
-    items
-        .iter()
-        .take(MAX_RESUME_ITEMS)
-        .map(|item| rows::preview(item))
-        .collect()
-}
-
-/// The first few decisions, each clipped.
-pub fn clip_decisions(decisions: &[DecisionRecord]) -> Vec<DecisionRecord> {
-    decisions
-        .iter()
-        .take(MAX_RESUME_ITEMS)
-        .map(|d| DecisionRecord {
-            decision: rows::preview(&d.decision),
-            reason: rows::preview(&d.reason),
-        })
-        .collect()
-}
-
-/// Keeps the answer under [`MAX_START_BYTES`], counting the note that says it was cut: the
-/// last rows of the lists go first, then hard rules, from the last, are given by name only
+/// Keeps the answer under [`MAX_START_BYTES`], counting the notes that say it was cut.
+/// The row being picked up is clipped first; then every other long text is clipped; then
+/// the last rows of the lists go; then hard rules, from the last, are given by name only
 /// (`rule_names`, in the order of `rules`). A hard rule is never left out, even when its
 /// name alone would not fit.
 pub fn fit(data: &mut Value, rule_names: &[String]) {
-    let size = |data: &Value| data.to_string().len();
-    if size(data) <= MAX_START_BYTES {
-        return;
-    }
-    data["cut"] = json!(CUT_NOTE);
-    for field in TRIM_ORDER {
-        while size(data) > MAX_START_BYTES {
-            let Some(list) = data.pointer_mut(field).and_then(Value::as_array_mut) else {
-                break;
-            };
-            if list.pop().is_none() {
-                break;
+    if over(data) {
+        let mut resume = ResumeCut::clip(data);
+        if over(data) {
+            data["cut"] = json!(CUT_NOTE);
+            clip_texts(data);
+            for field in TRIM_ORDER {
+                while over(data) && pop(data, field) {
+                    if field.starts_with("/resume/") {
+                        resume.left_out += 1;
+                        resume.note(data);
+                    }
+                }
             }
+            names_for_rules(data, rule_names);
         }
     }
+}
+
+fn over(data: &Value) -> bool {
+    data.to_string().len() > MAX_START_BYTES
+}
+
+/// Drops the last row of the list at `field`; false when there is none.
+fn pop(data: &mut Value, field: &str) -> bool {
+    data.pointer_mut(field)
+        .and_then(Value::as_array_mut)
+        .and_then(Vec::pop)
+        .is_some()
+}
+
+/// What was cut from the row being picked up, told in the row itself.
+struct ResumeCut {
+    clipped: bool,
+    left_out: usize,
+}
+
+impl ResumeCut {
+    /// Clips the row's long texts and keeps the first few items of its lists.
+    fn clip(data: &mut Value) -> Self {
+        let mut cut = ResumeCut {
+            clipped: false,
+            left_out: 0,
+        };
+        for field in RESUME_LISTS {
+            if let Some(list) = data.pointer_mut(field).and_then(Value::as_array_mut) {
+                cut.left_out += list.len().saturating_sub(MAX_RESUME_ITEMS);
+                list.truncate(MAX_RESUME_ITEMS);
+            }
+        }
+        if let Some(row) = data.get_mut("resume").filter(|r| r.is_object()) {
+            cut.clipped = clip_texts(row);
+        }
+        cut.note(data);
+        cut
+    }
+
+    fn note(&self, data: &mut Value) {
+        if !self.clipped && self.left_out == 0 {
+            return;
+        }
+        let Some(row) = data.get_mut("resume").and_then(Value::as_object_mut) else {
+            return;
+        };
+        let left_out = match self.left_out {
+            0 => String::new(),
+            1 => " 1 step or decision is left out;".to_string(),
+            n => format!(" {n} steps or decisions are left out;"),
+        };
+        row.insert(
+            "cut".into(),
+            json!(format!(
+                "Clipped to size:{left_out} fuli_board list with `full` shows this row whole."
+            )),
+        );
+    }
+}
+
+/// Clips every text in `value` longer than a list preview, except under [`KEEP_WHOLE`]
+/// fields. Says whether anything was clipped.
+fn clip_texts(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) if text.chars().count() > rows::PREVIEW_CHARS => {
+            *text = rows::preview(text);
+            true
+        }
+        // Every item is visited: one clipped text must not stop the rest being clipped.
+        Value::Array(items) => items.iter_mut().map(clip_texts).filter(|cut| *cut).count() > 0,
+        Value::Object(fields) => {
+            fields
+                .iter_mut()
+                .filter(|(key, _)| !KEEP_WHOLE.contains(&key.as_str()))
+                .map(|(_, v)| clip_texts(v))
+                .filter(|cut| *cut)
+                .count()
+                > 0
+        }
+        _ => false,
+    }
+}
+
+/// Gives hard rules by name, from the last, until the answer fits or all are names.
+fn names_for_rules(data: &mut Value, rule_names: &[String]) {
     let rules = data
         .get("rules")
         .and_then(Value::as_array)
         .map_or(0, Vec::len)
         .min(rule_names.len());
     for at in (0..rules).rev() {
-        if size(data) <= MAX_START_BYTES {
+        if !over(data) {
             break;
         }
         data["rules"][at] = json!(rule_names[at]);
@@ -87,7 +172,9 @@ mod tests {
 
     fn answer(filler: usize, rules: usize) -> Value {
         json!({
-            "you": {"name": "Mira", "duty": "x".repeat(filler)},
+            "you": {"name": "Mira", "duty": "sells tea"},
+            // Kept whole, so the lists and rules have to give way around it.
+            "folder": "x".repeat(filler),
             "rules": (0..rules).map(|n| format!("{n} {}", "never ".repeat(26))).collect::<Vec<_>>(),
             "habits": (0..12).map(|n| json!({"key": format!("h.{n}"), "content": "y".repeat(150)})).collect::<Vec<_>>(),
             "related": (0..5).map(|n| json!({"kind": "knowledge", "id": n, "title": "z".repeat(60)})).collect::<Vec<_>>(),
@@ -133,16 +220,93 @@ mod tests {
         );
     }
 
+    fn resume(steps: usize, state: &str) -> Value {
+        json!({
+            "id": "w1",
+            "title": "Checkout page",
+            "state": state,
+            "next_steps": (0..steps).map(|n| format!("step {n}")).collect::<Vec<_>>(),
+            "needs_decision": "",
+            "last_checkpoint": {
+                "state": state,
+                "next_steps": (0..steps).map(|n| format!("then {n}")).collect::<Vec<_>>(),
+                "decisions": (0..steps).map(|n| json!({"decision": format!("d{n}"), "reason": "r"})).collect::<Vec<_>>(),
+            },
+        })
+    }
+
     #[test]
-    fn a_long_list_keeps_its_first_items_clipped() {
-        let items: Vec<String> = (0..9).map(|n| format!("{n}{}", "步".repeat(400))).collect();
-        let clipped = clip_list(&items);
-        assert_eq!(clipped.len(), MAX_RESUME_ITEMS);
-        assert!(clipped[0].starts_with('0'));
-        assert!(
-            clipped
-                .iter()
-                .all(|s| s.chars().count() <= rows::PREVIEW_CHARS + 1)
+    fn a_handoff_that_fits_is_given_whole() {
+        let state = "交接说明。".repeat(50);
+        let mut data = answer(0, 3);
+        data["resume"] = resume(9, &state);
+        let before = data.clone();
+        assert!(data.to_string().len() <= MAX_START_BYTES);
+        fit(&mut data, &names(3));
+        assert_eq!(data, before, "nothing is clipped while the whole fits");
+    }
+
+    #[test]
+    fn a_handoff_too_large_is_clipped_first_and_says_how_much_was_left_out() {
+        let state = "交接说明。".repeat(400);
+        let mut data = answer(0, 3);
+        data["resume"] = resume(9, &state);
+        let rules = data["rules"].clone();
+        let habits = data["habits"].clone();
+        fit(&mut data, &names(3));
+        assert!(data.to_string().len() <= MAX_START_BYTES);
+        let row = &data["resume"];
+        assert!(row["state"].as_str().unwrap().chars().count() <= rows::PREVIEW_CHARS);
+        assert_eq!(
+            row["next_steps"].as_array().unwrap().len(),
+            MAX_RESUME_ITEMS
         );
+        assert_eq!(row["next_steps"][0], "step 0", "the first steps stay");
+        let last = &row["last_checkpoint"];
+        assert_eq!(
+            last["decisions"].as_array().unwrap().len(),
+            MAX_RESUME_ITEMS
+        );
+        let note = row["cut"].as_str().unwrap();
+        assert!(note.contains("12 steps or decisions") && note.contains("fuli_board"));
+        // Clipping the handoff was enough: rules, habits and the general note are untouched.
+        assert_eq!(data["rules"], rules);
+        assert_eq!(data["habits"], habits);
+        assert!(data.get("cut").is_none());
+    }
+
+    #[test]
+    fn a_huge_title_and_many_habits_in_conflict_still_fit() {
+        let mut data = answer(0, 3);
+        data["resume"] = resume(2, "short");
+        data["resume"]["title"] = json!("标题".repeat(5000));
+        data["habits_in_conflict"] = json!(
+            (0..400)
+                .map(|n| format!("reply.{n}.{}", "k".repeat(300)))
+                .collect::<Vec<_>>()
+        );
+        data["bots_here"] = json!(vec!["b".repeat(400); 50]);
+        fit(&mut data, &names(3));
+        assert!(data.to_string().len() <= MAX_START_BYTES);
+        assert!(data["resume"]["title"].as_str().unwrap().chars().count() <= rows::PREVIEW_CHARS);
+        assert!(
+            data["resume"]["cut"]
+                .as_str()
+                .unwrap()
+                .contains("fuli_board")
+        );
+        let conflicts = data["habits_in_conflict"].as_array().unwrap();
+        assert!(
+            !conflicts.is_empty(),
+            "conflicts are the last list to give way"
+        );
+        assert!(
+            conflicts
+                .iter()
+                .all(|c| c.as_str().unwrap().chars().count() <= rows::PREVIEW_CHARS)
+        );
+        assert!(data["bots_here"].as_array().unwrap().is_empty());
+        assert!(data["rules"][0].as_str().unwrap().starts_with("0 never"));
+        assert!(data["cut"].as_str().unwrap().contains("bot.list"));
     }
 }
