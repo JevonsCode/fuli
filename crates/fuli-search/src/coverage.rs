@@ -41,9 +41,12 @@ const ASCII_FILLER: &[&str] = &[
 const CJK_FILLER: &str = "的了吗呢吧啊呀";
 /// A Chinese phrase counts as mentioned when at least half of its two-character windows are.
 const CJK_WINDOW_SHARE: f64 = 0.5;
+/// How much of each body the check reads, in bytes. The start of a piece says what it is
+/// about; reading a very long turn or note whole would slow every lookup.
+const BODY_BYTES: usize = 8 * 1024;
 
 /// Checks the question against the titles of `hits`, the other names they go by and the
-/// bodies they still carry.
+/// bodies they still carry (the first 8 KB of each, see `tokens_of`).
 pub fn term_coverage(query: &str, hits: &[RecallHit]) -> Coverage {
     let words = topic_words(query);
     if words.is_empty() || hits.is_empty() {
@@ -88,11 +91,15 @@ fn check(words: &[String], tokens: &HashSet<String>) -> (Vec<String>, bool) {
     (missing, touched)
 }
 
-/// Every token the search index makes of the hits' titles, other names and bodies.
+/// Every token the search index makes of the hits' titles, other names and bodies. Only
+/// the first [`BODY_BYTES`] of each body are read (cut where a character ends), so a word
+/// that first appears further down a very long body counts as not mentioned.
 fn tokens_of(hits: &[RecallHit]) -> HashSet<String> {
     let mut text = String::new();
     for hit in hits {
-        let parts = [hit.title.as_str(), hit.body.as_deref().unwrap_or("")]
+        let body = hit.body.as_deref().unwrap_or("");
+        let body = &body[..body.floor_char_boundary(BODY_BYTES)];
+        let parts = [hit.title.as_str(), body]
             .into_iter()
             .chain(hit.aliases.iter().map(String::as_str));
         for part in parts {
@@ -107,11 +114,13 @@ fn tokens_of(hits: &[RecallHit]) -> HashSet<String> {
         .collect()
 }
 
-/// The words of a question that name what it is about, lower-cased, each once.
+/// The words of a question that name what it is about, each once. A word keeps the case it
+/// was written in, so its joined-up parts are found as the search finds them (`AuthService`
+/// is also `auth` and `service`); two spellings that differ only in case are one word.
 fn topic_words(query: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut push = |word: String| {
-        if !out.contains(&word) {
+        if !out.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
             out.push(word);
         }
     };
@@ -121,9 +130,9 @@ fn topic_words(query: &str) -> Vec<String> {
         let is_ascii_word = ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.');
         let is_topic_cjk = is_cjk(ch) && !CJK_FILLER.contains(ch);
         if !is_ascii_word && !ascii.is_empty() {
-            let word = ascii.trim_matches(['_', '-', '.']).to_lowercase();
-            if word.len() >= 2 && !ASCII_FILLER.contains(&word.as_str()) {
-                push(word);
+            let word = ascii.trim_matches(['_', '-', '.']);
+            if word.len() >= 2 && !ASCII_FILLER.contains(&word.to_lowercase().as_str()) {
+                push(word.to_string());
             }
             ascii.clear();
         }
@@ -246,7 +255,7 @@ mod tests {
         );
         assert_eq!(
             topic_words("How do we deploy to Staging?"),
-            vec!["deploy", "staging"]
+            vec!["deploy", "Staging"]
         );
         assert_eq!(topic_words("gpui-kit 的版本"), vec!["gpui-kit", "版本"]);
         // 在 and 和 start real words, so they no longer cut a phrase.
@@ -348,5 +357,39 @@ mod tests {
     fn a_question_made_only_of_particles_cannot_be_judged_and_is_not_held_against_the_hits() {
         let hits = [hit("x", "y")];
         assert_eq!(term_coverage("的了吗", &hits), Coverage::All);
+    }
+
+    #[test]
+    fn a_joined_up_name_in_the_question_is_split_as_the_search_splits_it() {
+        // Lower-cased first, AuthService was one word that "auth service" never touched.
+        let hits = [hit("Login", "the auth service checks the token")];
+        assert_eq!(
+            term_coverage("AuthService", &hits),
+            Coverage::Some {
+                missing: vec!["AuthService".into()]
+            },
+            "its parts are mentioned, the joined name itself is not"
+        );
+        assert_eq!(
+            term_coverage("AuthService", &[hit("AuthService", "x")]),
+            Coverage::All
+        );
+        // One word, whatever its case.
+        assert_eq!(topic_words("Deploy deploy DEPLOY"), vec!["Deploy"]);
+    }
+
+    #[test]
+    fn only_the_first_8_kb_of_a_body_is_read() {
+        // A three-byte character sits across the 8 KB mark: the cut moves back to its start.
+        let lead = format!("{}步", "x ".repeat(4095));
+        assert!(!lead.is_char_boundary(BODY_BYTES));
+        let near = hit("notes", &format!("{lead} rollback"));
+        assert_eq!(
+            term_coverage("rollback", std::slice::from_ref(&near)),
+            Coverage::None,
+            "a word past the first 8 KB is not read"
+        );
+        let early = hit("notes", &format!("rollback {lead}"));
+        assert_eq!(term_coverage("rollback", &[early]), Coverage::All);
     }
 }
