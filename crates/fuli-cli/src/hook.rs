@@ -273,6 +273,37 @@ mod tests {
     }
 
     #[test]
+    fn a_dsh_turn_end_from_the_bridge_is_kept_in_the_session_folder() {
+        let data = TempDir::new("hook-dsh");
+        let ctx = context("hook-dsh", data.path());
+        // The bridge's Stop payload has no reply; here it also has no `cwd`, so the folder
+        // the hook runs in (the session's, as the bridge starts it) stands in.
+        let payload = serde_json::json!({
+            "session_id": "session-1",
+            "transcript_path": "",
+            "hook_event_name": "Stop",
+            "stop_hook_active": false
+        })
+        .to_string();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(&ctx, &input("dsh", "stop", &payload), &mut out, &mut err);
+        assert_eq!(outcome, HookOutcome::Spooled);
+        assert!(out.is_empty() && err.is_empty());
+        let waiting = spool::pending(&spool_dir(data.path())).unwrap();
+        let IpcRequest::Hook { event, .. } = &waiting[0].request else {
+            panic!("not a hook request")
+        };
+        assert_eq!(event["client_id"], "dsh");
+        assert_eq!(event["event"], "stop");
+        assert_eq!(event["session_id"], "session-1");
+        assert_eq!(
+            event["cwd"], "/work/demo",
+            "the bridge runs it in the session folder"
+        );
+        assert_eq!(event["last_reply"], Value::Null);
+    }
+
+    #[test]
     fn a_client_that_reads_every_hooks_output_gets_its_word_for_nothing() {
         let data = TempDir::new("hook-nothing");
         let ctx = context("hook-nothing", data.path());
@@ -398,7 +429,7 @@ mod tests {
         let payload = claude_prompt();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            run(&ctx, &input("dsh", "prompt", &payload), &mut out, &mut err),
+            run(&ctx, &input("kiro", "prompt", &payload), &mut out, &mut err),
             HookOutcome::NoHooks
         );
         assert_eq!(

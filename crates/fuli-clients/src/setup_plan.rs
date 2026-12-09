@@ -87,6 +87,38 @@ pub enum SetupNote {
     /// DSH makes a profile's own settings file the first time that profile starts; before
     /// that there is nothing to add FULI to.
     DshStartOnceFirst,
+    /// A DSH profile does not have DeepSeek's hook bridge (`@deepseek-ai/dsh-hooks-claude-code`)
+    /// installed, so FULI's tools work there but its conversations are not recorded.
+    DshHookBridgeMissing,
+    /// A DSH profile already loads DeepSeek's hook bridge from the person's own entry, with
+    /// a hooks file of their own. FULI does not add a second entry for the same package
+    /// there, so its tools work but its hooks do not run in that profile.
+    DshHookBridgeTheirOwn,
+}
+
+/// Whether the hooks FULI set up in a client run right now, read from the client's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HooksState {
+    pub running: bool,
+    /// Why they do not run, when the person can do something about it.
+    pub note: Option<SetupNote>,
+}
+
+impl HooksState {
+    /// For a client whose hooks run whenever FULI's files are in place: the connection
+    /// alone tells whether they are.
+    pub const WITH_THE_CONNECTION: Self = Self {
+        running: true,
+        note: None,
+    };
+}
+
+impl SetupNote {
+    /// Whether FULI cannot be connected at all until the person does what the note says. A
+    /// plan with such a note writes nothing, and that does not mean FULI is already there.
+    pub fn blocks_setup(self) -> bool {
+        matches!(self, Self::DshStartOnceFirst)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,9 +152,15 @@ impl SetupPlan {
         }
     }
 
-    /// Nothing to do: FULI is already installed (or already removed).
+    /// Nothing to do: FULI is already installed (or already removed). A plan that cannot
+    /// connect FULI yet ([`Self::waiting_for`]) is not one.
     pub fn is_noop(&self) -> bool {
-        self.files.is_empty() && self.commands.is_empty()
+        self.files.is_empty() && self.commands.is_empty() && self.waiting_for().is_none()
+    }
+
+    /// What the person has to do before FULI can be connected, when the plan cannot do it yet.
+    pub fn waiting_for(&self) -> Option<SetupNote> {
+        self.notes.iter().copied().find(|note| note.blocks_setup())
     }
 }
 
@@ -302,6 +340,18 @@ pub(crate) enum HookShell {
     /// PowerShell, where a quoted program is only a string unless the call operator
     /// stands before it.
     PowerShell,
+}
+
+impl HookShell {
+    /// The shell of a client that runs hook commands in PowerShell on Windows and in `sh`
+    /// elsewhere (Codex, and DSH's hook bridge through DSH's own shell).
+    pub(crate) fn powershell_on_windows() -> Self {
+        if cfg!(windows) {
+            Self::PowerShell
+        } else {
+            Self::Plain
+        }
+    }
 }
 
 /// The hook command in the form `shell` can run.

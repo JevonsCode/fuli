@@ -33,15 +33,6 @@ pub fn hooks_path(home: &Path) -> PathBuf {
     home.join(".codex").join("hooks.json")
 }
 
-/// The shell Codex runs hook commands in on this system.
-fn hook_shell() -> HookShell {
-    if cfg!(windows) {
-        HookShell::PowerShell
-    } else {
-        HookShell::Plain
-    }
-}
-
 impl ClientSetup for Codex {
     fn install_plan(&self, home: &Path, fuli_bin: &str) -> Result<SetupPlan, ClientError> {
         install_plan(home, fuli_bin)
@@ -58,7 +49,11 @@ pub fn install_plan(home: &Path, fuli_bin: &str) -> Result<SetupPlan, ClientErro
     let with_feature = ensure_hooks_feature(raw.as_deref().unwrap_or(""));
     let after = upsert_mcp_block(&with_feature, fuli_bin);
     plan.change_file(path, raw, Some(after));
-    let hooks_changed = plan_hooks(&mut plan, home, Some((fuli_bin, hook_shell())))?;
+    let hooks_changed = plan_hooks(
+        &mut plan,
+        home,
+        Some((fuli_bin, HookShell::powershell_on_windows())),
+    )?;
     if hooks_changed {
         plan.notes.push(SetupNote::CodexTrustNewHooks);
     }

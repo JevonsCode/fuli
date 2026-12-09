@@ -55,5 +55,10 @@ pub struct ClientInfo {
     /// One-shot runs use the person's own quota on a service they did not pick for FULI,
     /// so they may only run after the person said yes.
     pub needs_opt_in_for_one_shot: bool,
+    /// The client's prompt hook also fires for text that joins a turn already running
+    /// (DSH's bridge fires it for steering, files read in, and scheduled or goal messages),
+    /// so a prompt before the turn's end is added to that turn, not a new thing the person
+    /// asked.
+    pub prompt_may_repeat_in_turn: bool,
     pub capabilities: Capabilities,
 }

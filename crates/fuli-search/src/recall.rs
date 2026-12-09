@@ -244,8 +244,19 @@ fn load(
             let prompt = redact_secrets(e.prompt.trim()).into_owned();
             let reply = redact_secrets(e.reply.trim()).into_owned();
             let title = first_chars(&prompt, TURN_TITLE_CHARS);
-            // Whole here, so the question is judged on all of it; clip_turns cuts it.
-            let body = format!("prompt: {prompt}\nreply: {reply}");
+            // Whole here, so the question is judged on all of it; clip_turns cuts it. What
+            // the client put into the turn is named apart from the person's prompt.
+            let mut body = format!(
+                "prompt: {prompt}
+reply: {reply}"
+            );
+            let added = redact_secrets(e.added.trim());
+            if !added.is_empty() {
+                body = format!(
+                    "{body}
+added by the client: {added}"
+                );
+            }
             RecallHit {
                 by: e.client_id.clone(),
                 ..hit(title, body, &e.started_at)

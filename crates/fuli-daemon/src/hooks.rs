@@ -6,7 +6,8 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use fuli_clients::{HookEvent, HookEventKind};
-use fuli_domain::{CallSource, EpisodeOrigin, SessionControl, paths};
+use fuli_domain::{CallSource, EpisodeOrigin, SessionControl, paths, rfc3339_hours_ago};
+
 use fuli_ipc::{IpcResponse, TraceCtx};
 use fuli_store::{EpisodeStart, Store, StoreError, StoreResult};
 
@@ -19,6 +20,22 @@ use crate::entry;
 const MAX_TURN_CHARS: usize = 48_000;
 /// A session a client did not name.
 const UNNAMED_SESSION: &str = "default";
+
+/// A mid-turn message (DSH's steering, files read in, goal messages) joins the running turn
+/// only when that turn began within this many hours. An older open turn is one whose end
+/// never came (an interruption, a crash), and what comes next is the person's new turn.
+const JOIN_RUNNING_TURN_HOURS: i64 = 1;
+
+/// The earliest start of a running turn a mid-turn message may join: an hour before the
+/// message itself (a message replayed late from the spool keeps its own time).
+fn join_since(when: Option<&str>) -> String {
+    when.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| {
+            (at.with_timezone(&chrono::Utc) - chrono::Duration::hours(JOIN_RUNNING_TURN_HOURS))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        })
+        .unwrap_or_else(|| rfc3339_hours_ago(JOIN_RUNNING_TURN_HOURS))
+}
 
 /// Answers one hook event. Never an error: a hook must not get in the client's way.
 pub fn handle(
@@ -97,7 +114,14 @@ fn take(
             if recording && told_twice(store, &ctx.client, session_id, &kept)? {
                 return Ok((None, "same turn told twice"));
             }
-            if recording && !prompt.trim().is_empty() {
+            // DSH fires its prompt hook for steering, files it reads in and scheduled or
+            // goal messages too. Such a prompt while the turn is still running joins that
+            // turn as added text and is never kept as something the person asked.
+            let joined = recording
+                && !prompt.trim().is_empty()
+                && prompt_may_repeat_in_turn(&ctx.client)
+                && store.add_to_open_episode(&ctx.client, session_id, &kept, &join_since(when))?;
+            if recording && !joined && !prompt.trim().is_empty() {
                 // A client at work in a bot's own folder is a bot FULI woke: its prompt is
                 // FULI's framing and another bot's message, never the person's words.
                 let origin = match paths::bot_of_folder(app.data_dir(), &event.cwd) {
@@ -125,11 +149,13 @@ fn take(
                     source: CallSource::Hook,
                     tool: "hook.prompt",
                     title: &clip_chars(prompt, 80),
-                    detail: match (&inject, recording) {
-                        (Some(_), true) => "turn recorded, entry lines added",
-                        (None, true) => "turn recorded",
-                        (Some(_), false) => "entry lines added, recording paused",
-                        (None, false) => "recording paused",
+                    detail: match (&inject, recording, joined) {
+                        (Some(_), _, true) => "added to the running turn, entry lines added",
+                        (None, _, true) => "added to the running turn",
+                        (Some(_), true, false) => "turn recorded, entry lines added",
+                        (None, true, false) => "turn recorded",
+                        (Some(_), false, _) => "entry lines added, recording paused",
+                        (None, false, _) => "recording paused",
                     },
                     ok: true,
                     started,
@@ -137,7 +163,14 @@ fn take(
                     body: inject.as_ref().map(|text| json!({ "added": text })),
                 },
             );
-            Ok((inject, "prompt"))
+            Ok((
+                inject,
+                if joined {
+                    "added to the running turn"
+                } else {
+                    "prompt"
+                },
+            ))
         }
         HookEventKind::Stop => {
             let reply = clip_turn(event.last_reply.as_deref().unwrap_or(""));
@@ -166,6 +199,11 @@ fn take(
         }
         HookEventKind::Other(_) => Ok((None, "ignored")),
     }
+}
+
+/// Whether this client's prompt hook also fires for text that joins a turn already running.
+fn prompt_may_repeat_in_turn(client: &str) -> bool {
+    fuli_clients::get(client).is_some_and(|c| c.info().prompt_may_repeat_in_turn)
 }
 
 /// Some clients run two sets of hooks for one turn (Cursor runs its own and Claude
@@ -471,6 +509,79 @@ mod tests {
             .index_search("squash", &fuli_store::IndexFilter::default(), 10)
             .unwrap();
         assert_eq!(found.len(), 1, "the work stays searchable");
+    }
+
+    #[test]
+    fn a_dsh_prompt_long_after_a_turn_that_never_ended_is_the_persons_new_turn() {
+        let app = app("dsh-no-stop");
+        let at = |id: &str, text: &str, when: &str| {
+            let event = test_event("dsh", HookEventKind::PromptSubmit, "d1", "/w", text);
+            match handle(&app, id, event, &TraceCtx::default(), when) {
+                IpcResponse::HookReply { note, .. } => note,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert_eq!(at("d-1", "fix the build", "2026-12-05T08:00:00Z"), "prompt");
+        // The person broke the turn off, so no end came; two hours later they type again.
+        assert_eq!(at("d-2", "now the docs", "2026-12-05T10:00:00Z"), "prompt");
+        let store = app.store();
+        let turns = store.episodes_of_session("dsh", "d1", 10).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert!(turns.iter().any(|t| t.person_said("now the docs")));
+    }
+
+    #[test]
+    fn a_dsh_prompt_inside_a_running_turn_is_added_text_not_the_persons_words() {
+        let app = app("dsh-steer");
+        let event = |client: &str, kind, text: &str| test_event(client, kind, "d1", "/w", text);
+        let prompt = HookEventKind::PromptSubmit;
+        assert_eq!(
+            send(&app, "d-1", event("dsh", prompt.clone(), "fix the build")).1,
+            "prompt"
+        );
+        // Steering, a file read in, or a goal message: the bridge fires the prompt hook again.
+        let steer = event("dsh", prompt.clone(), "goal: keep the tests green");
+        assert_eq!(send(&app, "d-2", steer).1, "added to the running turn");
+        assert_eq!(
+            send(&app, "d-3", event("dsh", HookEventKind::Stop, "")).1,
+            "stop"
+        );
+        {
+            let store = app.store();
+            let turns = store.episodes_of_session("dsh", "d1", 10).unwrap();
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].origin, EpisodeOrigin::User);
+            assert_eq!(turns[0].prompt, "fix the build");
+            assert_eq!(turns[0].added, "goal: keep the tests green");
+            assert!(turns[0].person_said("fix the build"));
+            assert!(!turns[0].person_said("keep the tests green"));
+            assert!(!turns[0].ended_at.is_empty());
+        }
+        // After the turn's end, the next prompt is the person's again.
+        assert_eq!(
+            send(&app, "d-4", event("dsh", prompt.clone(), "now the docs")).1,
+            "prompt"
+        );
+        assert_eq!(
+            app.store()
+                .episodes_of_session("dsh", "d1", 10)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Other clients' prompt hooks fire only for what the person typed: a second prompt
+        // before the end is a new turn there.
+        send(
+            &app,
+            "c-1",
+            event("claude-code", prompt.clone(), "fix the build"),
+        );
+        send(&app, "c-2", event("claude-code", prompt, "and the docs"));
+        let store = app.store();
+        let turns = store.episodes_of_session("claude-code", "d1", 10).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert!(turns.iter().all(|t| t.added.is_empty()));
     }
 
     #[test]

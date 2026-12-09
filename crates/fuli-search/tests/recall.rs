@@ -224,6 +224,14 @@ fn raw_words_are_searched_only_when_asked_for() {
         })
         .unwrap();
     store
+        .add_to_open_episode(
+            "claude-code",
+            "s1",
+            "附加：限流配置文件 token ghp_zyxwvutsrqponmlkjihgfedcba9876543210",
+            "",
+        )
+        .unwrap();
+    store
         .finish_episode(
             "claude-code",
             "s1",
@@ -263,6 +271,11 @@ fn raw_words_are_searched_only_when_asked_for() {
     assert!(
         !body.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
         "raw words leave with secrets blanked out: {body}"
+    );
+    assert!(
+        body.contains("added by the client: 附加：限流配置文件")
+            && !body.contains("ghp_zyxwvutsrqponmlkjihgfedcba9876543210"),
+        "what the client added comes named apart, secrets blanked out: {body}"
     );
 
     // Past conversation was searched and still nothing: the clients' own sessions are next.
