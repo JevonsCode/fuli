@@ -403,6 +403,10 @@ impl Strings {
                 "有的 DSH 配置没装 DeepSeek 的钩子桥（@deepseek-ai/dsh-hooks-claude-code），那里能用 FULI 的工具，但不记录对话。装好后再运行这条命令。",
                 "Some DSH profiles lack DeepSeek's hook bridge (@deepseek-ai/dsh-hooks-claude-code): FULI's tools work there, but turns are not recorded. Install it, then run this again.",
             ),
+            SetupNote::DshHookBridgeTheirOwn => self.pick(
+                "有的 DSH 配置已用你自己的条目加载钩子桥，FULI 没再加一份：那里能用 FULI 的工具，但不记录对话。要记录，删掉你那条钩子桥条目后再运行这条命令。",
+                "Some DSH profiles already load the hook bridge from your own entry, so FULI added no second one: its tools work there, but turns are not recorded. To record them, remove your bridge entry and run this again.",
+            ),
         }
     }
 

@@ -15,7 +15,9 @@
 //!
 //! In a profile that has DeepSeek's hook bridge installed ([`hooks_file`]), the same block
 //! also inserts the bridge with FULI's hooks file, and setup writes that file. A profile
-//! without the bridge gets FULI's tools only, and setup says so. The bridge entry follows the
+//! without the bridge gets FULI's tools only, and setup says so. So does a profile whose own
+//! lines already load the bridge (an entry named after its package, with the person's own
+//! hooks file): FULI does not add a second one there. The bridge entry follows the
 //! shape of the bridge's own guide; unlike the tool entry it was not checked with
 //! `--dump-config`.
 
@@ -28,7 +30,8 @@ use super::{Dsh, ID};
 use crate::ClientError;
 use crate::registry::ClientSetup;
 use crate::setup_plan::{
-    MCP_SERVER_KEY, SetupAction, SetupNote, SetupPlan, mcp_args, normalize_bin, read_optional,
+    HooksState, MCP_SERVER_KEY, SetupAction, SetupNote, SetupPlan, mcp_args, normalize_bin,
+    read_optional,
 };
 
 const PATCH_FILE: &str = "cordis.patch.yml";
@@ -194,6 +197,52 @@ impl ClientSetup for Dsh {
     fn uninstall_plan(&self, home: &Path) -> Result<SetupPlan, ClientError> {
         uninstall_plan(home)
     }
+    fn hooks_state(&self, home: &Path) -> HooksState {
+        hooks_state(home)
+    }
+}
+
+/// How a profile stands with DeepSeek's hook bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bridge {
+    /// The bridge package is not installed in the profile.
+    Missing,
+    /// The person's own lines already load the bridge, with a hooks file of their own. A
+    /// second entry for the same package is left out rather than guessed at.
+    TheirOwn,
+    /// FULI's block loads the bridge with FULI's hooks file.
+    Fulis,
+}
+
+fn bridge_of(profile_dir: &Path, text: &str) -> Bridge {
+    if !hooks_file::profile_has_bridge(profile_dir) {
+        Bridge::Missing
+    } else if lists_the_bridge_itself(text) {
+        Bridge::TheirOwn
+    } else {
+        Bridge::Fulis
+    }
+}
+
+/// The person's own lines (outside FULI's block) have an entry named after the bridge.
+fn lists_the_bridge_itself(text: &str) -> bool {
+    without_block(text).lines().any(|line| {
+        let line = line.trim_start().trim_start_matches("- ").trim_start();
+        let Some(value) = line.strip_prefix("name:") else {
+            return false;
+        };
+        let value = value.split(" #").next().unwrap_or("").trim();
+        value.trim_matches(|c| c == '\'' || c == '"') == BRIDGE_PACKAGE
+    })
+}
+
+/// FULI's block in `text` loads the bridge.
+fn block_loads_the_bridge(text: &str) -> bool {
+    block_range(text).is_some_and(|range| {
+        text[range]
+            .lines()
+            .any(|line| line.trim() == format!("- id: {BRIDGE_ENTRY_ID}"))
+    })
 }
 
 pub fn install_plan(home: &Path, fuli_bin: &str) -> Result<SetupPlan, ClientError> {
@@ -203,31 +252,78 @@ pub fn install_plan(home: &Path, fuli_bin: &str) -> Result<SetupPlan, ClientErro
         plan.notes.push(SetupNote::DshStartOnceFirst);
         return Ok(plan);
     }
-    let hooks_path = hooks_file::path(home);
-    let hooks_name = normalize_bin(&hooks_path.display().to_string());
-    let with_bridge: Vec<bool> = files
-        .iter()
-        .map(|path| path.parent().is_some_and(hooks_file::profile_has_bridge))
-        .collect();
-    // The hooks file first, so a profile never names a file that is not there yet. With no
-    // profile able to run it, an earlier one is taken away.
-    let hooks = with_bridge
-        .contains(&true)
-        .then(|| hooks_file::content(fuli_bin));
-    plan.change_file(hooks_path.clone(), read_optional(&hooks_path)?, hooks);
-    for (path, bridge) in files.into_iter().zip(&with_bridge) {
+    let mut profiles = Vec::with_capacity(files.len());
+    for path in files {
         let before = read_optional(&path)?.unwrap_or_default();
         is_a_plain_list(&path, &before)?;
-        let after = with_block(&before, fuli_bin, bridge.then_some(hooks_name.as_str()));
+        let bridge = path
+            .parent()
+            .map_or(Bridge::Missing, |dir| bridge_of(dir, &before));
+        profiles.push((path, before, bridge));
+    }
+    let has = |kind: Bridge| profiles.iter().any(|(_, _, bridge)| *bridge == kind);
+    let hooks_path = hooks_file::path(home);
+    let hooks_name = normalize_bin(&hooks_path.display().to_string());
+    // The hooks file first, so a profile never names a file that is not there yet. With no
+    // profile running it through FULI's entry, an earlier one is taken away.
+    let hooks = has(Bridge::Fulis).then(|| hooks_file::content(fuli_bin));
+    plan.change_file(hooks_path.clone(), read_optional(&hooks_path)?, hooks);
+    let (missing, their_own) = (has(Bridge::Missing), has(Bridge::TheirOwn));
+    for (path, before, bridge) in profiles {
+        let ours = (bridge == Bridge::Fulis).then_some(hooks_name.as_str());
+        let after = with_block(&before, fuli_bin, ours);
         plan.change_file(path, Some(before), Some(after));
     }
     if !plan.files.is_empty() {
         plan.notes.push(SetupNote::RestartDsh);
     }
-    if with_bridge.contains(&false) {
+    if missing {
         plan.notes.push(SetupNote::DshHookBridgeMissing);
     }
+    if their_own {
+        plan.notes.push(SetupNote::DshHookBridgeTheirOwn);
+    }
     Ok(plan)
+}
+
+/// Whether DSH records turns through FULI's hooks right now: FULI's hooks file is there and
+/// at least one profile loads the bridge from FULI's block. When it does not, the note
+/// says why, if the person can do something about it: no profile has the bridge, or every
+/// profile that has it loads it with a hooks file of the person's own. A DSH FULI was not
+/// set up in yet gets no note here; its connection says so.
+pub fn hooks_state(home: &Path) -> HooksState {
+    let profiles: Vec<(PathBuf, String)> = patch_files(home)
+        .into_iter()
+        .map(|path| {
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            (path, text)
+        })
+        .collect();
+    let running = hooks_file::path(home).is_file()
+        && profiles
+            .iter()
+            .any(|(_, text)| block_loads_the_bridge(text));
+    if running || profiles.is_empty() {
+        return HooksState {
+            running,
+            note: None,
+        };
+    }
+    let bridges: Vec<Bridge> = profiles
+        .iter()
+        .map(|(path, text)| {
+            path.parent()
+                .map_or(Bridge::Missing, |dir| bridge_of(dir, text))
+        })
+        .collect();
+    let note = if bridges.iter().all(|b| *b == Bridge::Missing) {
+        Some(SetupNote::DshHookBridgeMissing)
+    } else if !bridges.contains(&Bridge::Fulis) {
+        Some(SetupNote::DshHookBridgeTheirOwn)
+    } else {
+        None
+    };
+    HooksState { running, note }
 }
 
 pub fn uninstall_plan(home: &Path) -> Result<SetupPlan, ClientError> {
@@ -494,6 +590,139 @@ mod tests {
                 .contains("fuli-next-hooks")
         );
         assert!(install_plan(h, "/opt/fuli").unwrap().is_noop());
+    }
+
+    const THEIR_BRIDGE: &str = "- insert:\n\
+        \x20   - id: my-hooks\n\
+        \x20     name: '@deepseek-ai/dsh-hooks-claude-code'\n\
+        \x20     config:\n\
+        \x20       configPath: /home/me/my-hooks.json\n";
+
+    #[test]
+    fn a_profile_that_loads_the_bridge_itself_gets_no_second_entry() {
+        let home = TempDir::new("dsh-their-bridge");
+        let h = home.path();
+        let theirs = profile(h, "web", THEIR_BRIDGE);
+        install_bridge(h, "web");
+
+        // Only that profile: FULI's tools go in, the bridge entry and hooks file do not.
+        let plan = install_plan(h, "/opt/fuli").unwrap();
+        assert_eq!(
+            plan.notes,
+            [SetupNote::RestartDsh, SetupNote::DshHookBridgeTheirOwn]
+        );
+        apply(&plan, &FakeRunner::default()).unwrap();
+        let now = fs::read_to_string(&theirs).unwrap();
+        assert!(now.starts_with(THEIR_BRIDGE));
+        assert!(now.contains("@deepseek-ai/dsh-mcp-client"));
+        assert!(!now.contains("fuli-next-hooks"), "{now}");
+        assert_eq!(now.matches("dsh-hooks-claude-code").count(), 1);
+        assert!(!hooks_file::path(h).exists());
+        assert_eq!(
+            hooks_state(h),
+            HooksState {
+                running: false,
+                note: Some(SetupNote::DshHookBridgeTheirOwn)
+            }
+        );
+
+        // A second profile with the bridge and no entry of its own still gets FULI's hooks.
+        let other = profile(h, "headless", "- id: x\n");
+        install_bridge(h, "headless");
+        let plan = install_plan(h, "/opt/fuli").unwrap();
+        assert_eq!(
+            plan.notes,
+            [SetupNote::RestartDsh, SetupNote::DshHookBridgeTheirOwn]
+        );
+        apply(&plan, &FakeRunner::default()).unwrap();
+        assert!(hooks_file::path(h).is_file());
+        assert!(
+            fs::read_to_string(&other)
+                .unwrap()
+                .contains("- id: fuli-next-hooks")
+        );
+        assert!(
+            !fs::read_to_string(&theirs)
+                .unwrap()
+                .contains("fuli-next-hooks")
+        );
+        assert!(hooks_state(h).running);
+
+        // Removal gives both files back as they were.
+        apply(&uninstall_plan(h).unwrap(), &FakeRunner::default()).unwrap();
+        assert_eq!(fs::read_to_string(&theirs).unwrap(), THEIR_BRIDGE);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "- id: x\n");
+    }
+
+    #[test]
+    fn only_the_persons_own_entry_for_the_bridge_package_counts_as_theirs() {
+        for theirs in [
+            THEIR_BRIDGE.to_string(),
+            "- name: \"@deepseek-ai/dsh-hooks-claude-code\"\r\n".into(),
+            "- id: a\n  name: '@deepseek-ai/dsh-hooks-claude-code' # mine\n".into(),
+        ] {
+            assert!(lists_the_bridge_itself(&theirs), "{theirs:?}");
+        }
+        for not_theirs in [
+            "# name: '@deepseek-ai/dsh-hooks-claude-code'\n".to_string(),
+            "- name: '@deepseek-ai/dsh-hooks-claude-code-extra'\n".into(),
+            "- name: '@deepseek-ai/dsh-mcp-client'\n".into(),
+            // FULI's own block is not the person's entry.
+            with_block("- id: a\n", "/opt/fuli", Some("/h/fuli-next-hooks.json")),
+        ] {
+            assert!(!lists_the_bridge_itself(&not_theirs), "{not_theirs:?}");
+        }
+    }
+
+    #[test]
+    fn dsh_records_turns_only_with_fulis_hooks_file_and_bridge_entry_in_place() {
+        let home = TempDir::new("dsh-hooks-state");
+        let h = home.path();
+        assert_eq!(
+            hooks_state(h),
+            HooksState {
+                running: false,
+                note: None
+            }
+        );
+        profile(h, "web", "- id: a\n");
+        apply(
+            &install_plan(h, "/opt/fuli").unwrap(),
+            &FakeRunner::default(),
+        )
+        .unwrap();
+        // No profile has the bridge anywhere: that is what the person can fix.
+        assert_eq!(
+            hooks_state(h),
+            HooksState {
+                running: false,
+                note: Some(SetupNote::DshHookBridgeMissing)
+            }
+        );
+        // The bridge installed but setup not run again: not running, and no note here.
+        install_bridge(h, "web");
+        assert_eq!(
+            hooks_state(h),
+            HooksState {
+                running: false,
+                note: None
+            }
+        );
+        apply(
+            &install_plan(h, "/opt/fuli").unwrap(),
+            &FakeRunner::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            hooks_state(h),
+            HooksState {
+                running: true,
+                note: None
+            }
+        );
+        // The hooks file gone: the entry alone records nothing.
+        fs::remove_file(hooks_file::path(h)).unwrap();
+        assert!(!hooks_state(h).running);
     }
 
     #[test]

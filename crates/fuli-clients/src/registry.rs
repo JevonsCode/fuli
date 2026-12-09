@@ -10,7 +10,7 @@ use crate::hook_event::HookEvent;
 use crate::live::ProviderAdapter;
 use crate::one_shot::OneShot;
 use crate::process::resolve_cli_binary;
-use crate::setup_plan::SetupPlan;
+use crate::setup_plan::{HooksState, SetupPlan};
 use crate::{ClientError, antigravity, claude_code, codex, cursor, dsh, kiro, opencode, pi};
 
 /// Installs and removes FULI's hooks and MCP entry in a client's own config.
@@ -19,6 +19,11 @@ pub trait ClientSetup: Sync {
     fn install_plan(&self, home: &Path, fuli_bin: &str) -> Result<SetupPlan, ClientError>;
     /// What removing FULI's entries would change; other entries are never touched.
     fn uninstall_plan(&self, home: &Path) -> Result<SetupPlan, ClientError>;
+    /// Whether FULI's hooks run in this client now. Most clients run them whenever FULI's
+    /// files are in place; a client that needs more than that says so.
+    fn hooks_state(&self, _home: &Path) -> HooksState {
+        HooksState::WITH_THE_CONNECTION
+    }
 }
 
 /// Reads a client's hook payloads and writes what FULI adds back.

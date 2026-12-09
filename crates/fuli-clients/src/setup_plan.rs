@@ -90,6 +90,27 @@ pub enum SetupNote {
     /// A DSH profile does not have DeepSeek's hook bridge (`@deepseek-ai/dsh-hooks-claude-code`)
     /// installed, so FULI's tools work there but its conversations are not recorded.
     DshHookBridgeMissing,
+    /// A DSH profile already loads DeepSeek's hook bridge from the person's own entry, with
+    /// a hooks file of their own. FULI does not add a second entry for the same package
+    /// there, so its tools work but its hooks do not run in that profile.
+    DshHookBridgeTheirOwn,
+}
+
+/// Whether the hooks FULI set up in a client run right now, read from the client's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HooksState {
+    pub running: bool,
+    /// Why they do not run, when the person can do something about it.
+    pub note: Option<SetupNote>,
+}
+
+impl HooksState {
+    /// For a client whose hooks run whenever FULI's files are in place: the connection
+    /// alone tells whether they are.
+    pub const WITH_THE_CONNECTION: Self = Self {
+        running: true,
+        note: None,
+    };
 }
 
 impl SetupNote {
