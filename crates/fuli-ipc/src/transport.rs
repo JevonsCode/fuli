@@ -58,6 +58,21 @@ pub fn unix_socket_path(endpoint: &str) -> std::path::PathBuf {
     base.join(format!("{safe}.sock"))
 }
 
+/// The pipe's options. On Windows it also admits sandboxed hooks of the same logon session
+/// (see [`crate::pipe_access`]); if that cannot be worked out, the default access stands.
+fn listener_options(name: Name<'static>) -> ListenerOptions<'static> {
+    let options = ListenerOptions::new().name(name);
+    #[cfg(windows)]
+    {
+        use interprocess::os::windows::local_socket::ListenerOptionsExt;
+        match crate::pipe_access::same_login_descriptor() {
+            Ok(sd) => return options.security_descriptor(sd),
+            Err(e) => eprintln!("fuli: the pipe keeps its default access: {e}"),
+        }
+    }
+    options
+}
+
 pub fn bind_listener(endpoint: &str) -> io::Result<Listener> {
     if !GenericNamespaced::is_supported() {
         let path = unix_socket_path(endpoint);
@@ -66,15 +81,12 @@ pub fn bind_listener(endpoint: &str) -> io::Result<Listener> {
         }
     }
     let name = socket_name(endpoint)?;
-    match ListenerOptions::new().name(name.clone()).create_sync() {
+    match listener_options(name.clone()).create_sync() {
         // On macOS the namespaced socket is a file in /tmp that outlives a crashed or killed
         // daemon. Take it over only if nothing answers on it, so a live daemon is never
         // pushed aside.
         Err(err) if err.kind() == io::ErrorKind::AddrInUse && !endpoint_answers(endpoint) => {
-            ListenerOptions::new()
-                .name(name)
-                .try_overwrite(true)
-                .create_sync()
+            listener_options(name).try_overwrite(true).create_sync()
         }
         other => other,
     }

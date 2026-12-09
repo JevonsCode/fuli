@@ -122,6 +122,12 @@ fn deliver(
             debug(ctx, err, &format!("service too slow: {e}"));
             keep_for_later(ctx, &request, err)
         }
+        // The service is running but this caller may not open its pipe (a client's sandbox,
+        // say). Starting another one from here would only give it the sandbox's limits.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            debug(ctx, err, &format!("service refused this caller: {e}"));
+            keep_for_later(ctx, &request, err)
+        }
         Err(e) => {
             debug(ctx, err, &format!("service not reached: {e}"));
             let outcome = keep_for_later(ctx, &request, err);

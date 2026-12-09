@@ -6,6 +6,8 @@ pub mod spool;
 pub mod tools;
 pub mod transport;
 
+#[cfg(windows)]
+mod pipe_access;
 pub use interprocess::local_socket::Listener;
 pub use interprocess::local_socket::traits::ListenerExt;
 pub use protocol::{
