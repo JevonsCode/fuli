@@ -43,7 +43,7 @@ const KEEP_WHOLE: [&str; 7] = [
     "folder",
     "rules",
 ];
-const CUT_NOTE: &str = "Cut to size: fuli_manage habit.list shows every habit and rule in full (a rule given by name only too), bot.list every bot, fuli_board list the rest of the work and its steps.";
+const CUT_NOTE: &str = "Cut to size: fuli_manage habit.list shows every habit and rule in full (a rule given by name only too), bot.list every bot, fuli_board list with `full` the rest of the work and its steps.";
 
 /// Keeps the answer under [`MAX_START_BYTES`], counting the notes that say it was cut.
 /// The row being picked up is clipped first; then every other long text is clipped; then
@@ -122,7 +122,7 @@ impl ResumeCut {
         row.insert(
             "cut".into(),
             json!(format!(
-                "Clipped to size:{left_out} fuli_board list with `full` shows this row whole."
+                "Clipped to size:{left_out} fuli_board list with `work_item_id` set to this id and `full` shows the row whole."
             )),
         );
     }

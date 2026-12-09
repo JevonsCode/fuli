@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 
 use fuli_domain::{
-    Bot, Call, Habit, Knowledge, Message, Project, Proposal, TidyRun, WorkItem, Workflow,
+    Bot, Call, Checkpoint, Habit, Knowledge, Message, Project, Proposal, TidyRun, WorkItem,
+    Workflow,
 };
 
 use crate::calls::clip_chars;
@@ -66,12 +67,25 @@ pub fn board_line(w: &WorkItem, bot_name: Option<&str>) -> Value {
     line
 }
 
-/// A board row with its whole state and its next steps, for the person's window.
-pub fn work_in_full(w: &WorkItem) -> Value {
+/// A board row whole: its state, its next steps and where it was last left, everything
+/// `fuli_start` gives of a row it picks up, so a handoff clipped there can be read here.
+pub fn work_in_full(w: &WorkItem, last: Option<&Checkpoint>) -> Value {
     let mut row = work(w);
     row["state"] = json!(w.state);
     row["next_steps"] = json!(w.next_steps);
+    row["last_checkpoint"] = json!(last.map(checkpoint));
     row
+}
+
+/// Where a board row was last left, whole.
+pub fn checkpoint(c: &Checkpoint) -> Value {
+    json!({
+        "state": c.state,
+        "next_steps": c.next_steps,
+        "decisions": c.decisions,
+        "by": c.client_id,
+        "at": c.created_at,
+    })
 }
 
 pub fn knowledge(k: &Knowledge) -> Value {

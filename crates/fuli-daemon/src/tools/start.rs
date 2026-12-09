@@ -336,13 +336,7 @@ fn resume(
         "state": row.state,
         "next_steps": row.next_steps,
         "needs_decision": row.needs_decision,
-        "last_checkpoint": last.map(|c| json!({
-            "state": c.state,
-            "next_steps": c.next_steps,
-            "decisions": c.decisions,
-            "by": c.client_id,
-            "at": c.created_at,
-        })),
+        "last_checkpoint": last.as_ref().map(rows::checkpoint),
     }))
 }
 
@@ -778,6 +772,92 @@ mod tests {
             "{note}"
         );
         assert!(data["you"]["duty"].as_str().unwrap().chars().count() <= 160);
+    }
+
+    #[test]
+    fn a_clipped_handoff_points_at_a_read_that_shows_everything_left_out() {
+        use fuli_domain::{DecisionRecord, WorkStatus};
+        use fuli_ipc::tools::TOOL_BOARD;
+        use fuli_store::WorkItemUpdate;
+
+        let app = app("start-resume-pointer");
+        let (project_id, bot_id) = shop_with_mira(&app);
+        let long = "写了很长的交接说明，".repeat(200);
+        let steps: Vec<String> = (0..9).map(|n| format!("step {n}")).collect();
+        let row_id = {
+            let store = app.store();
+            let row = store
+                .create_work_item(&project_id, Some(&bot_id), "Checkout page", &long)
+                .unwrap();
+            store
+                .add_checkpoint(&CheckpointInput {
+                    work_item_id: row.id.clone(),
+                    goal: "Checkout page".into(),
+                    state: long.clone(),
+                    next_steps: steps.clone(),
+                    decisions: (0..9)
+                        .map(|n| DecisionRecord {
+                            decision: format!("decided {n}"),
+                            reason: String::new(),
+                        })
+                        .collect(),
+                    client_id: "claude-code".into(),
+                    session_id: "old".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            // Done rows are left off the plain list; the pointer still has to reach this one.
+            store
+                .update_work_item(
+                    &row.id,
+                    &WorkItemUpdate {
+                        status: Some(WorkStatus::Done),
+                        next_steps: Some(steps.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            row.id
+        };
+        let data = bot_call(&app, TOOL_START, json!({"work_item_id": row_id})).unwrap();
+        let resume = &data["resume"];
+        let note = resume["cut"].as_str().unwrap();
+        let left_out: usize = note
+            .split_whitespace()
+            .find_map(|w| w.parse().ok())
+            .expect("the note counts what was left out");
+        let given = ["next_steps"]
+            .iter()
+            .map(|f| resume[f].as_array().unwrap().len())
+            .sum::<usize>()
+            + ["next_steps", "decisions"]
+                .iter()
+                .map(|f| resume["last_checkpoint"][f].as_array().unwrap().len())
+                .sum::<usize>();
+        assert!(
+            note.contains("work_item_id") && note.contains("`full`"),
+            "{note}"
+        );
+
+        // The read the note names shows the row whole, and every item left out.
+        let whole = bot_call(
+            &app,
+            TOOL_BOARD,
+            json!({"action": "list", "work_item_id": row_id, "full": true}),
+        )
+        .unwrap();
+        let rows = whole["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["id"], row_id.as_str());
+        assert_eq!(row["state"], long.as_str());
+        assert_eq!(row["next_steps"], json!(steps));
+        let last = &row["last_checkpoint"];
+        assert_eq!(last["state"], long.as_str());
+        assert_eq!(last["next_steps"], json!(steps));
+        assert_eq!(last["decisions"].as_array().unwrap().len(), 9);
+        assert_eq!(last["decisions"][8]["decision"], "decided 8");
+        assert_eq!(given + left_out, 27, "the count is what the read adds");
     }
 
     #[test]
