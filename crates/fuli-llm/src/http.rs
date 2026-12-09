@@ -24,42 +24,6 @@ pub(crate) enum Exchange {
     Rejected(String),
 }
 
-/// The error for a refused request, by what the endpoint (or a client) said. A prompt
-/// that is too long is this batch's fault, so a smaller batch may pass. Any other refusal
-/// comes back for every batch (a model name the endpoint does not know, a format it does
-/// not take, a used-up quota), so the source cannot be used as it is set.
-pub fn refused(what: &str, said: &str) -> LlmError {
-    let text = if said.is_empty() {
-        what.to_string()
-    } else {
-        format!("{what}: {said}")
-    };
-    if looks_too_long(said) {
-        LlmError::Http {
-            status: 413,
-            body_snippet: text,
-        }
-    } else {
-        LlmError::Unavailable(text)
-    }
-}
-
-/// Whether a refusal says the prompt did not fit.
-fn looks_too_long(said: &str) -> bool {
-    let said = said.to_lowercase();
-    [
-        "context_length",
-        "context length",
-        "context window",
-        "maximum context",
-        "too long",
-        "too many tokens",
-        "too large",
-    ]
-    .iter()
-    .any(|sign| said.contains(sign))
-}
-
 /// Where one request goes and what it carries besides its body.
 pub(crate) struct JsonPost<'a> {
     pub url: String,

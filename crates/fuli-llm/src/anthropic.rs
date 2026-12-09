@@ -6,8 +6,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::extract::extract_json;
-use crate::http::{Exchange, JsonPost, agent, redact, refused};
+use crate::http::{Exchange, JsonPost, agent, redact};
 use crate::port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
+use crate::refusal::refused;
 
 /// The format version every `messages` endpoint accepts.
 const API_VERSION: &str = "2023-06-01";
@@ -274,7 +275,7 @@ mod tests {
                 retry_after_secs: Some(7)
             }
         );
-        assert!(matches!(errors[2], LlmError::Unavailable(_)));
+        assert!(matches!(errors[2], LlmError::Http { status: 400, .. }));
         assert!(matches!(errors[3], LlmError::Http { status: 500, .. }));
         assert!(matches!(errors[4], LlmError::BadOutput(_)));
         for error in errors {

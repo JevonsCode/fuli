@@ -19,20 +19,19 @@ pub fn is_permanent(error: &LlmError) -> bool {
     matches!(error, LlmError::Auth)
 }
 
-/// True when the trouble is the model source itself (credentials, a rate limit, the
-/// network, a service that is down or slow, a request it refuses whatever it carries), so
-/// asking it again for any other batch would fail too. False only when an answer came but
-/// could not be used, or the endpoint refused this batch as too large: a smaller batch
-/// may pass.
+/// True when the trouble is the model source itself (credentials, a login, a quota, a rate
+/// limit, the network, a server error), so asking it again for any other batch would fail
+/// too. False when the trouble may be this one batch: an answer that could not be used, a
+/// call that ran too long, or a request the endpoint refused (400, 413, 422): a smaller
+/// batch may pass.
 pub fn is_source_trouble(error: &LlmError) -> bool {
     match error {
         LlmError::Auth
         | LlmError::RateLimited { .. }
         | LlmError::Network(_)
-        | LlmError::Unavailable(_)
-        | LlmError::Timeout => true,
+        | LlmError::Unavailable(_) => true,
         LlmError::Http { status, .. } => !matches!(status, 400 | 413 | 422),
-        LlmError::BadOutput(_) => false,
+        LlmError::BadOutput(_) | LlmError::Timeout => false,
     }
 }
 
@@ -88,8 +87,8 @@ mod tests {
         assert!(!is_source_trouble(&http(413)));
         assert!(!is_source_trouble(&LlmError::BadOutput("x".into())));
         assert!(
-            is_source_trouble(&LlmError::Timeout),
-            "a source too slow for one batch is too slow for the next"
+            !is_source_trouble(&LlmError::Timeout),
+            "a big batch may take too long where a small one does not"
         );
     }
 

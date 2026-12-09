@@ -7,8 +7,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::extract::extract_json;
-use crate::http::{Exchange, JsonPost, REDACTED, agent, redact, refused};
+use crate::http::{Exchange, JsonPost, REDACTED, agent, redact};
 use crate::port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
+use crate::refusal::refused;
 
 /// The schema name sent with `response_format: json_schema`.
 const SCHEMA_NAME: &str = "decisions";
@@ -131,7 +132,7 @@ impl DecisionModel for OpenAiCompatible {
 
     /// Asks with strict structured outputs first. When the endpoint rejects
     /// that shape (400/422), asks once more in plain JSON mode. When it refuses that too,
-    /// the source is unusable as set, unless it said the prompt was too long.
+    /// what it said decides whose trouble it is (see [`refused`]).
     fn decide(&self, req: &DecisionRequest) -> Result<DecisionResponse, LlmError> {
         if self.base_url.trim().is_empty() || self.model.trim().is_empty() {
             return Err(LlmError::Unavailable(
@@ -264,17 +265,20 @@ mod tests {
     }
 
     #[test]
-    fn rejecting_both_request_shapes_makes_the_source_unusable_after_two_attempts() {
+    fn rejecting_both_request_shapes_is_a_400_after_two_attempts() {
         let server = MockServer::start(vec![
             Canned::json(400, "{}"),
             Canned::json(400, r#"{"error": "model 'gpt-typo' does not exist"}"#),
         ]);
         let error = model(&server.base_url, "").decide(&request()).unwrap_err();
-        let LlmError::Unavailable(why) = &error else {
+        let LlmError::Http {
+            status: 400,
+            body_snippet: why,
+        } = &error
+        else {
             panic!("{error:?}");
         };
         assert!(why.contains("gpt-typo"), "{why}");
-        assert!(crate::is_source_trouble(&error));
         assert_eq!(server.requests().len(), 2);
     }
 

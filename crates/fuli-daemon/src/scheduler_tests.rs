@@ -310,6 +310,41 @@ fn a_source_that_answers_with_a_web_page_costs_one_try_a_round_and_skips_nothing
 }
 
 #[test]
+fn a_source_too_slow_for_big_batches_still_tidies_everything_in_smaller_ones() {
+    let store = Store::open_in_memory().unwrap();
+    let shop = store.create_project("Shop", "").unwrap();
+    for n in 0..8 {
+        record_turn(&store, &shop.id, n);
+    }
+    store
+        .set_setting(settings::TIDY_MAX_TURNS_PER_RUN, "8")
+        .unwrap();
+    let (slow, asked) = scripted(|_, turns| {
+        if turns > 2 {
+            Err(LlmError::Timeout)
+        } else {
+            Ok(())
+        }
+    });
+    let first = tidy_due(&store, &slow, true).unwrap();
+    assert_eq!(failed(&first), 1);
+    assert!(
+        backing_off(&store),
+        "nothing answered, so the source is waited for"
+    );
+    for _ in 0..20 {
+        if waiting_total(&store) == 0 {
+            break;
+        }
+        end_the_wait(&store);
+        tidy_due(&store, &slow, true).unwrap();
+    }
+    assert_eq!(waiting_total(&store), 0, "every turn was read in the end");
+    assert_eq!(skipped_turns(&store), 0, "and none was given up on");
+    assert_eq!(sizes(&asked, "Shop")[..3], [8, 4, 2], "batches shrink");
+}
+
+#[test]
 fn a_single_bad_turn_on_a_working_source_is_skipped_after_the_tries() {
     let store = Store::open_in_memory().unwrap();
     let broken = store.create_project("Broken", "").unwrap();
@@ -419,6 +454,48 @@ fn an_answer_from_before_the_failures_began_does_not_let_a_turn_be_skipped() {
         store.episodes_waiting(Some(&broken.id), 10).unwrap().len(),
         3
     );
+}
+
+#[test]
+fn a_batch_the_endpoint_filters_is_halved_and_the_others_are_still_tidied() {
+    let store = Store::open_in_memory().unwrap();
+    let broken = store.create_project("Broken", "").unwrap();
+    let fine = store.create_project("Fine", "").unwrap();
+    for n in 0..4 {
+        record_turn(&store, &broken.id, n);
+    }
+    store
+        .set_setting(settings::TIDY_MAX_TURNS_PER_RUN, "4")
+        .unwrap();
+    let filtered = fuli_llm::refused(
+        "the endpoint rejected the request",
+        "The response was filtered due to the prompt triggering content management policy",
+    );
+    assert!(!fuli_llm::is_source_trouble(&filtered));
+    let (picky, asked) = scripted(move |project, _| {
+        if project == "Broken" {
+            Err(filtered.clone())
+        } else {
+            Ok(())
+        }
+    });
+
+    tidy_due(&store, &picky, true).unwrap();
+    let until = settings::text(&store, settings::TIDY_BACKOFF_UNTIL).unwrap();
+    let until = chrono::DateTime::parse_from_rfc3339(&until).unwrap();
+    assert!(
+        until < Utc::now() + chrono::Duration::hours(1),
+        "a short wait, not one that lasts until the settings change"
+    );
+
+    end_the_wait(&store);
+    record_turn(&store, &fine.id, 9);
+    let second = tidy_due(&store, &picky, true).unwrap();
+    assert_eq!(second.len(), 2);
+    assert!(matches!(second[0].outcome, BatchOutcome::Ran { .. }));
+    assert!(matches!(second[1].outcome, BatchOutcome::Failed(_)));
+    assert!(!backing_off(&store), "the filtered batch stops nothing");
+    assert_eq!(sizes(&asked, "Broken"), vec![4, 2], "the batch is halved");
 }
 
 #[test]
