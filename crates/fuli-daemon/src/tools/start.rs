@@ -8,11 +8,15 @@ use fuli_domain::{
 use fuli_search::{RecallRequest, recall};
 use fuli_store::Store;
 
-use super::start_size::fit;
+use super::start_size::{count_left_out, fit};
 use super::{Env, Outcome, ToolError, ToolResult, args, rows};
 use crate::calls::clip_chars;
 
 const MAX_HABITS: usize = 12;
+/// Keys of habits in conflict, and names of the bots that could be this session, given at
+/// most; the rest are counted. Each is given whole, so the lists stay short instead.
+const MAX_IN_CONFLICT: usize = 8;
+const MAX_BOTS_HERE: usize = 8;
 const MAX_WORK_ROWS: usize = 5;
 const MAX_NOTES: usize = 5;
 const MAX_OWNERS: usize = 8;
@@ -93,37 +97,34 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             json!("This folder is in no FULI project, so only global memory applies. If you work in a project's folder, call fuli_start again with `folder`; otherwise the person can add this one to a project."),
         );
     }
-    if habits.preferences.len() > MAX_HABITS {
-        extra.insert(
-            "more_habits".into(),
-            json!(format!(
-                "{} more: fuli_manage habit.list",
-                habits.preferences.len() - MAX_HABITS
-            )),
-        );
-    }
+    count_left_out(
+        extra,
+        "habits",
+        habits.preferences.len().saturating_sub(MAX_HABITS),
+    );
     if !habits.conflicts.is_empty() {
         // Two habits that disagree are the person's to settle; the bot is told, not asked to pick.
+        let keys = habits.conflicts.iter().map(|c| c.key.as_str());
         extra.insert(
             "habits_in_conflict".into(),
-            json!(
-                habits
-                    .conflicts
-                    .iter()
-                    .map(|c| c.key.as_str())
-                    .collect::<Vec<_>>()
-            ),
+            json!(keys.take(MAX_IN_CONFLICT).collect::<Vec<_>>()),
+        );
+        count_left_out(
+            extra,
+            "habits_in_conflict",
+            habits.conflicts.len().saturating_sub(MAX_IN_CONFLICT),
         );
     }
     if bot.is_none() && !ctx.bot_candidates.is_empty() {
+        let names = ctx.bot_candidates.iter().map(|b| b.name.as_str());
         extra.insert(
             "bots_here".into(),
-            json!(
-                ctx.bot_candidates
-                    .iter()
-                    .map(|b| b.name.as_str())
-                    .collect::<Vec<_>>()
-            ),
+            json!(names.take(MAX_BOTS_HERE).collect::<Vec<_>>()),
+        );
+        count_left_out(
+            extra,
+            "bots_here",
+            ctx.bot_candidates.len().saturating_sub(MAX_BOTS_HERE),
         );
     }
 
@@ -858,6 +859,67 @@ mod tests {
         assert_eq!(last["decisions"].as_array().unwrap().len(), 9);
         assert_eq!(last["decisions"][8]["decision"], "decided 8");
         assert_eq!(given + left_out, 27, "the count is what the read adds");
+    }
+
+    #[test]
+    fn long_lists_of_bots_and_habits_in_conflict_are_capped_counted_and_given_whole() {
+        use fuli_domain::{BotRole, DirKind};
+
+        let app = app("start-capped-lists");
+        let long_name = format!("Barista {}", "x".repeat(300));
+        {
+            let store = app.store();
+            let cafe = store.create_project("Cafe", "").unwrap();
+            store
+                .add_project_dir(&cafe.id, DirKind::DirPath, "/work/cafe", "")
+                .unwrap();
+            // Twelve bots and no lead: the session could be any of them.
+            for n in 0..12 {
+                let name = match n {
+                    0 => long_name.clone(),
+                    n => format!("bot {n:02}"),
+                };
+                let bot = store.create_bot(&name, "", "en", None).unwrap();
+                store
+                    .join_project(&bot.id, &cafe.id, BotRole::Member)
+                    .unwrap();
+            }
+            // Ten keys, each worded two ways in the same range.
+            for n in 0..10 {
+                for wording in ["short", "long"] {
+                    store
+                        .save_habit(&HabitInput {
+                            key: format!("reply.{n:02}"),
+                            content: format!("{wording} answers"),
+                            ..Default::default()
+                        })
+                        .unwrap();
+                }
+            }
+        }
+        let data = call_as(
+            &app,
+            "mcp",
+            "codex",
+            Some("s1"),
+            "/work/cafe",
+            TOOL_START,
+            json!({"task": "x"}),
+        )
+        .unwrap();
+        let bots = data["bots_here"].as_array().unwrap();
+        assert_eq!(bots.len(), 8);
+        assert!(
+            bots.iter().any(|b| *b == long_name.as_str()),
+            "a name is never clipped"
+        );
+        assert_eq!(data["more_bots"], "4 more: fuli_manage bot.list");
+        assert_eq!(data["habits_in_conflict"].as_array().unwrap().len(), 8);
+        assert_eq!(data["more_in_conflict"], "2 more: fuli_manage habit.list");
+        assert!(
+            data.get("cut").is_none(),
+            "short lists fit without trimming"
+        );
     }
 
     #[test]

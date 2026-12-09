@@ -1,9 +1,10 @@
 //! Keeping `fuli_start`'s answer small: every task pays for it once. Nothing is cut while
 //! the whole fits. When it does not, the board row being picked up is clipped first (its
-//! long texts and lists, saying how much was left out), then any other long text, then
-//! lists lose their last rows; the person's hard rules go last, and only down to their names.
+//! long texts and lists, saying how much was left out), then any other long text (never an
+//! id, a habit key or a bot name: a bot passes those back as written), then lists lose
+//! their last rows; the person's hard rules go last, and only down to their names.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::rows;
 
@@ -32,16 +33,38 @@ const TRIM_ORDER: [&str; 11] = [
     "/bots_here",
     "/habits_in_conflict",
 ];
-/// Fields whose text is never clipped: FULI's own notes, the folder the bot named, and the
-/// hard rules, which are already clipped and later given by name only.
-const KEEP_WHOLE: [&str; 7] = [
+/// Fields whose text is never clipped: FULI's own notes, the folder the bot named, the
+/// hard rules, which are already clipped and later given by name only, and what a bot
+/// passes back as written (ids, habit keys, bot names). A list of those loses whole
+/// entries instead, counted where it says how many were left out.
+const KEEP_WHOLE: [&str; 16] = [
     "cut",
     "project_hint",
     "owned_note",
     "related_note",
     "more_habits",
+    "more_in_conflict",
+    "more_bots",
     "folder",
     "rules",
+    "id",
+    "key",
+    "name",
+    "bot",
+    "episode",
+    "habits_in_conflict",
+    "bots_here",
+];
+/// Lists that count the entries they leave out, in a field of their own: the list, that
+/// field, and where all of them can be read.
+const COUNTED: [(&str, &str, &str); 3] = [
+    ("habits", "more_habits", "fuli_manage habit.list"),
+    (
+        "habits_in_conflict",
+        "more_in_conflict",
+        "fuli_manage habit.list",
+    ),
+    ("bots_here", "more_bots", "fuli_manage bot.list"),
 ];
 const CUT_NOTE: &str = "Cut to size: fuli_manage habit.list shows every habit and rule in full (a rule given by name only too), bot.list every bot, fuli_board list with `full` the rest of the work and its steps.";
 
@@ -61,12 +84,34 @@ pub fn fit(data: &mut Value, rule_names: &[String]) {
                     if field.starts_with("/resume/") {
                         resume.left_out += 1;
                         resume.note(data);
+                    } else if let Some(fields) = data.as_object_mut() {
+                        count_left_out(fields, &field[1..], 1);
                     }
                 }
             }
             names_for_rules(data, rule_names);
         }
     }
+}
+
+/// Adds `n` to the count of entries left out of the list `list` (a field of the answer),
+/// for the lists in [`COUNTED`]; others are covered by the answer's own cut note.
+pub fn count_left_out(fields: &mut Map<String, Value>, list: &str, n: usize) {
+    let Some((_, field, read)) = COUNTED.iter().find(|(name, _, _)| *name == list) else {
+        return;
+    };
+    if n == 0 {
+        return;
+    }
+    let before = fields
+        .get(*field)
+        .and_then(Value::as_str)
+        .and_then(|text| text.split(' ').next()?.parse::<usize>().ok())
+        .unwrap_or(0);
+    fields.insert(
+        field.to_string(),
+        json!(format!("{} more: {read}", before + n)),
+    );
 }
 
 fn over(data: &Value) -> bool {
@@ -280,12 +325,15 @@ mod tests {
         let mut data = answer(0, 3);
         data["resume"] = resume(2, "short");
         data["resume"]["title"] = json!("标题".repeat(5000));
-        data["habits_in_conflict"] = json!(
-            (0..400)
-                .map(|n| format!("reply.{n}.{}", "k".repeat(300)))
-                .collect::<Vec<_>>()
-        );
-        data["bots_here"] = json!(vec!["b".repeat(400); 50]);
+        // Built as fuli_start builds them: a few long keys and names, the rest counted.
+        let keys: Vec<String> = (0..8)
+            .map(|n| format!("reply.{n}.{}", "k".repeat(300)))
+            .collect();
+        let bots: Vec<String> = (0..8).map(|n| format!("{n}{}", "b".repeat(400))).collect();
+        data["habits_in_conflict"] = json!(keys);
+        data["more_in_conflict"] = json!("392 more: fuli_manage habit.list");
+        data["bots_here"] = json!(bots);
+        data["more_bots"] = json!("42 more: fuli_manage bot.list");
         fit(&mut data, &names(3));
         assert!(data.to_string().len() <= MAX_START_BYTES);
         assert!(data["resume"]["title"].as_str().unwrap().chars().count() <= rows::PREVIEW_CHARS);
@@ -300,13 +348,76 @@ mod tests {
             !conflicts.is_empty(),
             "conflicts are the last list to give way"
         );
-        assert!(
-            conflicts
-                .iter()
-                .all(|c| c.as_str().unwrap().chars().count() <= rows::PREVIEW_CHARS)
+        // A key a bot passes back is never clipped: whole entries go, and are counted.
+        assert_eq!(
+            conflicts[..],
+            json!(keys).as_array().unwrap()[..conflicts.len()]
         );
-        assert!(data["bots_here"].as_array().unwrap().is_empty());
+        assert_eq!(
+            data["more_in_conflict"],
+            format!("{} more: fuli_manage habit.list", 400 - conflicts.len())
+        );
+        let bots_left = data["bots_here"].as_array().unwrap();
+        assert!(bots_left.len() < 8, "some bots gave way");
+        assert_eq!(
+            bots_left[..],
+            json!(bots).as_array().unwrap()[..bots_left.len()]
+        );
+        assert_eq!(
+            data["more_bots"],
+            format!("{} more: fuli_manage bot.list", 50 - bots_left.len())
+        );
         assert!(data["rules"][0].as_str().unwrap().starts_with("0 never"));
         assert!(data["cut"].as_str().unwrap().contains("bot.list"));
+    }
+
+    #[test]
+    fn ids_keys_and_names_are_never_clipped_and_dropped_habits_are_counted() {
+        let long_key = format!("reply.{}", "k".repeat(300));
+        let build = |filler: usize| {
+            let mut data = answer(filler, 3);
+            data["habits"][0]["key"] = json!(long_key);
+            data["habits"][0]["id"] = json!("i".repeat(200));
+            data["you"]["name"] = json!("M".repeat(200));
+            data["work"] =
+                json!([{"id": "w".repeat(200), "title": "t".repeat(400), "bot": "B".repeat(200)}]);
+            data
+        };
+        // Just over: long texts are clipped, identifiers are not.
+        let mut data = build(1500);
+        assert!(data.to_string().len() > MAX_START_BYTES);
+        fit(&mut data, &names(3));
+        assert!(data.to_string().len() <= MAX_START_BYTES);
+        assert_eq!(data["you"]["name"], "M".repeat(200));
+        assert_eq!(data["work"][0]["id"], "w".repeat(200));
+        assert_eq!(data["work"][0]["bot"], "B".repeat(200));
+        assert!(data["work"][0]["title"].as_str().unwrap().chars().count() <= rows::PREVIEW_CHARS);
+        assert_eq!(data["habits"][0]["key"], long_key.as_str());
+
+        // Far over: whole habits go, the first one stays whole, and the count is true.
+        let mut data = build(4000);
+        fit(&mut data, &names(3));
+        assert!(data.to_string().len() <= MAX_START_BYTES);
+        let habits = data["habits"].as_array().unwrap();
+        assert!(!habits.is_empty() && habits.len() < 12, "{}", habits.len());
+        assert_eq!(habits[0]["key"], long_key.as_str());
+        assert_eq!(habits[0]["id"], "i".repeat(200));
+        assert_eq!(
+            data["more_habits"],
+            format!("{} more: fuli_manage habit.list", 12 - habits.len()),
+            "the habits dropped to fit are counted"
+        );
+    }
+
+    #[test]
+    fn a_count_of_left_out_entries_adds_up_and_ignores_uncounted_lists() {
+        let mut fields = Map::new();
+        count_left_out(&mut fields, "bots_here", 0);
+        assert!(fields.is_empty(), "nothing left out says nothing");
+        count_left_out(&mut fields, "bots_here", 3);
+        count_left_out(&mut fields, "bots_here", 1);
+        assert_eq!(fields["more_bots"], "4 more: fuli_manage bot.list");
+        count_left_out(&mut fields, "related", 2);
+        assert_eq!(fields.len(), 1);
     }
 }
