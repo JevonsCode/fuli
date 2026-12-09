@@ -192,10 +192,22 @@ const EVERYDAY_WORDS: &[&str] = &[
     "now", "just", "into", "also", "very", "too", "yes", "okay", "please",
 ];
 
+/// Chinese character pairs that are filler in almost any sentence, in the same way.
+const EVERYDAY_CHINESE: &[&str] = &[
+    "这样", "可以", "这个", "那个", "我们", "你们", "他们", "一下", "就是", "好的", "什么", "没有",
+    "一个", "现在", "然后", "还是", "不是", "因为", "所以", "但是", "如果", "已经", "怎么", "这么",
+    "那么", "看看", "一起", "时候",
+];
+
+/// A word that says what a sentence is about: three or more Latin letters or digits
+/// other than an everyday word, or a pair of Chinese, Japanese or Korean characters
+/// other than an everyday pair.
 fn is_telling(word: &str) -> bool {
     let chars: Vec<char> = word.chars().collect();
     (word.is_ascii() && chars.len() >= 3 && !EVERYDAY_WORDS.contains(&word))
-        || (chars.len() == 2 && chars.iter().all(|&c| is_cjk(c)))
+        || (chars.len() == 2
+            && chars.iter().all(|&c| is_cjk(c))
+            && !EVERYDAY_CHINESE.contains(&word))
 }
 
 fn began_after(turn: &Episode, asked: &str) -> bool {
@@ -257,6 +269,10 @@ mod tests {
             "发布前先跑测试"
         ));
         assert!(!shares_a_search_word("好的好的好的", "发布前先跑测试"));
+        assert!(
+            !shares_a_search_word("好的，就这样做吧", "以后都这样写提交说明"),
+            "an everyday Chinese pair tells nothing"
+        );
     }
 
     #[test]
