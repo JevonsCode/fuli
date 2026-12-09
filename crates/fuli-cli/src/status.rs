@@ -331,6 +331,58 @@ mod tests {
     }
 
     #[test]
+    fn dsh_lists_its_hooks_and_is_connected_once_its_hooks_are_written() {
+        let info = registry::get("dsh").unwrap().info();
+        let report = Report {
+            service: None,
+            clients: vec![ClientRow {
+                id: info.id,
+                name: info.name,
+                installed: true,
+                connection: Connection::Connected,
+                capabilities: info.capabilities,
+            }],
+        };
+        let text = render(&Strings::new(Lang::En), &report);
+        assert!(
+            text.contains("  DSH  installed     connected         hooks, MCP, waking\n"),
+            "{text}"
+        );
+        assert_eq!(to_json(&report)["clients"][0]["hooks"], true);
+
+        // A profile with DeepSeek's hook bridge: connected only with the hooks file written.
+        let home = TempDir::new("status-dsh-hooks");
+        let profile = home.path().join(".dsh").join("profiles").join("web");
+        let bridge = profile.join("node_modules/@deepseek-ai/dsh-hooks-claude-code");
+        std::fs::create_dir_all(&bridge).unwrap();
+        std::fs::write(bridge.join("package.json"), "{}").unwrap();
+        std::fs::write(profile.join("cordis.patch.yml"), "").unwrap();
+        let dsh = registry::get("dsh").unwrap();
+        let plan = dsh
+            .setup()
+            .unwrap()
+            .install_plan(home.path(), "/opt/fuli")
+            .unwrap();
+        assert_eq!(plan.files.len(), 2, "the hooks file and the profile");
+        assert_eq!(
+            connection(dsh, home.path(), "/opt/fuli"),
+            Connection::NotConnected
+        );
+        for file in &plan.files {
+            std::fs::write(&file.path, file.after.as_deref().unwrap()).unwrap();
+        }
+        assert_eq!(
+            connection(dsh, home.path(), "/opt/fuli"),
+            Connection::Connected
+        );
+        std::fs::remove_file(fuli_clients::dsh::hooks_file::path(home.path())).unwrap();
+        assert_eq!(
+            connection(dsh, home.path(), "/opt/fuli"),
+            Connection::Outdated
+        );
+    }
+
+    #[test]
     fn a_running_service_reports_itself() {
         let data = TempDir::new("status");
         let ctx = context("status", data.path());

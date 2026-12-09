@@ -399,6 +399,10 @@ impl Strings {
                 "DSH 还没启动过，没有可写入的设置文件。先打开一次 DSH，再运行这条命令。",
                 "DSH has not been started yet, so it has no settings file. Open DSH once, then run this again.",
             ),
+            SetupNote::DshHookBridgeMissing => self.pick(
+                "有的 DSH 配置没装 DeepSeek 的钩子桥（@deepseek-ai/dsh-hooks-claude-code），那里能用 FULI 的工具，但不记录对话。装好后再运行这条命令。",
+                "Some DSH profiles lack DeepSeek's hook bridge (@deepseek-ai/dsh-hooks-claude-code): FULI's tools work there, but turns are not recorded. Install it, then run this again.",
+            ),
         }
     }
 

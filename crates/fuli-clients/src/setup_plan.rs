@@ -87,6 +87,9 @@ pub enum SetupNote {
     /// DSH makes a profile's own settings file the first time that profile starts; before
     /// that there is nothing to add FULI to.
     DshStartOnceFirst,
+    /// A DSH profile does not have DeepSeek's hook bridge (`@deepseek-ai/dsh-hooks-claude-code`)
+    /// installed, so FULI's tools work there but its conversations are not recorded.
+    DshHookBridgeMissing,
 }
 
 impl SetupNote {
@@ -316,6 +319,18 @@ pub(crate) enum HookShell {
     /// PowerShell, where a quoted program is only a string unless the call operator
     /// stands before it.
     PowerShell,
+}
+
+impl HookShell {
+    /// The shell of a client that runs hook commands in PowerShell on Windows and in `sh`
+    /// elsewhere (Codex, and DSH's hook bridge through DSH's own shell).
+    pub(crate) fn powershell_on_windows() -> Self {
+        if cfg!(windows) {
+            Self::PowerShell
+        } else {
+            Self::Plain
+        }
+    }
 }
 
 /// The hook command in the form `shell` can run.

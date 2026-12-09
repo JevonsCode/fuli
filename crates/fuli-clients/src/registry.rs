@@ -177,10 +177,13 @@ mod tests {
                 .count(),
             1
         );
-        // DSH: FULI installs its tools and can wake it; hooks are not claimed.
+        // DSH: FULI installs its tools and, through DeepSeek's bridge, its prompt and stop
+        // hooks, and can wake it.
         assert_eq!(
             get("dsh").unwrap().info().capabilities,
             Capabilities {
+                hook_prompt: true,
+                hook_stop: true,
                 mcp: true,
                 streaming: true,
                 resume: true,

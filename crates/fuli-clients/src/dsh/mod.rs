@@ -5,21 +5,25 @@
 //!   in each profile's own layer, `$DSH_HOME/profiles/<profile>/cordis.patch.yml` (default
 //!   home `~/.dsh`), the way DSH's guide adds a tool server. A headless run called FULI's
 //!   tools through it.
-//! - Hooks: none shipped. An experimental package bridges Claude Code hook files, but it is
-//!   not part of a DSH install, so turns in DSH are not recorded.
+//! - Hooks (`hook.rs`, `hooks_file.rs`): DSH ships none of its own. DeepSeek's separate
+//!   bridge package `@deepseek-ai/dsh-hooks-claude-code` runs Claude Code style command hooks
+//!   from one hooks file. Where a profile has that package installed, setup turns it on with
+//!   FULI's hooks file, which holds `UserPromptSubmit` and `Stop`. Its `Stop` carries no
+//!   reply, so turns are recorded without one.
 //! - ACP: the only documented start is `pnpm dsh --profile acp` from a source checkout.
 //! - Wake: `dsh --profile headless --json`, a new session or an earlier one by
 //!   `--session-id` (`wake.rs`). It uses whatever model the headless profile is set to.
 //!
-//! The hook flags stay false until FULI can do them. Turn a flag on only together with an
-//! implementation and a test that pins the behavior.
+//! Turn a flag on only together with an implementation and a test that pins the behavior.
 
+pub mod hook;
+pub mod hooks_file;
 pub mod setup;
 pub mod wake;
 
 use crate::capabilities::{Capabilities, ClientInfo};
 use crate::live::ProviderAdapter;
-use crate::registry::{Client, ClientSetup};
+use crate::registry::{Client, ClientHooks, ClientSetup};
 
 pub const ID: &str = "dsh";
 
@@ -33,8 +37,8 @@ pub static INFO: ClientInfo = ClientInfo {
     session_env_keys: &[],
     needs_opt_in_for_one_shot: false,
     capabilities: Capabilities {
-        hook_prompt: false,
-        hook_stop: false,
+        hook_prompt: true,
+        hook_stop: true,
         hook_session_start: false,
         mcp: true,
         streaming: true,
@@ -53,6 +57,9 @@ impl Client for Dsh {
         &INFO
     }
     fn setup(&self) -> Option<&dyn ClientSetup> {
+        Some(self)
+    }
+    fn hooks(&self) -> Option<&dyn ClientHooks> {
         Some(self)
     }
     fn wake(&self) -> Option<&dyn ProviderAdapter> {

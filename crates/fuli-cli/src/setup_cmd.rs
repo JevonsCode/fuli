@@ -437,6 +437,34 @@ mod tests {
     }
 
     #[test]
+    fn a_dsh_profile_without_the_hook_bridge_is_named_after_setup() {
+        let home = TempDir::new("setup-dsh-bridge-home");
+        let data = TempDir::new("setup-dsh-bridge-data");
+        let ctx = context("setup-dsh-bridge", data.path());
+        let profile = home.path().join(".dsh").join("profiles").join("web");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("cordis.patch.yml"), "").unwrap();
+        let target = SetupTarget {
+            home: home.path().to_path_buf(),
+            fuli_bin: "/opt/fuli/fuli".into(),
+        };
+        let mut a = args(SetupMode::Apply, false);
+        a.client = Some("dsh".into());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run(&ctx, &a, &target, &NoCommands, &mut out, &mut err), 0);
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains(
+                "  Some DSH profiles lack DeepSeek's hook bridge \
+                 (@deepseek-ai/dsh-hooks-claude-code): FULI's tools work there, \
+                 but turns are not recorded. Install it, then run this again.\n"
+            ),
+            "{text}"
+        );
+        assert!(setup_store::exists(data.path(), "dsh"));
+    }
+
+    #[test]
     fn unknown_clients_and_clients_without_setup_are_said_plainly() {
         let data = TempDir::new("setup-unknown");
         let ctx = context("setup-unknown", data.path());

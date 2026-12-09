@@ -12,11 +12,18 @@
 //! manager's whole server list, so it would drop the servers the person set up there.
 //! Verified with dsh 0.2.2-rc.5: `--dump-config` shows the inserted entry, and a headless run
 //! called FULI's tools through it.
+//!
+//! In a profile that has DeepSeek's hook bridge installed ([`hooks_file`]), the same block
+//! also inserts the bridge with FULI's hooks file, and setup writes that file. A profile
+//! without the bridge gets FULI's tools only, and setup says so. The bridge entry follows the
+//! shape of the bridge's own guide; unlike the tool entry it was not checked with
+//! `--dump-config`.
 
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use super::hooks_file::{self, BRIDGE_ENTRY_ID, BRIDGE_PACKAGE};
 use super::{Dsh, ID};
 use crate::ClientError;
 use crate::registry::ClientSetup;
@@ -47,13 +54,31 @@ fn patch_files(home: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// FULI's block: one inserted tool-server entry, as DSH's own guide writes it, with `eol`
-/// ending each line so that it matches the rest of the file.
-fn block(fuli_bin: &str, eol: &str) -> String {
-    let quoted = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
+/// A YAML double-quoted string (JSON's quoting is valid YAML).
+fn quoted(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// FULI's block: one inserted tool-server entry, as DSH's own guide writes it, and, when
+/// `hooks_file` is given, the hook bridge reading that file. `eol` ends each line so that it
+/// matches the rest of the file.
+fn block(fuli_bin: &str, hooks_file: Option<&str>, eol: &str) -> String {
     let args: Vec<String> = mcp_args(ID).iter().map(|a| quoted(a)).collect();
+    let (what, bridge) = match hooks_file {
+        Some(path) => (
+            "FULI's tools and hooks",
+            format!(
+                "\x20   - id: {BRIDGE_ENTRY_ID}\n\
+                 \x20     name: '{BRIDGE_PACKAGE}'\n\
+                 \x20     config:\n\
+                 \x20       configPath: {path}\n",
+                path = quoted(path),
+            ),
+        ),
+        None => ("FULI's tools", String::new()),
+    };
     format!(
-        "{BLOCK_BEGIN}: FULI's tools. Written by `fuli setup`; `fuli setup --client dsh --uninstall` removes it.\n\
+        "{BLOCK_BEGIN}: {what}. Written by `fuli setup`; `fuli setup --client dsh --uninstall` removes it.\n\
          - insert:\n\
          \x20   - id: {MCP_SERVER_KEY}\n\
          \x20     name: '@deepseek-ai/dsh-mcp-client'\n\
@@ -64,6 +89,7 @@ fn block(fuli_bin: &str, eol: &str) -> String {
          \x20       args: [{args}]\n\
          \x20       env: {{}}\n\
          \x20       cwd: !!js process.cwd()\n\
+         {bridge}\
          {BLOCK_END}\n",
         command = quoted(&normalize_bin(fuli_bin)),
         args = args.join(", "),
@@ -121,11 +147,11 @@ fn without_block(text: &str) -> String {
 /// the person's last line, or leaves a blank line when that line already has its own. Taking
 /// the block out again ([`without_block`]) takes that line end with it, so the file comes
 /// back byte for byte.
-fn with_block(text: &str, fuli_bin: &str) -> String {
+fn with_block(text: &str, fuli_bin: &str, hooks_file: Option<&str>) -> String {
     let rest = without_block(text);
     let eol = line_ending_of(&rest);
     let gap = if rest.is_empty() { "" } else { eol };
-    format!("{rest}{gap}{}", block(fuli_bin, eol))
+    format!("{rest}{gap}{}", block(fuli_bin, hooks_file, eol))
 }
 
 /// A patch file is a YAML list written one entry under another, starting at the left edge
@@ -177,14 +203,29 @@ pub fn install_plan(home: &Path, fuli_bin: &str) -> Result<SetupPlan, ClientErro
         plan.notes.push(SetupNote::DshStartOnceFirst);
         return Ok(plan);
     }
-    for path in files {
+    let hooks_path = hooks_file::path(home);
+    let hooks_name = normalize_bin(&hooks_path.display().to_string());
+    let with_bridge: Vec<bool> = files
+        .iter()
+        .map(|path| path.parent().is_some_and(hooks_file::profile_has_bridge))
+        .collect();
+    // The hooks file first, so a profile never names a file that is not there yet. With no
+    // profile able to run it, an earlier one is taken away.
+    let hooks = with_bridge
+        .contains(&true)
+        .then(|| hooks_file::content(fuli_bin));
+    plan.change_file(hooks_path.clone(), read_optional(&hooks_path)?, hooks);
+    for (path, bridge) in files.into_iter().zip(&with_bridge) {
         let before = read_optional(&path)?.unwrap_or_default();
         is_a_plain_list(&path, &before)?;
-        let after = with_block(&before, fuli_bin);
+        let after = with_block(&before, fuli_bin, bridge.then_some(hooks_name.as_str()));
         plan.change_file(path, Some(before), Some(after));
     }
     if !plan.files.is_empty() {
         plan.notes.push(SetupNote::RestartDsh);
+    }
+    if with_bridge.contains(&false) {
+        plan.notes.push(SetupNote::DshHookBridgeMissing);
     }
     Ok(plan)
 }
@@ -196,6 +237,9 @@ pub fn uninstall_plan(home: &Path) -> Result<SetupPlan, ClientError> {
         let after = without_block(&before);
         plan.change_file(path, Some(before), Some(after));
     }
+    // Last, so no profile still names it once it is gone.
+    let hooks_path = hooks_file::path(home);
+    plan.change_file(hooks_path.clone(), read_optional(&hooks_path)?, None);
     Ok(plan)
 }
 
@@ -232,7 +276,10 @@ mod tests {
 
         let plan = install_plan(h, r"C:\Program Files\FULI NEXT\fuli.exe").unwrap();
         assert_eq!(plan.files.len(), 2);
-        assert_eq!(plan.notes, [SetupNote::RestartDsh]);
+        assert_eq!(
+            plan.notes,
+            [SetupNote::RestartDsh, SetupNote::DshHookBridgeMissing]
+        );
         let applied = apply(&plan, &FakeRunner::default()).unwrap();
         assert_eq!(backups_of(&web).len(), 1);
 
@@ -248,14 +295,20 @@ mod tests {
         assert!(ours.contains(r#"        args: ["mcp", "--client", "dsh"]"#));
         assert!(ours.ends_with("# <<< fuli-next\n"));
         assert!(
+            !ours.contains("dsh-hooks-claude-code"),
+            "no bridge, no hooks entry"
+        );
+        assert!(
             fs::read_to_string(&headless)
                 .unwrap()
                 .starts_with("# >>> fuli-next")
         );
 
-        // Idempotent: nothing to do, no note.
+        // Idempotent: nothing to do; the missing bridge is still said.
         let again = install_plan(h, r"C:\Program Files\FULI NEXT\fuli.exe").unwrap();
-        assert!(again.is_noop() && again.notes.is_empty());
+        assert!(again.is_noop());
+        assert_eq!(again.notes, [SetupNote::DshHookBridgeMissing]);
+        assert!(!hooks_file::path(h).exists(), "no profile can run hooks");
 
         // A moved program rewrites the block in place, once.
         let moved = install_plan(h, "/opt/fuli").unwrap();
@@ -305,10 +358,16 @@ mod tests {
             ("crlf-open-end", crlf.trim_end().to_string()),
             ("one-line", "- id: llm-pi-ai".to_string()),
         ];
-        for (name, theirs) in cases {
-            let home = TempDir::new(&format!("dsh-bytes-{name}"));
+        for ((name, theirs), bridge) in cases
+            .into_iter()
+            .flat_map(|case| [(case.clone(), false), (case, true)])
+        {
+            let home = TempDir::new(&format!("dsh-bytes-{name}-{bridge}"));
             let h = home.path();
             let path = profile(h, "web", &theirs);
+            if bridge {
+                install_bridge(h, "web");
+            }
 
             apply(
                 &install_plan(h, "/opt/fuli").unwrap(),
@@ -341,8 +400,100 @@ mod tests {
             assert!(install_plan(h, "/new/fuli").unwrap().is_noop(), "{name}");
             apply(&uninstall_plan(h).unwrap(), &FakeRunner::default()).unwrap();
             assert_eq!(fs::read(&path).unwrap(), theirs.as_bytes(), "{name}");
+            assert!(!hooks_file::path(h).exists(), "{name}");
             assert!(uninstall_plan(h).unwrap().is_noop(), "{name}");
         }
+    }
+
+    fn install_bridge(home: &Path, profile: &str) {
+        let package = profiles_dir(home)
+            .join(profile)
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh-hooks-claude-code");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("package.json"), "{}").unwrap();
+    }
+
+    #[test]
+    fn a_profile_with_the_hook_bridge_also_runs_fulis_hooks_file() {
+        let home = TempDir::new("dsh-hooks");
+        let h = home.path();
+        let web = profile(h, "web", THEIRS);
+        let headless = profile(h, "headless", "- id: x\n");
+        install_bridge(h, "web");
+        let hooks = hooks_file::path(h);
+        let hooks_name = hooks.display().to_string().replace('\\', "/");
+
+        let plan = install_plan(h, "/opt/fuli").unwrap();
+        // The hooks file comes first, then each profile.
+        assert_eq!(plan.files[0].path, hooks);
+        assert_eq!(plan.files.len(), 3);
+        assert_eq!(
+            plan.notes,
+            [SetupNote::RestartDsh, SetupNote::DshHookBridgeMissing]
+        );
+        apply(&plan, &FakeRunner::default()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&hooks).unwrap(),
+            hooks_file::content("/opt/fuli")
+        );
+        let now = fs::read_to_string(&web).unwrap();
+        let ours = &now[THEIRS.len()..];
+        assert!(ours.starts_with("\n# >>> fuli-next: FULI's tools and hooks."));
+        let bridge_entry = format!(
+            "        cwd: !!js process.cwd()\n    - id: fuli-next-hooks\n      \
+             name: '@deepseek-ai/dsh-hooks-claude-code'\n      config:\n        \
+             configPath: \"{hooks_name}\"\n# <<< fuli-next\n"
+        );
+        assert!(ours.ends_with(&bridge_entry), "{ours}");
+        // The profile without the bridge gets FULI's tools only.
+        let other = fs::read_to_string(&headless).unwrap();
+        assert!(other.contains("@deepseek-ai/dsh-mcp-client"));
+        assert!(!other.contains("dsh-hooks-claude-code"), "{other}");
+
+        // Again: nothing to do. A moved program rewrites the hooks file too.
+        assert!(install_plan(h, "/opt/fuli").unwrap().is_noop());
+        let moved = install_plan(h, "/new/fuli").unwrap();
+        assert!(moved.files.iter().any(|f| f.path == hooks));
+        apply(&moved, &FakeRunner::default()).unwrap();
+        assert!(fs::read_to_string(&hooks).unwrap().contains("/new/fuli"));
+
+        // Removal takes the entry and the hooks file away.
+        apply(&uninstall_plan(h).unwrap(), &FakeRunner::default()).unwrap();
+        assert_eq!(fs::read_to_string(&web).unwrap(), THEIRS);
+        assert_eq!(fs::read_to_string(&headless).unwrap(), "- id: x\n");
+        assert!(!hooks.exists());
+        assert!(uninstall_plan(h).unwrap().is_noop());
+    }
+
+    #[test]
+    fn a_bridge_taken_out_of_every_profile_takes_the_hooks_with_it() {
+        let home = TempDir::new("dsh-unbridged");
+        let h = home.path();
+        let web = profile(h, "web", "- id: a\n");
+        install_bridge(h, "web");
+        apply(
+            &install_plan(h, "/opt/fuli").unwrap(),
+            &FakeRunner::default(),
+        )
+        .unwrap();
+        assert!(hooks_file::path(h).is_file());
+
+        fs::remove_dir_all(profiles_dir(h).join("web").join("node_modules")).unwrap();
+        let plan = install_plan(h, "/opt/fuli").unwrap();
+        assert_eq!(
+            plan.notes,
+            [SetupNote::RestartDsh, SetupNote::DshHookBridgeMissing]
+        );
+        apply(&plan, &FakeRunner::default()).unwrap();
+        assert!(!hooks_file::path(h).exists());
+        assert!(
+            !fs::read_to_string(&web)
+                .unwrap()
+                .contains("fuli-next-hooks")
+        );
+        assert!(install_plan(h, "/opt/fuli").unwrap().is_noop());
     }
 
     #[test]
