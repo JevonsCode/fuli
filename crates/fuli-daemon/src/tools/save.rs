@@ -174,7 +174,10 @@ pub(crate) struct Suggestion<'a> {
     pub payload: Value,
     /// The caller's own why; may be empty.
     pub reason: &'a str,
-    /// The person's words the caller says this rests on.
+    /// The person's words the caller says this rests on. They count only when FULI finds
+    /// them typed by the person in this conversation, they weigh at least
+    /// [`said::MIN_QUOTE_WEIGHT`] and they share a search word with what is saved;
+    /// otherwise they stay in the reason marked "(not checked)" and the save waits.
     pub quote: Option<&'a str>,
     /// What the answer calls it: knowledge, habit, workflow.
     pub what: &'a str,
@@ -186,9 +189,10 @@ pub(crate) struct Suggestion<'a> {
 pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
     let store = env.store;
     let is_global = s.project_id.is_none();
-    // The words are trusted only when FULI itself finds them in what the person typed.
+    // The words are trusted only when FULI itself finds them in what the person typed,
+    // and they say enough and say this: a bare "yes" or a stray "this" backs nothing.
     let checked = match s.quote {
-        Some(quote) => said::typed_by_person(env, quote, None)?,
+        Some(quote) => said::backs_the_content(env, quote, &content_of(env, &s)?)?,
         None => None,
     };
     let basis = match checked {
@@ -249,8 +253,31 @@ pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
     ))
 }
 
-/// The caller's why, and the person's words a bot gave that FULI could not find (a
-/// client that records no turns, say), plainly marked so the person can judge them when
+/// What a suggestion says, for checking that the person's words are about it: the title
+/// and body of knowledge, a habit's name and content, a workflow's title, summary and
+/// steps. Retiring names no text of its own, so it is the retired piece's title and body.
+fn content_of(env: &Env<'_>, s: &Suggestion<'_>) -> Result<String, ToolError> {
+    let p = &s.payload;
+    let mut parts: Vec<String> = ["title", "body", "key", "content", "summary"]
+        .iter()
+        .filter_map(|field| p[*field].as_str().map(str::to_string))
+        .collect();
+    if let Some(steps) = p["steps"].as_array() {
+        parts.extend(steps.iter().filter_map(|x| x.as_str().map(str::to_string)));
+    }
+    if s.op == ProposalOp::RetireKnowledge
+        && let Some(target) = p["target_id"].as_str()
+        && let Some(retired) = env.store.get_knowledge(target)?
+    {
+        parts.push(retired.title);
+        parts.push(retired.body);
+    }
+    Ok(parts.join("\n"))
+}
+
+/// The caller's why, and the person's words a bot gave that FULI could not check (a
+/// client that records no turns, words too short to say anything, or words about
+/// something else), plainly marked so the person can judge them when
 /// deciding. They are never evidence, so nothing applies on their strength.
 fn reason_for_person(reason: &str, unchecked: Option<&str>) -> String {
     let mut out = reason.trim().to_string();
@@ -401,26 +428,67 @@ mod tests {
     }
 
     #[test]
-    fn a_few_letters_count_only_as_the_persons_whole_message() {
+    fn only_words_that_say_enough_and_say_this_let_a_save_apply() {
         let app = app("save-short");
         shop_with_mira(&app);
         person_types(&app, "ev-1", "please keep the run log short");
         person_types(&app, "ev-2", "yes");
+        person_types(&app, "ev-3", "the staging box moved to the green rack");
         let save = |title: &str, quote: &str| {
             bot_call(
                 &app,
                 TOOL_SAVE,
-                json!({"kind": "habit", "title": title, "body": "Short logs.", "quote": quote}),
+                json!({"kind": "habit", "title": title, "body": "Keep the run log short.", "quote": quote}),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            save("log.a", "run")["status"],
+            "waiting",
+            "a few letters from a longer message"
+        );
+        let yes = save("log.b", "yes");
+        assert_eq!(
+            yes["status"], "waiting",
+            "a lone yes, even as the whole message, ties to nothing"
+        );
+        let kept = app
+            .store()
+            .get_proposal(yes["proposal_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.basis, fuli_domain::EvidenceBasis::Inferred);
+        assert!(kept.quotes.is_empty());
+        assert_eq!(kept.reason, "bot says you said: \"yes\" (not checked)");
+        assert_eq!(
+            save("log.c", "the staging box moved to the green rack")["status"],
+            "waiting",
+            "the person's words, but about something else"
+        );
+        assert_eq!(
+            save("log.d", "keep the run log short")["status"],
+            "applied",
+            "enough words, and they say this"
+        );
+    }
+
+    #[test]
+    fn chinese_words_count_double_and_must_share_a_pair_with_the_save() {
+        let app = app("save-cjk");
+        shop_with_mira(&app);
+        person_types(&app, "ev-1", "好的");
+        person_types(&app, "ev-2", "以后提交前都要先跑测试");
+        let save = |title: &str, quote: &str| {
+            bot_call(
+                &app,
+                TOOL_SAVE,
+                json!({"kind": "habit", "title": title, "body": "提交前先跑测试。", "quote": quote}),
             )
             .unwrap()["status"]
                 .clone()
         };
-        assert_eq!(
-            save("log.a", "run"),
-            "waiting",
-            "found inside a longer message"
-        );
-        assert_eq!(save("log.b", "yes"), "applied", "the whole message");
+        assert_eq!(save("commit.a", "好的"), "waiting");
+        assert_eq!(save("commit.b", "提交前都要先跑测试"), "applied");
     }
 
     #[test]

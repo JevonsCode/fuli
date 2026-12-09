@@ -2,27 +2,70 @@
 //! out carries it, and a bot's claim that the person said something is checked here
 //! against what the person really typed, so nobody takes a bot's words for the person's.
 
+use std::collections::HashSet;
+
 use chrono::DateTime;
 use serde_json::{Value, json};
 
-use fuli_domain::{Episode, QuoteRef};
-use fuli_store::{Store, StoreResult};
-use fuli_tidy::check::{MIN_EXCERPT_CHARS, fold};
+use fuli_domain::{Episode, EpisodeOrigin, QuoteRef};
+use fuli_store::{Store, StoreResult, is_cjk, tokenize_for_index, tokenize_query_terms};
+use fuli_tidy::check::fold;
 
 use super::{Env, ToolError};
 
 /// How many of the conversation's latest turns are searched for the quoted words.
 const QUOTE_SEARCH_TURNS: usize = 30;
 
-/// The turn of the caller's conversation in which the person typed `quote`, the latest
-/// first, when FULI itself finds the words there. With `after`, only a turn begun later
-/// counts: a yes cannot come before the question. Words from a bot's reply, a paraphrase
-/// or a prompt the person did not type are no evidence, and nothing counts when FULI
-/// cannot tell which conversation the call is from.
-pub fn typed_by_person(
+/// How much a quote must say before it can back a new save or an edit: each letter or
+/// digit weighs 1 and each Chinese, Japanese or Korean character 2 (one such character
+/// says about as much as a short word's worth of letters).
+pub const MIN_QUOTE_WEIGHT: usize = 12;
+
+/// A yes to a suggestion: the turn in which the person typed `quote` as the whole of
+/// their message (after folding case, spaces and punctuation), begun strictly after
+/// every time in `after` (when the suggestion was made, and when it was last decided).
+/// A fragment of a longer message never counts: "that" inside "no, don't do that" is
+/// not a yes. Words from a bot's reply, or a prompt the person did not type, are no
+/// evidence, and nothing counts when FULI cannot tell which conversation the call is from.
+pub fn whole_message_after(
     env: &Env<'_>,
     quote: &str,
-    after: Option<&str>,
+    after: &[&str],
+) -> Result<Option<QuoteRef>, ToolError> {
+    let folded = fold(quote);
+    if folded.is_empty() {
+        return Ok(None);
+    }
+    find_turn(env, quote, |turn| {
+        turn.origin == EpisodeOrigin::User
+            && after.iter().all(|asked| began_after(turn, asked))
+            && fold(&turn.prompt) == folded
+    })
+}
+
+/// Words that back a new save or a bot's edit, where no question was asked first: the
+/// turn in which the person typed `quote` word for word, when the quote is substantial
+/// (at least [`MIN_QUOTE_WEIGHT`]) and carries the content (one of its search words, a
+/// word of three or more letters other than an everyday one like "the", or a pair of
+/// Chinese characters, also occurs in `content`, the save's title and body). A short "yes", "ok" or "好的" never
+/// counts here, since nothing ties it to this save. When this finds nothing, the caller
+/// keeps the quote only as the bot's unchecked claim and the save waits for the person.
+pub fn backs_the_content(
+    env: &Env<'_>,
+    quote: &str,
+    content: &str,
+) -> Result<Option<QuoteRef>, ToolError> {
+    if quote_weight(quote) < MIN_QUOTE_WEIGHT || !shares_a_search_word(quote, content) {
+        return Ok(None);
+    }
+    find_turn(env, quote, |turn| turn.person_said(quote))
+}
+
+/// The latest of the conversation's recent turns that `holds`, as a quote of `quote`.
+fn find_turn(
+    env: &Env<'_>,
+    quote: &str,
+    holds: impl Fn(&Episode) -> bool,
 ) -> Result<Option<QuoteRef>, ToolError> {
     let Some(session_id) = env.ctx.session_id.as_deref() else {
         return Ok(None);
@@ -33,20 +76,48 @@ pub fn typed_by_person(
     Ok(turns
         .iter()
         .rev()
-        .filter(|turn| after.is_none_or(|asked| began_after(turn, asked)))
-        .find(|turn| holds_the_persons_words(turn, quote))
+        .find(|turn| holds(turn))
         .map(|turn| QuoteRef {
             episode_id: turn.id.clone(),
             text: quote.trim().to_string(),
         }))
 }
 
-/// A few letters turn up in almost anything the person typed, so a short quote counts
-/// only when it is their whole message (a plain "yes", "好的").
-fn holds_the_persons_words(turn: &Episode, quote: &str) -> bool {
-    let folded = fold(quote);
-    turn.person_said(quote)
-        && (folded.chars().count() >= MIN_EXCERPT_CHARS || folded == fold(&turn.prompt))
+/// Letters and digits weigh 1, a Chinese, Japanese or Korean character 2; spaces and
+/// punctuation nothing.
+fn quote_weight(quote: &str) -> usize {
+    fold(quote)
+        .chars()
+        .map(|c| if is_cjk(c) { 2 } else { 1 })
+        .sum()
+}
+
+/// Whether one telling search word of `quote`, as the search index splits text, also
+/// occurs in `content`.
+fn shares_a_search_word(quote: &str, content: &str) -> bool {
+    let said: HashSet<String> = tokenize_for_index(content)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    tokenize_query_terms(quote)
+        .iter()
+        .filter(|word| is_telling(word))
+        .any(|word| said.contains(word))
+}
+
+/// English words of three or more letters that turn up in almost any sentence, so
+/// sharing one says nothing about what two sentences are about.
+const EVERYDAY_WORDS: &[&str] = &[
+    "the", "and", "for", "you", "your", "are", "was", "were", "not", "but", "all", "can", "has",
+    "have", "had", "from", "with", "this", "that", "these", "those", "they", "them", "then",
+    "than", "there", "what", "when", "will", "would", "should", "could", "its", "our", "out",
+    "now", "just", "into", "also", "very", "too", "yes", "okay", "please",
+];
+
+fn is_telling(word: &str) -> bool {
+    let chars: Vec<char> = word.chars().collect();
+    (word.is_ascii() && chars.len() >= 3 && !EVERYDAY_WORDS.contains(&word))
+        || (chars.len() == 2 && chars.iter().all(|&c| is_cjk(c)))
 }
 
 fn began_after(turn: &Episode, asked: &str) -> bool {
@@ -79,6 +150,36 @@ pub fn quoted(store: &Store, episode_id: &str, quote: &str, shown: &str) -> Stor
 mod tests {
     use super::*;
     use fuli_store::EpisodeStart;
+
+    #[test]
+    fn a_quote_weighs_its_letters_and_counts_cjk_double() {
+        assert_eq!(quote_weight("yes"), 3);
+        assert_eq!(quote_weight("好的"), 4);
+        assert_eq!(quote_weight("Run tests, always!"), 14);
+        assert_eq!(quote_weight("发布前跑测试"), 12);
+        assert!(quote_weight("keep logs short") >= MIN_QUOTE_WEIGHT);
+        assert!(quote_weight("fix this bug") < MIN_QUOTE_WEIGHT);
+    }
+
+    #[test]
+    fn a_quote_carries_the_content_only_through_a_telling_shared_word() {
+        let content = "Release day\nReleases happen on Thursday.";
+        assert!(shares_a_search_word("we release on thursday", content));
+        assert!(!shares_a_search_word("please fix it now ok", content));
+        assert!(
+            !shares_a_search_word("on it", "on it"),
+            "two-letter words tell nothing"
+        );
+        assert!(
+            !shares_a_search_word("the box moved to the rack", "Keep the log short."),
+            "an everyday word tells nothing"
+        );
+        assert!(shares_a_search_word(
+            "每次发布前都要跑测试",
+            "发布前先跑测试"
+        ));
+        assert!(!shares_a_search_word("好的好的好的", "发布前先跑测试"));
+    }
 
     #[test]
     fn a_quote_says_whose_words_it_is_while_its_turn_is_kept() {
