@@ -49,21 +49,30 @@ fn sounds_source_wide(said: &str) -> bool {
     .any(|sign| said.contains(sign))
 }
 
-/// Whether a refusal says the prompt did not fit.
+/// Whether a refusal says the prompt did not fit. A refusal about the answer's own limit
+/// (`max_tokens` set higher than the model allows) is not one: a smaller batch does not
+/// change it.
 fn looks_too_long(said: &str) -> bool {
     let said = said.to_lowercase();
-    [
+    let about_the_context = [
         "context_length",
         "context length",
         "context window",
         "maximum context",
         "prompt is too long",
-        "too long",
-        "too many tokens",
-        "too large",
     ]
     .iter()
-    .any(|sign| said.contains(sign))
+    .any(|sign| said.contains(sign));
+    if about_the_context {
+        return true;
+    }
+    let about_the_answer_limit = ["max_tokens", "max_completion_tokens", "max_output_tokens"]
+        .iter()
+        .any(|sign| said.contains(sign));
+    !about_the_answer_limit
+        && ["too long", "too many tokens", "too large"]
+            .iter()
+            .any(|sign| said.contains(sign))
 }
 
 #[cfg(test)]
@@ -89,6 +98,17 @@ mod tests {
             let error = refused("rejected", said);
             assert_eq!(status(&error), Some(413), "{said}: {error:?}");
             assert!(!is_source_trouble(&error));
+        }
+    }
+
+    #[test]
+    fn an_answer_limit_set_too_high_is_not_a_prompt_that_is_too_long() {
+        for said in [
+            "max_tokens is too large: 100000. This model supports at most 8192 completion tokens",
+            r#"{"error": "max_completion_tokens too large"}"#,
+        ] {
+            let error = refused("rejected", said);
+            assert_eq!(status(&error), Some(400), "{said}: {error:?}");
         }
     }
 
