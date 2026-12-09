@@ -158,14 +158,14 @@ impl OneShotRunner for ClientRunner {
 
 /// Sorts a client's failure the way tidying retries it: trouble with this one batch (it
 /// ran too long, answered without what was asked, the prompt was too long to pass on,
-/// or it reported a failure that is not about logging in, a quota or a rate limit) is
-/// tried again with fewer turns; anything else means the client cannot be used right
-/// now.
+/// or it reported a failure that is not about logging in, a limit, a busy service or its
+/// own call timing out) is tried again with fewer turns; anything else means the client
+/// cannot be used right now.
 fn sort_client_error(err: ClientError) -> LlmError {
     match err {
         ClientError::Timeout { .. } => LlmError::Timeout,
         ClientError::BadOutput(what) => LlmError::BadOutput(what),
-        ClientError::Reported(said) => fuli_llm::refused("the client reported a failure", &said),
+        ClientError::Reported(said) => fuli_llm::client_reported(&said),
         ClientError::PromptTooLong { .. } => LlmError::Http {
             status: 413,
             body_snippet: err.to_string(),
@@ -256,7 +256,13 @@ mod tests {
 
     #[test]
     fn a_failure_the_client_reports_itself_is_sorted_by_what_it_says() {
-        for said in ["quota", "Credit balance is too low", "Rate limit reached"] {
+        for said in [
+            "quota",
+            "Credit balance is too low",
+            "Rate limit reached",
+            "API Error: Request timed out.",
+            "API Error: 529 Overloaded",
+        ] {
             let error = sort_client_error(ClientError::Reported(said.into()));
             assert!(matches!(error, LlmError::Unavailable(_)), "{error:?}");
             assert!(

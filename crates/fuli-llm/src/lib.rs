@@ -27,5 +27,5 @@ pub use extract::extract_json;
 pub use openai_compat::OpenAiCompatible;
 pub use port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
 pub use presets::{PRESETS, Preset, preset};
-pub use refusal::refused;
+pub use refusal::{client_reported, refused};
 pub use source::{ClientCandidate, NoSourceReason, SourceChoice, SourceInputs, pick_source};
