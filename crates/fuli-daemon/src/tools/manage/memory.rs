@@ -582,6 +582,14 @@ mod tests {
             "Open 9 to 5."
         );
 
+        // Nor does the part after "don't": the person's whole message still refuses.
+        let cut = edit("change the opening hours");
+        assert_eq!(cut["status"], "waiting");
+        assert_eq!(
+            app.store().get_knowledge(&id).unwrap().unwrap().body,
+            "Open 9 to 5."
+        );
+
         person_types(&app, "ev-2", "the opening hours are 10 to 6 from today");
         assert_eq!(
             edit("the opening hours are 10 to 6 from today")["status"],

@@ -78,8 +78,8 @@ pub const YES_WORDS: &[&str] = &[
 ];
 
 /// Small words that only colour a Chinese sentence ("行吧", "好啊"); a yes stays a yes
-/// with or without them.
-const PARTICLES: &[char] = &['吧', '啊', '呀', '了', '的', '啦', '嘛', '哈', '呢'];
+/// with or without them. 了 is not one of them: "好了" and "行了" often mean "enough".
+const PARTICLES: &[char] = &['吧', '啊', '呀', '的', '啦', '嘛', '哈', '呢'];
 
 /// A plain yes is short: a longer message says something more than yes.
 const MAX_YES_CHARS: usize = 20;
@@ -173,7 +173,9 @@ pub fn backs_the_change(
 }
 
 /// The turn that backs `words`: `quote` says enough, does not read as a refusal, shares a
-/// telling word with them, and the person typed it.
+/// telling word with them, and the person typed it in a message that as a whole does not
+/// read as a refusal either. Checking only the quote would let a bot cut "change the
+/// opening hours" out of "don't change the opening hours".
 fn backs(
     env: &Env<'_>,
     quote: &str,
@@ -185,18 +187,22 @@ fn backs(
     {
         return Ok(None);
     }
-    find_turn(env, quote, |turn| turn.person_said(quote))
+    find_turn(env, quote, |turn| {
+        turn.person_said(quote) && !reads_as_refusal(&turn.prompt)
+    })
 }
 
 /// Whether `quote` reads as a refusal or a hold: it holds 不, 别, 没, 算了, 取消, 等等 or
-/// 先别, or one of the whole English words no, not, don't, stop, wait, never or cancel.
+/// 先别, or one of the whole English words no, not, don't, can't, won't, shouldn't,
+/// doesn't, isn't, cannot, avoid, stop, wait, never or cancel.
 /// Such words back no save and no edit, even when they name the very thing: "don't
 /// change the opening hours" is no reason to change them. This errs on the safe side, so
 /// "never skip the tests" waits for the person too.
 fn reads_as_refusal(quote: &str) -> bool {
     const CHINESE: &[&str] = &["不", "别", "没", "算了", "取消", "等等", "先别"];
     const ENGLISH: &[&str] = &[
-        "no", "not", "don't", "dont", "stop", "wait", "never", "cancel",
+        "no", "not", "don't", "dont", "cant", "cannot", "wont", "shouldnt", "doesnt", "isnt",
+        "avoid", "stop", "wait", "never", "cancel",
     ];
     let words = latin_words(quote);
     CHINESE.iter().any(|word| quote.contains(word))
@@ -400,6 +406,8 @@ mod tests {
             "yes, keep them small",
             "",
             "了",
+            "好了",
+            "行了",
             "yes yes yes yes yes yes yes",
             "不可以",
             "先别",
@@ -425,6 +433,9 @@ mod tests {
             "不要改营业时间",
             "先别动发布脚本",
             "算了，保持原样",
+            "we cannot change the opening hours to 10 to 6",
+            "you can't move the release",
+            "avoid the old build script",
         ] {
             assert!(reads_as_refusal(refusal), "{refusal}");
         }
