@@ -58,7 +58,7 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "tidy.run",
         tier: Tier::Write,
-        about: "Tidy the waiting turns now instead of waiting for an idle moment.",
+        about: "Tidy the waiting turns now instead of waiting for an idle moment. From a bot this is only an early look: tidying still has to be switched on, under the daily limit and patient.",
         args: "(none)",
         run: tidy_run,
     },
@@ -181,21 +181,29 @@ fn tidy_runs(env: &Env<'_>, a: &Value) -> ToolResult {
 
 fn tidy_run(env: &Env<'_>, _a: &Value) -> ToolResult {
     // A person asking again after a failure means "try now". A bot asking does not lift
-    // the wait: it would only spend the person's quota against a source that is failing.
+    // the wait, nor the person's own limits (switched off, the daily cap, waiting for a
+    // quiet moment): it would only spend the person's quota.
+    let by_person = env.source.is_person();
     let paused_until = Some(settings::text(env.store, settings::TIDY_BACKOFF_UNTIL)?)
-        .filter(|t| !t.is_empty() && !env.source.is_person());
-    if env.source.is_person() {
+        .filter(|t| !t.is_empty() && !by_person);
+    let switched_off = !by_person && !settings::flag(env.store, settings::TIDY_ENABLED, true)?;
+    if by_person {
         env.store.delete_setting(settings::TIDY_BACKOFF_UNTIL)?;
     }
-    let started = env.app.request_tidy(TidyRequest::RunNow);
+    let started = env.app.request_tidy(TidyRequest::RunNow { by_person });
     let note = match (started, &paused_until) {
         (false, _) => "The background service is not tidying in this mode.".to_string(),
+        (true, _) if switched_off => {
+            "The person switched tidying off; only they can run it now.".to_string()
+        }
         (true, Some(until)) => {
             format!("Tidying is paused after errors until {until}; only the person can lift that.")
         }
-        (true, None) => {
+        (true, None) if by_person => {
             "Tidying started in the background; tidy.status shows the result.".to_string()
         }
+        (true, None) => "Tidying will look now, within the person's limits (a daily cap,             enough waiting turns, a quiet moment); tidy.status shows the result."
+            .to_string(),
     };
     Ok(Outcome::noted(
         json!({ "started": started, "note": note }),
@@ -214,6 +222,7 @@ fn named_project(env: &Env<'_>, a: &Value) -> Result<Option<String>, ToolError> 
 #[cfg(test)]
 mod tests {
     use super::super::super::testing::*;
+    use crate::scheduler::TidyRequest;
     use fuli_ipc::tools::{TOOL_BOARD, TOOL_MANAGE, TOOL_SAVE};
     use serde_json::json;
 
@@ -316,6 +325,36 @@ mod tests {
         assert_eq!(paused(), "2999-01-01T00:00:00Z");
         window_call(&app, TOOL_MANAGE, json!({"action": "tidy.run"})).unwrap();
         assert!(paused().is_empty());
+
+        // A bot's "tidy now" reaches the thread as an early look; the person's as theirs.
+        let (sender, requests) = std::sync::mpsc::channel();
+        app.set_tidy_requests(sender);
+        let from_bot = bot_call(&app, TOOL_MANAGE, json!({"action": "tidy.run"})).unwrap();
+        assert_eq!(from_bot["started"], true);
+        assert!(
+            from_bot["note"].as_str().unwrap().contains("limits"),
+            "{from_bot}"
+        );
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            TidyRequest::RunNow { by_person: false }
+        );
+        window_call(&app, TOOL_MANAGE, json!({"action": "tidy.run"})).unwrap();
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            TidyRequest::RunNow { by_person: true }
+        );
+        app.store()
+            .set_setting(crate::settings::TIDY_ENABLED, "false")
+            .unwrap();
+        let off = bot_call(&app, TOOL_MANAGE, json!({"action": "tidy.run"})).unwrap();
+        assert!(
+            off["note"]
+                .as_str()
+                .unwrap()
+                .contains("switched tidying off"),
+            "{off}"
+        );
         assert!(
             window_call(&app, TOOL_MANAGE, json!({"action": "tidy.runs"})).unwrap()["runs"]
                 .as_array()

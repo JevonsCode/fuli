@@ -37,6 +37,11 @@ pub enum ClientError {
     /// The client ran but its output did not contain what was asked for.
     #[error("unexpected client output: {0}")]
     BadOutput(String),
+    /// The client ran and said in its own output that the request failed (a quota, a
+    /// refused request, a service error), so there is no answer to read. Unlike
+    /// [`Self::BadOutput`] the trouble is the client's, not the prompt's.
+    #[error("the client reported a failure: {0}")]
+    Reported(String),
     /// A hook payload could not be read.
     #[error("unreadable hook payload: {0}")]
     BadPayload(String),

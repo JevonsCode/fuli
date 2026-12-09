@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::extract::extract_json;
 use crate::http::{Exchange, JsonPost, REDACTED, agent, redact};
 use crate::port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
+use crate::refusal::refused;
 
 /// The schema name sent with `response_format: json_schema`.
 const SCHEMA_NAME: &str = "decisions";
@@ -130,7 +131,8 @@ impl DecisionModel for OpenAiCompatible {
     }
 
     /// Asks with strict structured outputs first. When the endpoint rejects
-    /// that shape (400/422), asks once more in plain JSON mode.
+    /// that shape (400/422), asks once more in plain JSON mode. When it refuses that too,
+    /// what it said decides whose trouble it is (see [`refused`]).
     fn decide(&self, req: &DecisionRequest) -> Result<DecisionResponse, LlmError> {
         if self.base_url.trim().is_empty() || self.model.trim().is_empty() {
             return Err(LlmError::Unavailable(
@@ -138,18 +140,17 @@ impl DecisionModel for OpenAiCompatible {
             ));
         }
         let (agent, post) = (agent(self.timeout), self.post());
+        let mut said = String::new();
         for format in [Format::StrictSchema, Format::JsonObject] {
             match post.send(&agent, &self.body(req, format))? {
                 Exchange::Answer(answer) => return self.to_decision(&answer),
-                Exchange::Rejected if format == Format::StrictSchema => continue,
-                Exchange::Rejected => break,
+                Exchange::Rejected(text) => said = text,
             }
         }
-        Err(LlmError::Http {
-            status: 400,
-            body_snippet: "the endpoint rejected both structured and plain JSON requests"
-                .to_string(),
-        })
+        Err(refused(
+            "the endpoint rejected both structured and plain JSON requests",
+            &said,
+        ))
     }
 }
 
@@ -264,11 +265,36 @@ mod tests {
     }
 
     #[test]
-    fn rejecting_both_request_shapes_is_an_http_error_after_two_attempts() {
-        let server = MockServer::start(vec![Canned::json(400, "{}"), Canned::json(400, "{}")]);
+    fn rejecting_both_request_shapes_is_a_400_after_two_attempts() {
+        let server = MockServer::start(vec![
+            Canned::json(400, "{}"),
+            Canned::json(400, r#"{"error": "model 'gpt-typo' does not exist"}"#),
+        ]);
         let error = model(&server.base_url, "").decide(&request()).unwrap_err();
-        assert!(matches!(error, LlmError::Http { status: 400, .. }));
+        let LlmError::Http {
+            status: 400,
+            body_snippet: why,
+        } = &error
+        else {
+            panic!("{error:?}");
+        };
+        assert!(why.contains("gpt-typo"), "{why}");
         assert_eq!(server.requests().len(), 2);
+    }
+
+    #[test]
+    fn a_prompt_refused_as_too_long_is_the_batch_s_trouble() {
+        let too_long = r#"{"error": {"code": "context_length_exceeded"}}"#;
+        let server = MockServer::start(vec![
+            Canned::json(400, too_long),
+            Canned::json(400, too_long),
+        ]);
+        let error = model(&server.base_url, "").decide(&request()).unwrap_err();
+        assert!(
+            matches!(error, LlmError::Http { status: 413, .. }),
+            "{error:?}"
+        );
+        assert!(!crate::is_source_trouble(&error));
     }
 
     #[test]

@@ -19,8 +19,9 @@ pub(crate) const REDACTED: &str = "[redacted]";
 /// What one HTTP exchange produced before it is turned into a decision.
 pub(crate) enum Exchange {
     Answer(Value),
-    /// The endpoint rejected the request shape (400 or 422).
-    Rejected,
+    /// The endpoint refused the request (400 or 422); the start of what it said, without
+    /// the key.
+    Rejected(String),
 }
 
 /// Where one request goes and what it carries besides its body.
@@ -76,7 +77,13 @@ impl JsonPost<'_> {
                         ))
                     })
             }
-            400 | 422 => Ok(Exchange::Rejected),
+            400 | 422 => {
+                let text = self.read_body(&mut response).unwrap_or_default();
+                Ok(Exchange::Rejected(redact(
+                    self.secret,
+                    &snippet(&text, BODY_SNIPPET_CHARS),
+                )))
+            }
             401 | 403 => Err(LlmError::Auth),
             429 => Err(LlmError::RateLimited {
                 retry_after_secs: retry_after(&response),

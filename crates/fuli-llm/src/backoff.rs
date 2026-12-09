@@ -19,10 +19,11 @@ pub fn is_permanent(error: &LlmError) -> bool {
     matches!(error, LlmError::Auth)
 }
 
-/// True when the trouble is the model source itself (credentials, a rate limit, the
-/// network, a service that is down), so asking it again for any other batch would fail
-/// too. False when the trouble may be this one batch: an answer that could not be used,
-/// a call that ran too long, or a request the endpoint refused as too large or malformed.
+/// True when the trouble is the model source itself (credentials, a login, a quota, a rate
+/// limit, the network, a server error), so asking it again for any other batch would fail
+/// too. False when the trouble may be this one batch: an answer that could not be used, a
+/// call that ran too long, or a request the endpoint refused (400, 413, 422): a smaller
+/// batch may pass.
 pub fn is_source_trouble(error: &LlmError) -> bool {
     match error {
         LlmError::Auth
@@ -85,7 +86,10 @@ mod tests {
         assert!(!is_source_trouble(&http(400)), "too long a prompt, say");
         assert!(!is_source_trouble(&http(413)));
         assert!(!is_source_trouble(&LlmError::BadOutput("x".into())));
-        assert!(!is_source_trouble(&LlmError::Timeout));
+        assert!(
+            !is_source_trouble(&LlmError::Timeout),
+            "a big batch may take too long where a small one does not"
+        );
     }
 
     #[test]

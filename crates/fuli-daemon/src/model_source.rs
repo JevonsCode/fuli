@@ -157,12 +157,15 @@ impl OneShotRunner for ClientRunner {
 }
 
 /// Sorts a client's failure the way tidying retries it: trouble with this one batch (it
-/// ran too long, answered without what was asked, or was too long to pass on) is tried
-/// again with fewer turns; anything else means the client cannot be used right now.
+/// ran too long, answered without what was asked, the prompt was too long to pass on,
+/// or it reported a failure that is not about logging in, a limit, a busy service or its
+/// own call timing out) is tried again with fewer turns; anything else means the client
+/// cannot be used right now.
 fn sort_client_error(err: ClientError) -> LlmError {
     match err {
         ClientError::Timeout { .. } => LlmError::Timeout,
         ClientError::BadOutput(what) => LlmError::BadOutput(what),
+        ClientError::Reported(said) => fuli_llm::client_reported(&said),
         ClientError::PromptTooLong { .. } => LlmError::Http {
             status: 413,
             body_snippet: err.to_string(),
@@ -249,6 +252,43 @@ mod tests {
             }),
             LlmError::Unavailable(_)
         ));
+    }
+
+    #[test]
+    fn a_failure_the_client_reports_itself_is_sorted_by_what_it_says() {
+        for said in [
+            "quota",
+            "Credit balance is too low",
+            "Rate limit reached",
+            "API Error: Request timed out.",
+            "API Error: 529 Overloaded",
+        ] {
+            let error = sort_client_error(ClientError::Reported(said.into()));
+            assert!(matches!(error, LlmError::Unavailable(_)), "{error:?}");
+            assert!(
+                fuli_llm::is_source_trouble(&error),
+                "{said}: the source is waited for, no project spends its tries"
+            );
+        }
+        let too_long = sort_client_error(ClientError::Reported("Prompt is too long".into()));
+        assert!(
+            matches!(too_long, LlmError::Http { status: 413, .. }),
+            "{too_long:?}"
+        );
+        let filtered = sort_client_error(ClientError::Reported(
+            "the request was blocked by the content filter".into(),
+        ));
+        assert!(
+            matches!(filtered, LlmError::Http { status: 400, .. }),
+            "{filtered:?}"
+        );
+        for batch_trouble in [too_long, filtered, sort_client_error(timeout())] {
+            assert!(!fuli_llm::is_source_trouble(&batch_trouble));
+        }
+    }
+
+    fn timeout() -> ClientError {
+        ClientError::Timeout { secs: 300 }
     }
 
     #[test]

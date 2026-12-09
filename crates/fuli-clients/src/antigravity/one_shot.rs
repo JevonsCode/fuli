@@ -55,7 +55,7 @@ pub fn parse_output(stdout: &str) -> Result<String, ClientError> {
             .as_str()
             .map(String::from)
             .unwrap_or_else(|| v["error"].to_string());
-        return Err(ClientError::BadOutput(msg));
+        return Err(ClientError::Reported(msg));
     }
     for key in ["structured_output", "response"] {
         if let Some(s) = v.get(key).filter(|s| !s.is_null()) {
@@ -152,7 +152,7 @@ mod tests {
         );
         assert!(matches!(
             parse_output(r#"{"status":"ERROR","error":"quota"}"#),
-            Err(ClientError::BadOutput(m)) if m == "quota"
+            Err(ClientError::Reported(m)) if m == "quota"
         ));
         assert!(parse_output("plain text").is_err());
         assert!(parse_output(r#"{"other":1}"#).is_err());

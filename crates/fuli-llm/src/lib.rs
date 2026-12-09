@@ -13,6 +13,7 @@ mod http;
 pub mod openai_compat;
 pub mod port;
 pub mod presets;
+mod refusal;
 pub mod source;
 
 #[cfg(test)]
@@ -26,4 +27,5 @@ pub use extract::extract_json;
 pub use openai_compat::OpenAiCompatible;
 pub use port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
 pub use presets::{PRESETS, Preset, preset};
+pub use refusal::{client_reported, refused};
 pub use source::{ClientCandidate, NoSourceReason, SourceChoice, SourceInputs, pick_source};

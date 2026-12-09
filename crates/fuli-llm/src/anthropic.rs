@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::extract::extract_json;
 use crate::http::{Exchange, JsonPost, agent, redact};
 use crate::port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
+use crate::refusal::refused;
 
 /// The format version every `messages` endpoint accepts.
 const API_VERSION: &str = "2023-06-01";
@@ -105,10 +106,7 @@ impl DecisionModel for AnthropicMessages {
         };
         match post.send(&agent(self.timeout), &self.body(req))? {
             Exchange::Answer(answer) => self.to_decision(&answer),
-            Exchange::Rejected => Err(LlmError::Http {
-                status: 400,
-                body_snippet: "the endpoint rejected the request".to_string(),
-            }),
+            Exchange::Rejected(said) => Err(refused("the endpoint rejected the request", &said)),
         }
     }
 }

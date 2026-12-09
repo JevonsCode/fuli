@@ -119,6 +119,29 @@ impl Store {
         Ok(rows)
     }
 
+    /// Every proposal in one of `statuses` that belongs to this project or to no project
+    /// (`None`: only those of no project), latest answer first. No limit: callers compare
+    /// new suggestions with all of them, so an old "no" keeps counting.
+    pub fn proposals_in_reach(
+        &self,
+        statuses: &[ProposalStatus],
+        project_id: Option<&str>,
+    ) -> StoreResult<Vec<Proposal>> {
+        let marks: Vec<String> = (0..statuses.len()).map(|i| format!("?{}", i + 2)).collect();
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {PROPOSAL_COLS} FROM proposals
+             WHERE status IN ({}) AND (project_id IS NULL OR project_id = ?1)
+             ORDER BY COALESCE(decided_at, created_at) DESC, rowid DESC",
+            marks.join(", ")
+        ))?;
+        let mut values = vec![given(project_id)];
+        values.extend(statuses.iter().map(|s| Some(s.as_str().to_string())));
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(values), row_to_proposal)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn pending_proposal_count(&self) -> StoreResult<usize> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM proposals WHERE status = 'pending'",
@@ -327,5 +350,36 @@ mod tests {
         assert_eq!(waiting.status, ProposalStatus::Pending);
         assert_eq!(waiting.decided_by, "");
         assert_eq!(waiting.decided_at, rejected.decided_at);
+    }
+
+    #[test]
+    fn proposals_in_reach_are_this_project_s_and_global_ones_of_the_asked_statuses() {
+        let s = store();
+        let here = project(&s, "Here");
+        let there = project(&s, "There");
+        let ids = |statuses: &[ProposalStatus], project: Option<&str>| -> Vec<String> {
+            s.proposals_in_reach(statuses, project)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect()
+        };
+        let global = s.add_proposal(&input(None)).unwrap();
+        let mine = s.add_proposal(&input(Some(here.id.clone()))).unwrap();
+        let theirs = s.add_proposal(&input(Some(there.id.clone()))).unwrap();
+        let waiting = s.add_proposal(&input(Some(here.id.clone()))).unwrap();
+        for p in [&global, &mine, &theirs] {
+            s.reject_proposal(&p.id, "human").unwrap();
+        }
+        let no = [ProposalStatus::Rejected, ProposalStatus::Undone];
+        let found = ids(&no, Some(&here.id));
+        assert_eq!(found.len(), 2);
+        assert!(found.contains(&global.id) && found.contains(&mine.id));
+        assert_eq!(ids(&no, None), vec![global.id]);
+        assert_eq!(
+            ids(&[ProposalStatus::Pending], Some(&here.id)),
+            vec![waiting.id]
+        );
+        assert!(ids(&[], Some(&here.id)).is_empty());
     }
 }

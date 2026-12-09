@@ -3,87 +3,21 @@
 
 use std::cell::RefCell;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use fuli_domain::{
-    ApplyPolicy, EpisodeOrigin, HabitAuthority, HabitScope, HabitStatus, KnowledgeStatus,
-    ModelSourceKind, ProposalOp, ProposalStatus, TargetKind, TidyStatus,
+    ApplyPolicy, HabitAuthority, HabitScope, HabitStatus, KnowledgeStatus, ModelSourceKind,
+    ProposalOp, ProposalStatus, TargetKind, TidyStatus,
 };
 use fuli_llm::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
-use fuli_store::{EpisodeStart, HabitInput, KnowledgeInput, Store};
+use fuli_store::{HabitInput, KnowledgeInput, Store};
 use fuli_tidy::{
     BY_HUMAN, TidyError, TidySettings, apply_proposal, give_up_on_turns, tidy_project,
     undo_proposal,
 };
 
-/// Answers with a fixed JSON value and remembers what it was shown.
-struct Scripted {
-    answer: Result<Value, LlmError>,
-    shown: RefCell<Vec<String>>,
-}
-
-impl Scripted {
-    fn answering(ops: Value) -> Self {
-        Self {
-            answer: Ok(json!({ "ops": ops })),
-            shown: RefCell::new(Vec::new()),
-        }
-    }
-}
-
-impl DecisionModel for Scripted {
-    fn name(&self) -> String {
-        "scripted".into()
-    }
-
-    fn decide(&self, req: &DecisionRequest) -> Result<DecisionResponse, LlmError> {
-        self.shown.borrow_mut().push(req.user.clone());
-        self.answer.clone().map(|json| DecisionResponse {
-            json,
-            model: "small-model".into(),
-            tokens_in: 800,
-            tokens_out: 90,
-        })
-    }
-}
-
-fn turn(store: &Store, session: &str, project: Option<&str>, prompt: &str, reply: &str) {
-    store
-        .begin_episode(&EpisodeStart {
-            client_id: "claude-code".into(),
-            session_id: session.into(),
-            project_id: project.map(str::to_string),
-            prompt: prompt.into(),
-            origin: EpisodeOrigin::User,
-            ..Default::default()
-        })
-        .unwrap();
-    store
-        .finish_episode("claude-code", session, reply, &[], None)
-        .unwrap();
-}
-
-fn run(store: &Store, model: &Scripted, project: Option<&str>) -> fuli_tidy::TidyOutcome {
-    tidy_project(
-        store,
-        model,
-        ModelSourceKind::ApiKey,
-        project,
-        &TidySettings::default(),
-    )
-    .unwrap()
-    .expect("something was waiting")
-}
-
-const HABIT: &str = "发版前一定要先跑端到端测试，以后都这样。";
-
-fn stated_habit() -> Value {
-    json!({
-        "op": "add_habit", "scope": "project", "habit_class": "preference",
-        "habit_key": "release.checks", "body": "发版前先跑端到端测试",
-        "spans": ["S1"], "excerpt": "发版前一定要先跑端到端测试", "basis": "stated", "reason": "你明确说过",
-    })
-}
+mod common;
+use common::*;
 
 #[test]
 fn a_stated_habit_and_a_quoted_fact_take_effect_and_a_guess_waits() {
