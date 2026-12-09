@@ -414,7 +414,7 @@ mod tests {
             fuli_bin: "/opt/fuli/fuli".into(),
         };
         let open_first = "DSH: DSH has not been started yet, so it has no settings file. \
-                          Open DSH once, then run this again.\n";
+                          Open DSH once, then run fuli setup again.\n";
         for mode in [SetupMode::Preview, SetupMode::Apply] {
             let mut a = args(mode, false);
             a.client = Some("dsh".into());
@@ -457,7 +457,7 @@ mod tests {
             text.contains(
                 "  Some DSH profiles lack DeepSeek's hook bridge \
                  (@deepseek-ai/dsh-hooks-claude-code): FULI's tools work there, \
-                 but turns are not recorded. Install it, then run this again.\n"
+                 but turns are not recorded. Install it, then run fuli setup again.\n"
             ),
             "{text}"
         );
