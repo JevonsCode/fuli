@@ -44,6 +44,12 @@ fn picker(answer: Option<serde_json::Value>) -> impl Fn(&Store) -> StoreResult<O
 }
 
 fn record_turn(store: &Store, project: &str, n: usize) {
+    record_turn_at(store, project, n, 8);
+}
+
+/// Records a finished turn that started at `hour` o'clock on 2026-12-01, so a test can say
+/// which project has waited longest.
+fn record_turn_at(store: &Store, project: &str, n: usize, hour: u32) {
     store
         .begin_episode(&EpisodeStart {
             client_id: "codex".into(),
@@ -51,7 +57,7 @@ fn record_turn(store: &Store, project: &str, n: usize) {
             project_id: Some(project.into()),
             prompt: format!("question {n} about the deploy script"),
             origin: EpisodeOrigin::User,
-            started_at: Some("2026-12-01T08:00:00Z".into()),
+            started_at: Some(format!("2026-12-01T{hour:02}:00:00Z")),
             ..Default::default()
         })
         .unwrap();
@@ -61,7 +67,7 @@ fn record_turn(store: &Store, project: &str, n: usize) {
             "s1",
             &format!("answer {n}"),
             &[],
-            Some("2026-12-01T08:01:00Z"),
+            Some(&format!("2026-12-01T{hour:02}:01:00Z")),
         )
         .unwrap();
 }
@@ -293,7 +299,8 @@ fn a_source_that_answers_with_a_web_page_costs_one_try_a_round_and_skips_nothing
     for round in 1..=12 {
         let results = tidy_due(&store, &html, true).unwrap();
         assert_eq!(failed(&results), 1, "round {round}: {results:?}");
-        assert_eq!(asked.borrow().len(), round, "one try per round");
+        let tries = sizes(&asked, "Shop").len() + sizes(&asked, "Blog").len();
+        assert_eq!(tries, round, "one try per round");
         assert!(
             backing_off(&store),
             "round {round}: the source is waited for"
@@ -303,10 +310,19 @@ fn a_source_that_answers_with_a_web_page_costs_one_try_a_round_and_skips_nothing
     assert_eq!(waiting_total(&store), 8, "no turn is skipped");
     assert_eq!(skipped_turns(&store), 0);
     assert!(
-        sizes(&asked, "Shop").contains(&1) && sizes(&asked, "Blog").contains(&1),
-        "both projects got down to single turns and still kept them: {:?}",
+        sizes(&asked, "Shop").contains(&1) || sizes(&asked, "Blog").contains(&1),
+        "a project got down to a single turn and still kept it: {:?}",
         asked.borrow()
     );
+    assert!(
+        !probes(&asked).is_empty(),
+        "before giving up on that turn the source was asked an empty batch, which failed too"
+    );
+}
+
+/// The empty batches asked to check that the source answers at all.
+fn probes(asked: &Asked) -> Vec<usize> {
+    sizes(asked, "")
 }
 
 #[test]
@@ -348,13 +364,13 @@ fn a_source_too_slow_for_big_batches_still_tidies_everything_in_smaller_ones() {
 fn a_single_bad_turn_on_a_working_source_is_skipped_after_the_tries() {
     let store = Store::open_in_memory().unwrap();
     let broken = store.create_project("Broken", "").unwrap();
-    let fine = store.create_project("Fine", "").unwrap();
     for n in 0..8 {
         record_turn(&store, &broken.id, n);
     }
     store
         .set_setting(settings::TIDY_MAX_TURNS_PER_RUN, "8")
         .unwrap();
+    // Only this project's turns fail; an empty batch gets an answer.
     let (picky, asked) = scripted(|project, _| {
         if project == "Broken" {
             Err(LlmError::BadOutput("cut off".into()))
@@ -363,30 +379,27 @@ fn a_single_bad_turn_on_a_working_source_is_skipped_after_the_tries() {
         }
     });
 
-    // Alone, the failure could be the source's: it is waited for.
-    let first = tidy_due(&store, &picky, true).unwrap();
-    assert_eq!(failed(&first), 1);
-    assert!(backing_off(&store));
-
-    // From now on another project gets answers every round, and goes first.
     let mut last = Vec::new();
-    for n in 0..3 {
-        end_the_wait(&store);
-        record_turn(&store, &fine.id, 10 + n);
+    for round in 1..=4 {
         last = tidy_due(&store, &picky, true).unwrap();
-        assert_eq!(
-            last[0].project_id.as_deref(),
-            Some(fine.id.as_str()),
-            "the failing project goes last"
-        );
-        assert!(matches!(last[0].outcome, BatchOutcome::Ran { .. }));
-        assert!(!backing_off(&store), "one bad batch does not stop tidying");
+        assert_eq!(failed(&last), 1, "round {round}: {last:?}");
+        if round < 4 {
+            assert!(backing_off(&store), "round {round}: nothing answered yet");
+            assert!(probes(&asked).is_empty(), "round {round}: no check yet");
+        }
+        end_the_wait(&store);
     }
     assert_eq!(sizes(&asked, "Broken"), vec![8, 4, 2, 1]);
-    let BatchOutcome::Failed(why) = &last[1].outcome else {
-        panic!("{:?}", last[1].outcome);
+    assert_eq!(probes(&asked), vec![0], "one empty batch, asked once");
+    let BatchOutcome::Failed(why) = &last[0].outcome else {
+        panic!("{:?}", last[0].outcome);
     };
     assert!(why.contains("this turn was skipped"), "{why}");
+    assert!(
+        !backing_off(&store),
+        "the source answered, so it is not waited for"
+    );
+    assert!(!settings::text(&store, LAST_ANSWER_KEY).unwrap().is_empty());
     assert_eq!(
         store.episodes_waiting(Some(&broken.id), 20).unwrap().len(),
         7,
@@ -407,53 +420,120 @@ fn a_single_bad_turn_on_a_working_source_is_skipped_after_the_tries() {
 }
 
 #[test]
-fn an_answer_from_before_the_failures_began_does_not_let_a_turn_be_skipped() {
+fn an_outage_of_several_rounds_followed_by_one_flaky_failure_skips_nothing() {
     let store = Store::open_in_memory().unwrap();
-    let broken = store.create_project("Broken", "").unwrap();
-    let fine = store.create_project("Fine", "").unwrap();
-    record_turn(&store, &fine.id, 0);
-    let (picky, asked) = scripted(|project, _| {
-        if project == "Broken" {
-            Err(LlmError::BadOutput("cut off".into()))
-        } else {
+    let shop = store.create_project("Shop", "").unwrap();
+    let blog = store.create_project("Blog", "").unwrap();
+    for n in 0..8 {
+        record_turn_at(&store, &blog.id, n, 9);
+    }
+    store
+        .set_setting(settings::TIDY_MAX_TURNS_PER_RUN, "8")
+        .unwrap();
+    // The source is down (it answers with a web page, which looks like a bad batch) until
+    // `down` is cleared; after that Blog's next try fails once more, then all is well.
+    let down = Rc::new(Cell::new(true));
+    let flaky_left = Rc::new(Cell::new(1));
+    let (source, asked) = scripted({
+        let down = down.clone();
+        move |project, _| {
+            if down.get() {
+                return Err(LlmError::BadOutput("<!DOCTYPE html><html>".into()));
+            }
+            if project == "Blog" && flaky_left.get() > 0 {
+                flaky_left.set(flaky_left.get() - 1);
+                return Err(LlmError::BadOutput("cut off".into()));
+            }
             Ok(())
         }
     });
-    tidy_due(&store, &picky, true).unwrap();
-    assert!(!settings::text(&store, LAST_ANSWER_KEY).unwrap().is_empty());
 
-    for n in 0..4 {
-        record_turn(&store, &broken.id, n);
-    }
-    store
-        .set_setting(settings::TIDY_MAX_TURNS_PER_RUN, "4")
-        .unwrap();
-    for _ in 0..6 {
-        tidy_due(&store, &picky, true).unwrap();
+    for round in 1..=6 {
+        tidy_due(&store, &source, true).unwrap();
+        assert!(
+            backing_off(&store),
+            "round {round}: the source is waited for"
+        );
         end_the_wait(&store);
     }
-    assert_eq!(sizes(&asked, "Broken"), vec![4, 2, 1, 1, 1, 1]);
+    assert_eq!(sizes(&asked, "Blog"), vec![8, 4, 2, 1, 1, 1]);
     assert_eq!(
-        store.episodes_waiting(Some(&broken.id), 10).unwrap().len(),
-        4,
-        "no answer came since the failures began, so the source may be at fault"
+        probes(&asked).len(),
+        3,
+        "the empty batch failed too, each time"
     );
     assert_eq!(
-        settings::text(&store, &format!("tidy.failures.{}", broken.id)).unwrap(),
-        "6",
-        "the count is kept"
+        skipped_turns(&store),
+        0,
+        "nothing is skipped while the source is down"
     );
 
-    record_turn(&store, &fine.id, 1);
-    let results = tidy_due(&store, &picky, true).unwrap();
-    let BatchOutcome::Failed(why) = &results[1].outcome else {
-        panic!("{results:?}");
-    };
-    assert!(why.contains("this turn was skipped"), "{why}");
-    assert_eq!(
-        store.episodes_waiting(Some(&broken.id), 10).unwrap().len(),
-        3
+    // The source is back: Shop, waiting longer, gets an answer; Blog's try fails once.
+    down.set(false);
+    record_turn_at(&store, &shop.id, 0, 7);
+    let results = tidy_due(&store, &source, true).unwrap();
+    assert!(
+        matches!(results[0].outcome, BatchOutcome::Ran { .. }),
+        "{results:?}"
     );
+    assert_eq!(
+        results[1].outcome,
+        BatchOutcome::Failed(LlmError::BadOutput("cut off".into()).to_string()),
+        "the failure is not counted with the ones from the outage"
+    );
+    assert_eq!(
+        settings::text(&store, &format!("tidy.failures.{}", blog.id)).unwrap(),
+        "1",
+        "the count starts over after the source answered"
+    );
+    assert!(!backing_off(&store));
+
+    let results = tidy_due(&store, &source, true).unwrap();
+    assert!(
+        matches!(results[0].outcome, BatchOutcome::Ran { .. }),
+        "{results:?}"
+    );
+    assert_eq!(skipped_turns(&store), 0);
+    assert_eq!(
+        store.episodes_waiting(Some(&blog.id), 20).unwrap().len(),
+        4,
+        "half the batch was read, none was given up on"
+    );
+}
+
+#[test]
+fn a_project_with_one_past_failure_still_gets_its_turn_within_the_daily_cap() {
+    let store = Store::open_in_memory().unwrap();
+    let older = store.create_project("Older", "").unwrap();
+    let newer = store.create_project("Newer", "").unwrap();
+    record_turn_at(&store, &older.id, 0, 7);
+    record_turn_at(&store, &newer.id, 0, 9);
+    store
+        .set_setting(&format!("tidy.failures.{}", older.id), "1")
+        .unwrap();
+    store
+        .set_setting(
+            &format!("tidy.failing_since.{}", older.id),
+            "2026-12-01T10:00:00Z",
+        )
+        .unwrap();
+    store
+        .set_setting(settings::TIDY_MAX_RUNS_PER_DAY, "1")
+        .unwrap();
+    let (fine, asked) = scripted(|_, _| Ok(()));
+
+    let results = tidy_due(&store, &fine, false).unwrap();
+    assert_eq!(results[0].project_id.as_deref(), Some(older.id.as_str()));
+    assert!(
+        matches!(results[0].outcome, BatchOutcome::Ran { .. }),
+        "{results:?}"
+    );
+    assert_eq!(
+        results[1].outcome,
+        BatchOutcome::Waited(WaitReason::DailyCapReached)
+    );
+    assert_eq!(sizes(&asked, "Older"), vec![1]);
+    assert!(sizes(&asked, "Newer").is_empty());
 }
 
 #[test]
@@ -489,7 +569,8 @@ fn a_batch_the_endpoint_filters_is_halved_and_the_others_are_still_tidied() {
     );
 
     end_the_wait(&store);
-    record_turn(&store, &fine.id, 9);
+    // Fine has waited longer, so it goes first.
+    record_turn_at(&store, &fine.id, 9, 7);
     let second = tidy_due(&store, &picky, true).unwrap();
     assert_eq!(second.len(), 2);
     assert!(matches!(second[0].outcome, BatchOutcome::Ran { .. }));

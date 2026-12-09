@@ -16,7 +16,7 @@ use fuli_llm::{LlmError, is_source_trouble, next_attempt_after};
 use fuli_store::{Store, StoreResult};
 use fuli_tidy::{
     Gate, GateInputs, TidyError, TidySettings, WaitReason, give_up_on_turns, should_run,
-    tidy_project,
+    source_answers, tidy_project,
 };
 
 use crate::app::App;
@@ -29,15 +29,16 @@ use crate::{settings, source_sync, spool_pickup};
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// Failed runs in a row because of the source, kept so each wait is longer than the last.
 const FAILURES_KEY: &str = "tidy.failures";
-/// Failed runs in a row on one project's oldest turns; the project id (or `none`) follows.
+/// Failed runs in a row on one project's oldest turns since the source last gave a usable
+/// answer; the project id (or `none`) follows.
 const PROJECT_FAILURES_PREFIX: &str = "tidy.failures.";
 /// When one project's failures in a row began; the project id (or `none`) follows.
 const FAILING_SINCE_PREFIX: &str = "tidy.failing_since.";
 /// When the model source last gave a usable answer, for any project.
 const LAST_ANSWER_KEY: &str = "tidy.last_answer_at";
 /// After at least this many failures in a row on one project's turns, once a try was down
-/// to a single turn, and only if the source answered some project since the failures
-/// began, that one turn is skipped.
+/// to a single turn, and only if the source then answers an empty batch, that one turn is
+/// skipped.
 const GIVE_UP_AFTER: u32 = 3;
 /// A run still marked running after this many timeouts was cut off by a stop.
 const STALE_AFTER_TIMEOUTS: u64 = 4;
@@ -87,6 +88,7 @@ pub struct BatchResult {
 /// A failure on a project's batch halves its next batch. The round stops and the source
 /// is waited for when the source itself is in trouble, or when a batch failed before any
 /// project got a usable answer in this round, so a broken source costs one try per round.
+/// Projects take their turn in the order `waiting_batches` gives: oldest waiting first.
 pub fn tidy_due(
     store: &Store,
     pick: &dyn Fn(&Store) -> StoreResult<Option<Picked>>,
@@ -115,19 +117,11 @@ pub fn tidy_due(
     let backoff_until =
         Some(settings::text(store, settings::TIDY_BACKOFF_UNTIL)?).filter(|t| !t.is_empty());
 
-    // Projects that have been failing go last: a project that worked before is the better
-    // test of whether the source works now, and one project's bad turn then never holds
-    // up the others.
-    let mut ordered = Vec::with_capacity(batches.len());
-    for batch in batches {
-        let failures = count(store, &project_failures_key(batch.project_id.as_deref()))?;
-        ordered.push((failures, batch));
-    }
-    ordered.sort_by_key(|(failures, _)| *failures);
-
+    // Projects take their turn oldest waiting first, whatever happened to them before, so
+    // a project that failed once is not left behind the daily cap.
     let mut results = Vec::new();
     let mut answered_this_round = false;
-    for (earlier_failures, batch) in ordered {
+    for batch in batches {
         let gate = should_run(
             &GateInputs {
                 waiting_turns: batch.turns,
@@ -158,6 +152,7 @@ pub fn tidy_due(
         let project_id = batch.project_id.as_deref();
         let failures_key = project_failures_key(project_id);
         let since_key = failing_since_key(project_id);
+        let earlier_failures = count(store, &failures_key)?;
         let batch_settings = smaller_after_failures(&tidy, earlier_failures);
         let run = tidy_project(
             store,
@@ -169,11 +164,9 @@ pub fn tidy_due(
         let mut stop_round = false;
         let outcome = match run {
             Ok(Some(done)) => {
-                store.delete_setting(FAILURES_KEY)?;
                 store.delete_setting(&failures_key)?;
                 store.delete_setting(&since_key)?;
-                store.delete_setting(settings::TIDY_BACKOFF_UNTIL)?;
-                store.set_setting(LAST_ANSWER_KEY, &precise_now())?;
+                note_usable_answer(store)?;
                 answered_this_round = true;
                 runs_last_24h += 1;
                 BatchOutcome::Ran {
@@ -193,40 +186,73 @@ pub fn tidy_due(
             }
             Err(TidyError::Model(err)) => {
                 runs_last_24h += 1;
-                let failures = earlier_failures + 1;
-                if settings::text(store, &since_key)?.is_empty() {
+                // Only failures since the source last gave a usable answer count: a count
+                // that began before that answer (say, while the source was down) starts
+                // over with this failure.
+                let count_is_old = settings::text(store, &since_key)?.is_empty()
+                    || answered_since(store, &since_key)?;
+                let failures = if count_is_old {
                     store.set_setting(&since_key, &precise_now())?;
-                }
-                let one_turn = batch_settings.caps.max_turns_per_run <= 1 || waiting_turns <= 1;
-                let give_up =
-                    failures >= GIVE_UP_AFTER && one_turn && answered_since(store, &since_key)?;
-                if !answered_this_round {
-                    // Nothing has answered in this round: the source may be what is broken
-                    // (a wrong address, pages instead of JSON), so wait for it rather
-                    // than spend a try on every project.
-                    stop_round = true;
-                    back_off(store, &err)?;
-                }
-                if !give_up {
-                    // Keep halving until the try holds a single turn, and give up on that
-                    // turn only once the source showed it can answer.
-                    store.set_setting(&failures_key, &failures.to_string())?;
-                    BatchOutcome::Failed(err.to_string())
+                    1
                 } else {
-                    store.delete_setting(&failures_key)?;
-                    store.delete_setting(&since_key)?;
-                    let why = err.to_string();
-                    let mut single = batch_settings.clone();
-                    single.caps.max_turns_per_run = 1;
-                    give_up_on_turns(
-                        store,
-                        picked.kind,
-                        &picked.model.name(),
-                        project_id,
-                        &single,
-                        &why,
-                    )?;
-                    BatchOutcome::Failed(format!("{why}; this turn was skipped"))
+                    earlier_failures + 1
+                };
+                let one_turn = batch_settings.caps.max_turns_per_run <= 1 || waiting_turns <= 1;
+                // So nothing has answered since the count began. Before giving up on the
+                // turn, ask the source the smallest question there is: only if it answers
+                // that is the turn itself to blame.
+                let check = (failures >= GIVE_UP_AFTER && one_turn)
+                    .then(|| source_answers(picked.model.as_ref()));
+                match &check {
+                    Some(Ok(())) => {
+                        note_usable_answer(store)?;
+                        answered_this_round = true;
+                    }
+                    Some(Err(check_err)) => {
+                        stop_round = true;
+                        back_off(store, check_err)?;
+                    }
+                    None if !answered_this_round => {
+                        // Nothing has answered in this round: the source may be what is
+                        // broken (a wrong address, pages instead of JSON), so wait for it
+                        // rather than spend a try on every project.
+                        stop_round = true;
+                        back_off(store, &err)?;
+                    }
+                    None => {}
+                }
+                let why = err.to_string();
+                match check {
+                    Some(Ok(())) => {
+                        store.delete_setting(&failures_key)?;
+                        store.delete_setting(&since_key)?;
+                        let mut single = batch_settings.clone();
+                        single.caps.max_turns_per_run = 1;
+                        give_up_on_turns(
+                            store,
+                            picked.kind,
+                            &picked.model.name(),
+                            project_id,
+                            &single,
+                            &why,
+                        )?;
+                        BatchOutcome::Failed(format!(
+                            "{why}; the source answered an empty batch, so this turn was skipped"
+                        ))
+                    }
+                    Some(Err(check_err)) => {
+                        // Keep the count: the source did not answer even the smallest
+                        // question, so nothing is skipped and it is waited for.
+                        store.set_setting(&failures_key, &failures.to_string())?;
+                        BatchOutcome::Failed(format!(
+                            "{why}; the source did not answer an empty batch either: {check_err}"
+                        ))
+                    }
+                    None => {
+                        // Keep halving until the try holds a single turn.
+                        store.set_setting(&failures_key, &failures.to_string())?;
+                        BatchOutcome::Failed(why)
+                    }
                 }
             }
         };
@@ -243,6 +269,13 @@ pub fn tidy_due(
         }
     }
     Ok(results)
+}
+
+/// Records that the source just gave a usable answer: the wait for it ends.
+fn note_usable_answer(store: &Store) -> StoreResult<()> {
+    store.delete_setting(FAILURES_KEY)?;
+    store.delete_setting(settings::TIDY_BACKOFF_UNTIL)?;
+    store.set_setting(LAST_ANSWER_KEY, &precise_now())
 }
 
 /// Starts or lengthens the wait for every project after the source failed.
