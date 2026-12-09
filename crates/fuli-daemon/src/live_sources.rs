@@ -133,6 +133,7 @@ impl LiveAnswer {
                 review: false,
                 conflicts_with: Vec::new(),
                 cite: format!("[{}: {}]({})", from.kind.cite_label(), from.name, hit.uri),
+                aliases: Vec::new(),
             });
         }
         for (id, reason) in batch.failed {

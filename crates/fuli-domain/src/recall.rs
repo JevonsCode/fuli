@@ -86,6 +86,10 @@ pub struct RecallHit {
     /// A link or citation for outside sources.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cite: String,
+    /// The other names the search index also matched on (a piece's aliases, a document's
+    /// path). Used only to judge which words of a question the hit mentions; never sent.
+    #[serde(skip)]
+    pub aliases: Vec<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -147,6 +151,7 @@ mod tests {
             review: false,
             conflicts_with: Vec::new(),
             cite: String::new(),
+            aliases: vec!["deploy".into()],
         };
         let sent = serde_json::to_value(&hit).unwrap();
         assert_eq!(

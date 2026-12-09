@@ -8,10 +8,15 @@ use fuli_domain::{
 use fuli_search::{RecallRequest, recall};
 use fuli_store::Store;
 
+use super::start_size::{count_left_out, fit};
 use super::{Env, Outcome, ToolError, ToolResult, args, rows};
 use crate::calls::clip_chars;
 
 const MAX_HABITS: usize = 12;
+/// Keys of habits in conflict, and names of the bots that could be this session, given at
+/// most; the rest are counted. Each is given whole, so the lists stay short instead.
+const MAX_IN_CONFLICT: usize = 8;
+const MAX_BOTS_HERE: usize = 8;
 const MAX_WORK_ROWS: usize = 5;
 const MAX_NOTES: usize = 5;
 const MAX_OWNERS: usize = 8;
@@ -23,8 +28,6 @@ const RELATED_SCORE_SHARE: f64 = 0.25;
 const MAX_RECENT: usize = 3;
 const RECENT_HOURS: i64 = 24;
 const RECENT_PROMPT_CHARS: usize = 100;
-/// The whole answer stays under this many bytes; every task pays for it once.
-const MAX_START_BYTES: usize = 6000;
 
 pub fn run(env: &Env<'_>) -> ToolResult {
     let store = env.store;
@@ -58,7 +61,7 @@ pub fn run(env: &Env<'_>) -> ToolResult {
         "you": bot.as_ref().map(|b| {
             let mut you = json!({
                 "name": b.name,
-                "duty": b.duty,
+                "duty": rows::preview(&b.duty),
                 "reply_lang": b.reply_lang,
             });
             if !b.permissions.owns.is_empty() {
@@ -69,7 +72,7 @@ pub fn run(env: &Env<'_>) -> ToolResult {
         "project": ctx.project.as_ref().map(|p| json!({
             "id": p.id,
             "name": p.name,
-            "about": p.description,
+            "about": rows::preview(&p.description),
         })),
         "rules": habits.hard_rules.iter().map(rule_line).collect::<Vec<_>>(),
         "habits": habits
@@ -80,43 +83,48 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             .collect::<Vec<_>>(),
     });
     let extra = data.as_object_mut().expect("built as an object above");
+    // The folder the bot named, only when it is what placed this answer: its tool server
+    // then works from there. A call already placed by its own folder or conversation
+    // ignores the named one, and says nothing here.
+    if let Some(folder) =
+        args::given(env.args, "folder").filter(|f| ctx.project.is_some() && *f == ctx.cwd)
+    {
+        extra.insert("folder".into(), json!(folder));
+    }
     if ctx.project.is_none() {
         extra.insert(
             "project_hint".into(),
             json!("This folder is in no FULI project, so only global memory applies. If you work in a project's folder, call fuli_start again with `folder`; otherwise the person can add this one to a project."),
         );
     }
-    if habits.preferences.len() > MAX_HABITS {
-        extra.insert(
-            "more_habits".into(),
-            json!(format!(
-                "{} more: fuli_manage habit.list",
-                habits.preferences.len() - MAX_HABITS
-            )),
-        );
-    }
+    count_left_out(
+        extra,
+        "habits",
+        habits.preferences.len().saturating_sub(MAX_HABITS),
+    );
     if !habits.conflicts.is_empty() {
         // Two habits that disagree are the person's to settle; the bot is told, not asked to pick.
+        let keys = habits.conflicts.iter().map(|c| c.key.as_str());
         extra.insert(
             "habits_in_conflict".into(),
-            json!(
-                habits
-                    .conflicts
-                    .iter()
-                    .map(|c| c.key.as_str())
-                    .collect::<Vec<_>>()
-            ),
+            json!(keys.take(MAX_IN_CONFLICT).collect::<Vec<_>>()),
+        );
+        count_left_out(
+            extra,
+            "habits_in_conflict",
+            habits.conflicts.len().saturating_sub(MAX_IN_CONFLICT),
         );
     }
     if bot.is_none() && !ctx.bot_candidates.is_empty() {
+        let names = ctx.bot_candidates.iter().map(|b| b.name.as_str());
         extra.insert(
             "bots_here".into(),
-            json!(
-                ctx.bot_candidates
-                    .iter()
-                    .map(|b| b.name.as_str())
-                    .collect::<Vec<_>>()
-            ),
+            json!(names.take(MAX_BOTS_HERE).collect::<Vec<_>>()),
+        );
+        count_left_out(
+            extra,
+            "bots_here",
+            ctx.bot_candidates.len().saturating_sub(MAX_BOTS_HERE),
         );
     }
 
@@ -190,7 +198,8 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             );
         }
     }
-    fit(&mut data);
+    let rule_names: Vec<String> = habits.hard_rules.iter().map(|r| r.key.clone()).collect();
+    fit(&mut data, &rule_names);
     Ok(Outcome::noted(
         data,
         match (&bot, &ctx.project) {
@@ -298,37 +307,8 @@ fn recent_elsewhere(env: &Env<'_>, project_id: &str) -> Result<Vec<Value>, ToolE
     Ok(out)
 }
 
-/// Keeps the answer under `MAX_START_BYTES`: the last rows of the lists go first, in this
-/// order, and the answer says it was cut.
-fn fit(data: &mut Value) {
-    const TRIM_ORDER: [&str; 7] = [
-        "related",
-        "recent",
-        "your_notes",
-        "owned_by_others",
-        "work",
-        "habits",
-        "rules",
-    ];
-    let mut cut = false;
-    for field in TRIM_ORDER {
-        while data.to_string().len() > MAX_START_BYTES {
-            let Some(list) = data.get_mut(field).and_then(Value::as_array_mut) else {
-                break;
-            };
-            if list.pop().is_none() {
-                break;
-            }
-            cut = true;
-        }
-    }
-    if cut {
-        data["cut"] =
-            json!("Cut to size: fuli_manage habit.list and fuli_board list show the rest.");
-    }
-}
-
-/// The board row to pick up again and where it was left.
+/// The board row to pick up again and where it was left, whole: a handoff cut short loses
+/// what the next session needs. `start_size::fit` clips it only when the answer is too large.
 fn resume(
     env: &Env<'_>,
     work_item_id: &str,
@@ -357,13 +337,7 @@ fn resume(
         "state": row.state,
         "next_steps": row.next_steps,
         "needs_decision": row.needs_decision,
-        "last_checkpoint": last.map(|c| json!({
-            "state": c.state,
-            "next_steps": c.next_steps,
-            "decisions": c.decisions,
-            "by": c.client_id,
-            "at": c.created_at,
-        })),
+        "last_checkpoint": last.as_ref().map(rows::checkpoint),
     }))
 }
 
@@ -713,7 +687,8 @@ mod tests {
         assert_eq!(data["more_habits"], "3 more: fuli_manage habit.list");
         assert!(data.get("cut").is_none());
 
-        // However many rules pile up, the answer keeps its size and says it was cut.
+        // However many rules pile up, the answer keeps its size, says it was cut, and
+        // leaves no hard rule out: the last ones come by name.
         for n in 0..60 {
             app.store()
                 .save_habit(&HabitInput {
@@ -725,7 +700,263 @@ mod tests {
                 .unwrap();
         }
         let data = bot_call(&app, TOOL_START, json!({"task": "x"})).unwrap();
-        assert!(data.to_string().len() <= super::MAX_START_BYTES);
+        assert!(data.to_string().len() <= super::super::start_size::MAX_START_BYTES);
         assert!(data["cut"].as_str().unwrap().contains("habit.list"));
+        let rules = data["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 61);
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.as_str().unwrap().starts_with("rule."))
+        );
+    }
+
+    #[test]
+    fn long_resume_notes_a_long_about_and_duty_are_clipped_and_the_rules_stay() {
+        let app = app("start-resume-size");
+        let (project_id, bot_id) = shop_with_mira(&app);
+        let long = "写了很长的交接说明，".repeat(200);
+        let row_id = {
+            let store = app.store();
+            store
+                .save_habit(&HabitInput {
+                    scope: HabitScope::Project,
+                    scope_id: project_id.clone(),
+                    class: HabitClass::HardRule,
+                    key: "git.push".into(),
+                    content: "Never push without asking.".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let row = store
+                .create_work_item(&project_id, Some(&bot_id), "Checkout page", &long)
+                .unwrap();
+            store
+                .add_checkpoint(&CheckpointInput {
+                    work_item_id: row.id.clone(),
+                    goal: "Checkout page".into(),
+                    state: long.clone(),
+                    next_steps: vec![long.clone(); 9],
+                    client_id: "claude-code".into(),
+                    session_id: "old".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            row.id
+        };
+        window_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "bot.update", "args": {"bot": "Mira", "duty": long}}),
+        )
+        .unwrap();
+        let data = bot_call(
+            &app,
+            TOOL_START,
+            json!({"task": "finish checkout", "work_item_id": row_id}),
+        )
+        .unwrap();
+        let size = data.to_string().len();
+        assert!(size <= super::super::start_size::MAX_START_BYTES, "{size}");
+        // The steps gave way; the person's hard rule did not.
+        assert_eq!(data["rules"], json!(["Never push without asking."]));
+        assert!(data["cut"].is_string());
+        let resume = &data["resume"];
+        assert!(resume["state"].as_str().unwrap().chars().count() <= 160);
+        let last = &resume["last_checkpoint"];
+        assert!(last["state"].as_str().unwrap().chars().count() <= 160);
+        // Nine long steps were left; at most five come, and they are the first to give way.
+        assert!(last["next_steps"].as_array().unwrap().len() <= 5);
+        let note = resume["cut"].as_str().unwrap();
+        assert!(
+            note.contains("left out") && note.contains("fuli_board"),
+            "{note}"
+        );
+        assert!(data["you"]["duty"].as_str().unwrap().chars().count() <= 160);
+    }
+
+    #[test]
+    fn a_clipped_handoff_points_at_a_read_that_shows_everything_left_out() {
+        use fuli_domain::{DecisionRecord, WorkStatus};
+        use fuli_ipc::tools::TOOL_BOARD;
+        use fuli_store::WorkItemUpdate;
+
+        let app = app("start-resume-pointer");
+        let (project_id, bot_id) = shop_with_mira(&app);
+        let long = "写了很长的交接说明，".repeat(200);
+        let steps: Vec<String> = (0..9).map(|n| format!("step {n}")).collect();
+        let row_id = {
+            let store = app.store();
+            let row = store
+                .create_work_item(&project_id, Some(&bot_id), "Checkout page", &long)
+                .unwrap();
+            store
+                .add_checkpoint(&CheckpointInput {
+                    work_item_id: row.id.clone(),
+                    goal: "Checkout page".into(),
+                    state: long.clone(),
+                    next_steps: steps.clone(),
+                    decisions: (0..9)
+                        .map(|n| DecisionRecord {
+                            decision: format!("decided {n}"),
+                            reason: String::new(),
+                        })
+                        .collect(),
+                    client_id: "claude-code".into(),
+                    session_id: "old".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            // Done rows are left off the plain list; the pointer still has to reach this one.
+            store
+                .update_work_item(
+                    &row.id,
+                    &WorkItemUpdate {
+                        status: Some(WorkStatus::Done),
+                        next_steps: Some(steps.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            row.id
+        };
+        let data = bot_call(&app, TOOL_START, json!({"work_item_id": row_id})).unwrap();
+        let resume = &data["resume"];
+        let note = resume["cut"].as_str().unwrap();
+        let left_out: usize = note
+            .split_whitespace()
+            .find_map(|w| w.parse().ok())
+            .expect("the note counts what was left out");
+        let given = ["next_steps"]
+            .iter()
+            .map(|f| resume[f].as_array().unwrap().len())
+            .sum::<usize>()
+            + ["next_steps", "decisions"]
+                .iter()
+                .map(|f| resume["last_checkpoint"][f].as_array().unwrap().len())
+                .sum::<usize>();
+        assert!(
+            note.contains("work_item_id") && note.contains("`full`"),
+            "{note}"
+        );
+
+        // The read the note names shows the row whole, and every item left out.
+        let whole = bot_call(
+            &app,
+            TOOL_BOARD,
+            json!({"action": "list", "work_item_id": row_id, "full": true}),
+        )
+        .unwrap();
+        let rows = whole["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["id"], row_id.as_str());
+        assert_eq!(row["state"], long.as_str());
+        assert_eq!(row["next_steps"], json!(steps));
+        let last = &row["last_checkpoint"];
+        assert_eq!(last["state"], long.as_str());
+        assert_eq!(last["next_steps"], json!(steps));
+        assert_eq!(last["decisions"].as_array().unwrap().len(), 9);
+        assert_eq!(last["decisions"][8]["decision"], "decided 8");
+        assert_eq!(given + left_out, 27, "the count is what the read adds");
+    }
+
+    #[test]
+    fn long_lists_of_bots_and_habits_in_conflict_are_capped_counted_and_given_whole() {
+        use fuli_domain::{BotRole, DirKind};
+
+        let app = app("start-capped-lists");
+        let long_name = format!("Barista {}", "x".repeat(300));
+        {
+            let store = app.store();
+            let cafe = store.create_project("Cafe", "").unwrap();
+            store
+                .add_project_dir(&cafe.id, DirKind::DirPath, "/work/cafe", "")
+                .unwrap();
+            // Twelve bots and no lead: the session could be any of them.
+            for n in 0..12 {
+                let name = match n {
+                    0 => long_name.clone(),
+                    n => format!("bot {n:02}"),
+                };
+                let bot = store.create_bot(&name, "", "en", None).unwrap();
+                store
+                    .join_project(&bot.id, &cafe.id, BotRole::Member)
+                    .unwrap();
+            }
+            // Ten keys, each worded two ways in the same range.
+            for n in 0..10 {
+                for wording in ["short", "long"] {
+                    store
+                        .save_habit(&HabitInput {
+                            key: format!("reply.{n:02}"),
+                            content: format!("{wording} answers"),
+                            ..Default::default()
+                        })
+                        .unwrap();
+                }
+            }
+        }
+        let data = call_as(
+            &app,
+            "mcp",
+            "codex",
+            Some("s1"),
+            "/work/cafe",
+            TOOL_START,
+            json!({"task": "x"}),
+        )
+        .unwrap();
+        let bots = data["bots_here"].as_array().unwrap();
+        assert_eq!(bots.len(), 8);
+        assert!(
+            bots.iter().any(|b| *b == long_name.as_str()),
+            "a name is never clipped"
+        );
+        assert_eq!(data["more_bots"], "4 more: fuli_manage bot.list");
+        assert_eq!(data["habits_in_conflict"].as_array().unwrap().len(), 8);
+        assert_eq!(data["more_in_conflict"], "2 more: fuli_manage habit.list");
+        assert!(
+            data.get("cut").is_none(),
+            "short lists fit without trimming"
+        );
+    }
+
+    #[test]
+    fn a_handoff_that_fits_comes_whole() {
+        let app = app("start-resume-whole");
+        let (project_id, bot_id) = shop_with_mira(&app);
+        let state = format!(
+            "form built;{}",
+            " payment needs the sandbox key.".repeat(20)
+        );
+        let steps: Vec<String> = (0..8).map(|n| format!("step {n}")).collect();
+        let row_id = {
+            let store = app.store();
+            let row = store
+                .create_work_item(&project_id, Some(&bot_id), "Checkout page", &state)
+                .unwrap();
+            store
+                .add_checkpoint(&CheckpointInput {
+                    work_item_id: row.id.clone(),
+                    goal: "Checkout page".into(),
+                    state: state.clone(),
+                    next_steps: steps.clone(),
+                    client_id: "claude-code".into(),
+                    session_id: "old".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            row.id
+        };
+        let data = bot_call(&app, TOOL_START, json!({"work_item_id": row_id})).unwrap();
+        assert!(state.chars().count() > 160);
+        assert_eq!(data["resume"]["state"], state.as_str());
+        assert_eq!(data["resume"]["last_checkpoint"]["state"], state.as_str());
+        assert_eq!(
+            data["resume"]["last_checkpoint"]["next_steps"],
+            json!(steps)
+        );
+        assert!(data["resume"].get("cut").is_none() && data.get("cut").is_none());
     }
 }

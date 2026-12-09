@@ -201,9 +201,12 @@ fn work_in_first_root(session: &mut McpSession, result: Option<&Value>) {
 }
 
 /// A bot whose tool server runs outside every project names its folder when it starts work
-/// (`fuli_start` with `folder`). When that folder is a project's, this conversation's later
-/// calls come from there. Each conversation has its own tool server, so two conversations of
-/// one client never take each other's folder.
+/// (`fuli_start` with `folder`). Only when the service placed the call by that folder, which
+/// its answer says by giving the folder back, do this server's later calls come from there.
+/// A call the service already placed by this server's own folder or conversation ignores
+/// the named one, and so does this server. Some clients run one tool server for several
+/// conversations (one per window or per instance); the folder then holds for all of them,
+/// as the service's own memory of a named folder does per client and folder.
 fn work_in_named_folder(session: &mut McpSession, params: &Value, result: &Value) {
     let named = params.pointer("/arguments/folder").and_then(Value::as_str);
     let Some(folder) = named.map(str::trim).filter(|f| !f.is_empty()) else {
@@ -216,7 +219,12 @@ fn work_in_named_folder(session: &mut McpSession, params: &Value, result: &Value
         .pointer("/content/0/text")
         .and_then(Value::as_str)
         .and_then(|text| serde_json::from_str::<Value>(text).ok());
-    if answer.is_some_and(|a| a["project"].is_object()) {
+    let used = answer
+        .as_ref()
+        .and_then(|a| a.get("folder"))
+        .and_then(Value::as_str)
+        .map(str::trim);
+    if used == Some(folder) {
         session.cwd = folder.to_string();
     }
 }
@@ -464,14 +472,33 @@ mod tests {
         let mut s = session();
         ask(&mut s, &nowhere, start("/work/unknown"));
         assert_eq!(s.cwd, "/work/demo");
-        // It is a project's: later calls of this conversation come from there.
+        // The call was already placed elsewhere: the service names a project but not the
+        // folder, so it ignored the folder, and this server does too.
+        let placed = FakeDaemon::answering(|| {
+            Ok(IpcResponse::Json {
+                elapsed_us: 1,
+                data: json!({"project": {"name": "Demo"}}),
+            })
+        });
+        ask(&mut s, &placed, start("/work/shop"));
+        assert_eq!(s.cwd, "/work/demo");
+        // A folder given back that is not the one named changes nothing either.
+        let other = FakeDaemon::answering(|| {
+            Ok(IpcResponse::Json {
+                elapsed_us: 1,
+                data: json!({"project": {"name": "Blog"}, "folder": "/work/blog"}),
+            })
+        });
+        ask(&mut s, &other, start("/work/shop"));
+        assert_eq!(s.cwd, "/work/demo");
+        // The service placed the call by the named folder: later calls come from there.
         let found = FakeDaemon::answering(|| {
             Ok(IpcResponse::Json {
                 elapsed_us: 1,
-                data: json!({"project": {"name": "Shop"}}),
+                data: json!({"project": {"name": "Shop"}, "folder": "/work/shop"}),
             })
         });
-        ask(&mut s, &found, start("/work/shop"));
+        ask(&mut s, &found, start(" /work/shop "));
         assert_eq!(s.cwd, "/work/shop");
         // Another tool's `folder` argument means nothing here.
         ask(

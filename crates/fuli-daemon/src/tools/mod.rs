@@ -28,6 +28,7 @@ pub mod rows;
 pub mod said;
 pub mod save;
 pub mod start;
+pub mod start_size;
 
 pub struct ToolCall {
     pub tool: String,
@@ -411,6 +412,8 @@ mod tests {
         assert_eq!(found["project"]["id"], project_id.as_str());
         assert_eq!(found["you"]["name"], "Mira");
         assert!(found.get("project_hint").is_none());
+        // The answer says the named folder placed it, so the tool server works from there.
+        assert_eq!(found["folder"], "/work/shop");
         // Later calls from the same tool server stay there without saying it again.
         let row = from_home(
             "fuli_board",
@@ -421,6 +424,7 @@ mod tests {
         // A folder of no project changes nothing, and another client is not affected.
         let still = from_home("fuli_start", json!({ "task": "x", "folder": "/nowhere" }));
         assert!(still["project"].is_null());
+        assert!(still.get("folder").is_none());
         let other = call_as(
             &app,
             "mcp",
@@ -439,6 +443,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(placed["project"]["id"], project_id.as_str());
+        assert!(
+            placed.get("folder").is_none(),
+            "the named folder was not used, so it is not echoed"
+        );
     }
 
     #[test]

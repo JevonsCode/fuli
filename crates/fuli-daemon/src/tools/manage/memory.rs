@@ -344,6 +344,10 @@ fn workflow_list(env: &Env<'_>, a: &Value) -> ToolResult {
         "workflows": found
             .iter()
             .filter(|w| in_reach(env, w.project_id.as_deref()))
+            // Another bot's own workflow is private to it, as in search and read by id.
+            .filter(|w| {
+                env.source.is_person() || w.bot_id.is_none() || w.bot_id.as_deref() == env.ctx.bot_id()
+            })
             .map(rows::workflow)
             .collect::<Vec<_>>(),
     })))
@@ -737,6 +741,54 @@ bot says you said: \"we closed the shop, those opening hours are gone\" (not che
         assert_eq!(
             bot_call(&app, TOOL_MANAGE, workflows).unwrap_err().0,
             "not_allowed"
+        );
+    }
+
+    #[test]
+    fn a_bot_lists_shared_workflows_and_its_own_but_not_another_bots() {
+        use fuli_store::WorkflowInput;
+
+        let app = app("memory-workflow-list");
+        let (shop, mira) = shop_with_mira(&app);
+        {
+            let store = app.store();
+            let otto = store.create_bot("Otto", "", "en", None).unwrap();
+            for (bot, title) in [
+                (None, "Shared"),
+                (Some(mira.clone()), "Mira's own"),
+                (Some(otto.id), "Otto's own"),
+            ] {
+                store
+                    .save_workflow(&WorkflowInput {
+                        bot_id: bot,
+                        project_id: Some(shop.clone()),
+                        title: title.into(),
+                        steps: vec!["do it".into()],
+                        status: fuli_domain::WorkflowStatus::Active,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        let list = json!({"action": "workflow.list"});
+        let titles = |found: serde_json::Value| -> Vec<String> {
+            let mut titles: Vec<String> = found["workflows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w["title"].as_str().unwrap().to_string())
+                .collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(
+            titles(bot_call(&app, TOOL_MANAGE, list).unwrap()),
+            ["Mira's own", "Shared"]
+        );
+        let everything = json!({"action": "workflow.list", "args": {"project": "Shop"}});
+        assert_eq!(
+            titles(window_call(&app, TOOL_MANAGE, everything).unwrap()).len(),
+            3
         );
     }
 

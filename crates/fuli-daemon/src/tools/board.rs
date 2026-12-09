@@ -1,7 +1,7 @@
 //! `fuli_board`: the progress board. One row per piece of work, kept current by the bot
 //! doing it, read by the person and by whoever picks the work up next.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use fuli_domain::{BoardQuery, DecisionRecord, WorkItem, WorkStatus, normalize_name_key};
 use fuli_store::{CheckpointInput, WorkItemUpdate};
@@ -24,6 +24,12 @@ pub fn run(env: &Env<'_>) -> ToolResult {
 }
 
 fn list(env: &Env<'_>) -> ToolResult {
+    let full = args::flag(env.args, "full");
+    // One row by id, wherever it is and done or not: the one fuli_start picked up.
+    if args::given(env.args, "work_item_id").is_some() {
+        let row = target_row(env)?;
+        return Ok(listed(vec![shape(env, &row, full)?]));
+    }
     let everywhere = args::flag(env.args, "all_projects");
     let project_id = match everywhere {
         true => None,
@@ -40,18 +46,27 @@ fn list(env: &Env<'_>) -> ToolResult {
         include_done: args::flag(env.args, "include_done"),
         limit: Some(args::number(env.args, "limit").unwrap_or(LIST_LIMIT)),
     })?;
-    // The window shows whole rows. A bot's list stays short: it gets a row in full when
-    // it resumes it through fuli_start.
-    let shape = match args::flag(env.args, "full") {
-        true => rows::work_in_full,
-        false => rows::work,
-    };
-    let mut outcome = Outcome::noted(
-        json!({ "rows": rows_found.iter().map(shape).collect::<Vec<_>>() }),
-        format!("{} rows", rows_found.len()),
-    );
+    let shaped = rows_found
+        .iter()
+        .map(|row| shape(env, row, full))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(listed(shaped))
+}
+
+/// The window shows whole rows. A bot's list stays short: it gets a row in full when it
+/// resumes it through fuli_start, or here with `full`.
+fn shape(env: &Env<'_>, row: &WorkItem, full: bool) -> Result<Value, ToolError> {
+    Ok(match full {
+        true => rows::work_in_full(row, env.store.latest_checkpoint(&row.id)?.as_ref()),
+        false => rows::work(row),
+    })
+}
+
+fn listed(rows: Vec<Value>) -> Outcome {
+    let count = rows.len();
+    let mut outcome = Outcome::noted(json!({ "rows": rows }), format!("{count} rows"));
     outcome.worth_logging = false;
-    Ok(outcome)
+    outcome
 }
 
 fn open(env: &Env<'_>) -> ToolResult {
@@ -286,6 +301,9 @@ mod tests {
 
         let whole = bot_call(&app, TOOL_BOARD, json!({"action": "list", "full": true})).unwrap();
         assert_eq!(whole["rows"][0]["next_steps"][0], "test refunds");
+        let last = &whole["rows"][0]["last_checkpoint"];
+        assert_eq!(last["state"], "payment wired");
+        assert_eq!(last["decisions"][0]["decision"], "Stripe, not PayPal");
         let listed = bot_call(&app, TOOL_BOARD, json!({"action": "list"})).unwrap();
         assert!(listed["rows"][0].get("next_steps").is_none());
         assert_eq!(listed["rows"].as_array().unwrap().len(), 1);
@@ -300,6 +318,22 @@ mod tests {
         assert_eq!(done["checkpoint"], 2);
         let after = bot_call(&app, TOOL_BOARD, json!({"action": "list"})).unwrap();
         assert!(after["rows"].as_array().unwrap().is_empty());
+        // Read by id, a finished row is still there, as a short row unless asked whole.
+        let one = bot_call(
+            &app,
+            TOOL_BOARD,
+            json!({"action": "list", "work_item_id": row_id}),
+        )
+        .unwrap();
+        assert_eq!(one["rows"][0]["status"], "done");
+        assert!(one["rows"][0].get("last_checkpoint").is_none());
+        let (code, _) = bot_call(
+            &app,
+            TOOL_BOARD,
+            json!({"action": "list", "work_item_id": "nope"}),
+        )
+        .unwrap_err();
+        assert_eq!(code, "not_found");
         let (code, _) =
             bot_call(&app, TOOL_BOARD, json!({"action": "update", "state": "x"})).unwrap_err();
         assert_eq!(code, "invalid", "the session let go of the finished row");

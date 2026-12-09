@@ -113,7 +113,8 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     "summary": text("For checkpoint: what was done and what is left."),
                     "decisions": text("For checkpoint: what was decided."),
                     "project": text(PROJECT),
-                    "all_projects": {"type": "boolean", "description": "For list: every project, not just this one."},
+                    "all_projects": {"type": "boolean", "description": "For list: all projects."},
+                    "full": {"type": "boolean"},
                 }),
                 &["action"],
             ),
@@ -210,6 +211,8 @@ mod tests {
             .find(|d| d.name == TOOL_BOARD)
             .unwrap();
         assert!(board.input_schema["properties"].get("decisions").is_some());
+        // fuli_start's cut note points at a list with `full`: a bot must be able to send it.
+        assert!(board.input_schema["properties"].get("full").is_some());
     }
 
     #[test]
