@@ -19,7 +19,9 @@ use crate::process::{CommandSpec, resolve_cli_binary, run_command};
 pub const WSL_PROGRAM: &str = "wsl";
 
 /// How long WSL may take to name a Windows folder the Linux way before FULI names it itself.
-const WSLPATH_TIMEOUT: Duration = Duration::from_secs(5);
+/// The first `wsl` call after a while may have to start WSL's virtual machine, which can take
+/// well over five seconds, so the wait leaves room for that.
+const WSLPATH_TIMEOUT: Duration = Duration::from_secs(20);
 
 const ASK_FIRST: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#;
 
@@ -203,6 +205,11 @@ pub fn folder_as_wsl_names_it(folder: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_lookup_waits_long_enough_for_wsl_to_start() {
+        assert_eq!(WSLPATH_TIMEOUT, Duration::from_secs(20));
+    }
 
     #[test]
     fn opencode_is_started_so_that_it_asks_before_edits_and_commands() {
