@@ -8,6 +8,7 @@ use fuli_domain::{
 use fuli_search::{RecallRequest, recall};
 use fuli_store::Store;
 
+use super::start_size::{clip_decisions, clip_list, fit};
 use super::{Env, Outcome, ToolError, ToolResult, args, rows};
 use crate::calls::clip_chars;
 
@@ -23,8 +24,6 @@ const RELATED_SCORE_SHARE: f64 = 0.25;
 const MAX_RECENT: usize = 3;
 const RECENT_HOURS: i64 = 24;
 const RECENT_PROMPT_CHARS: usize = 100;
-/// The whole answer stays under this many bytes; every task pays for it once.
-const MAX_START_BYTES: usize = 6000;
 
 pub fn run(env: &Env<'_>) -> ToolResult {
     let store = env.store;
@@ -58,7 +57,7 @@ pub fn run(env: &Env<'_>) -> ToolResult {
         "you": bot.as_ref().map(|b| {
             let mut you = json!({
                 "name": b.name,
-                "duty": b.duty,
+                "duty": rows::preview(&b.duty),
                 "reply_lang": b.reply_lang,
             });
             if !b.permissions.owns.is_empty() {
@@ -69,7 +68,7 @@ pub fn run(env: &Env<'_>) -> ToolResult {
         "project": ctx.project.as_ref().map(|p| json!({
             "id": p.id,
             "name": p.name,
-            "about": p.description,
+            "about": rows::preview(&p.description),
         })),
         "rules": habits.hard_rules.iter().map(rule_line).collect::<Vec<_>>(),
         "habits": habits
@@ -198,7 +197,8 @@ pub fn run(env: &Env<'_>) -> ToolResult {
             );
         }
     }
-    fit(&mut data);
+    let rule_names: Vec<String> = habits.hard_rules.iter().map(|r| r.key.clone()).collect();
+    fit(&mut data, &rule_names);
     Ok(Outcome::noted(
         data,
         match (&bot, &ctx.project) {
@@ -306,37 +306,8 @@ fn recent_elsewhere(env: &Env<'_>, project_id: &str) -> Result<Vec<Value>, ToolE
     Ok(out)
 }
 
-/// Keeps the answer under `MAX_START_BYTES`: the last rows of the lists go first, in this
-/// order, and the answer says it was cut.
-fn fit(data: &mut Value) {
-    const TRIM_ORDER: [&str; 7] = [
-        "related",
-        "recent",
-        "your_notes",
-        "owned_by_others",
-        "work",
-        "habits",
-        "rules",
-    ];
-    let mut cut = false;
-    for field in TRIM_ORDER {
-        while data.to_string().len() > MAX_START_BYTES {
-            let Some(list) = data.get_mut(field).and_then(Value::as_array_mut) else {
-                break;
-            };
-            if list.pop().is_none() {
-                break;
-            }
-            cut = true;
-        }
-    }
-    if cut {
-        data["cut"] =
-            json!("Cut to size: fuli_manage habit.list and fuli_board list show the rest.");
-    }
-}
-
-/// The board row to pick up again and where it was left.
+/// The board row to pick up again and where it was left, each text clipped: they are
+/// stored with no limit.
 fn resume(
     env: &Env<'_>,
     work_item_id: &str,
@@ -362,13 +333,13 @@ fn resume(
         "id": row.id,
         "title": row.title,
         "status": row.status,
-        "state": row.state,
-        "next_steps": row.next_steps,
-        "needs_decision": row.needs_decision,
+        "state": rows::preview(&row.state),
+        "next_steps": clip_list(&row.next_steps),
+        "needs_decision": rows::preview(&row.needs_decision),
         "last_checkpoint": last.map(|c| json!({
-            "state": c.state,
-            "next_steps": c.next_steps,
-            "decisions": c.decisions,
+            "state": rows::preview(&c.state),
+            "next_steps": clip_list(&c.next_steps),
+            "decisions": clip_decisions(&c.decisions),
             "by": c.client_id,
             "at": c.created_at,
         })),
@@ -721,7 +692,8 @@ mod tests {
         assert_eq!(data["more_habits"], "3 more: fuli_manage habit.list");
         assert!(data.get("cut").is_none());
 
-        // However many rules pile up, the answer keeps its size and says it was cut.
+        // However many rules pile up, the answer keeps its size, says it was cut, and
+        // leaves no hard rule out: the last ones come by name.
         for n in 0..60 {
             app.store()
                 .save_habit(&HabitInput {
@@ -733,7 +705,73 @@ mod tests {
                 .unwrap();
         }
         let data = bot_call(&app, TOOL_START, json!({"task": "x"})).unwrap();
-        assert!(data.to_string().len() <= super::MAX_START_BYTES);
+        assert!(data.to_string().len() <= super::super::start_size::MAX_START_BYTES);
         assert!(data["cut"].as_str().unwrap().contains("habit.list"));
+        let rules = data["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 61);
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.as_str().unwrap().starts_with("rule."))
+        );
+    }
+
+    #[test]
+    fn long_resume_notes_a_long_about_and_duty_are_clipped_and_the_rules_stay() {
+        let app = app("start-resume-size");
+        let (project_id, bot_id) = shop_with_mira(&app);
+        let long = "写了很长的交接说明，".repeat(200);
+        let row_id = {
+            let store = app.store();
+            store
+                .save_habit(&HabitInput {
+                    scope: HabitScope::Project,
+                    scope_id: project_id.clone(),
+                    class: HabitClass::HardRule,
+                    key: "git.push".into(),
+                    content: "Never push without asking.".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let row = store
+                .create_work_item(&project_id, Some(&bot_id), "Checkout page", &long)
+                .unwrap();
+            store
+                .add_checkpoint(&CheckpointInput {
+                    work_item_id: row.id.clone(),
+                    goal: "Checkout page".into(),
+                    state: long.clone(),
+                    next_steps: vec![long.clone(); 9],
+                    client_id: "claude-code".into(),
+                    session_id: "old".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            row.id
+        };
+        window_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "bot.update", "args": {"bot": "Mira", "duty": long}}),
+        )
+        .unwrap();
+        let data = bot_call(
+            &app,
+            TOOL_START,
+            json!({"task": "finish checkout", "work_item_id": row_id}),
+        )
+        .unwrap();
+        let size = data.to_string().len();
+        assert!(size <= super::super::start_size::MAX_START_BYTES, "{size}");
+        // The steps gave way; the person's hard rule did not.
+        assert_eq!(data["rules"], json!(["Never push without asking."]));
+        assert!(data["cut"].is_string());
+        let resume = &data["resume"];
+        assert!(resume["state"].as_str().unwrap().chars().count() <= 160);
+        let last = &resume["last_checkpoint"];
+        assert!(last["state"].as_str().unwrap().chars().count() <= 160);
+        // Nine long steps were left; at most five come, and they are the first to give way.
+        assert!(last["next_steps"].as_array().unwrap().len() <= 5);
+        assert!(data["you"]["duty"].as_str().unwrap().chars().count() <= 160);
     }
 }
