@@ -138,9 +138,9 @@ fn has_phrase(words: &[String], phrase: &str) -> bool {
 
 /// Words that back a new save, where no question was asked first: the turn in which
 /// the person typed `quote` word for word, when the quote is substantial (at least
-/// [`MIN_QUOTE_WEIGHT`]) and carries the content (one of its telling search words, see
-/// [`is_telling`], also occurs in `content`, the save's title and body), and does not
-/// read as a refusal ([`reads_as_refusal`]). A short "yes",
+/// [`MIN_QUOTE_WEIGHT`]) and carries the content (one telling English word or two telling
+/// Chinese pairs also occur in `content`, the save's title and body; see
+/// [`shares_a_telling_word`]), and does not read as a refusal ([`reads_as_refusal`]). A short "yes",
 /// "ok" or "好的" never counts here, since nothing ties it to this save. When this finds
 /// nothing, the caller keeps the quote only as the bot's unchecked claim and the save
 /// waits for the person.
@@ -241,13 +241,21 @@ fn search_words(text: &str) -> HashSet<String> {
         .collect()
 }
 
-/// Whether one telling search word of `quote` is among `words`.
+/// Whether `quote` shares enough telling search words with `words` to be about them: one
+/// English word (three or more letters), or at least [`MIN_SHARED_PAIRS`] Chinese,
+/// Japanese or Korean character pairs. One pair is too easily shared by chance: the 样做
+/// of "好的，就这样做吧" says nothing for a habit "以后都这样做".
 fn shares_a_telling_word(quote: &str, words: &HashSet<String>) -> bool {
-    tokenize_query_terms(quote)
-        .iter()
-        .filter(|word| is_telling(word))
-        .any(|word| words.contains(word))
+    let shared: Vec<String> = tokenize_query_terms(quote)
+        .into_iter()
+        .filter(|word| is_telling(word) && words.contains(word))
+        .collect();
+    shared.iter().any(|word| word.is_ascii())
+        || shared.iter().filter(|word| !word.is_ascii()).count() >= MIN_SHARED_PAIRS
 }
+
+/// How many telling character pairs a Chinese, Japanese or Korean quote must share.
+const MIN_SHARED_PAIRS: usize = 2;
 
 /// English words of three or more letters that turn up in almost any sentence, so
 /// sharing one says nothing about what two sentences are about.
@@ -342,6 +350,19 @@ mod tests {
         assert!(
             !shares_a_search_word("好的，就这样做吧", "以后都这样写提交说明"),
             "an everyday Chinese pair tells nothing"
+        );
+        assert!(
+            !shares_a_search_word("好的，就这样做吧", "以后都这样做"),
+            "one telling pair (样做) is too little"
+        );
+        assert!(
+            !shares_a_search_word("测试结果很好", "发布前先跑测试"),
+            "one telling pair (测试) is too little"
+        );
+        assert!(shares_a_search_word("跑测试很重要", "发布前先跑测试"));
+        assert!(
+            shares_a_search_word("staging 好的", "staging 在绿色机架"),
+            "one English word is enough"
         );
     }
 

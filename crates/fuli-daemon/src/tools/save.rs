@@ -547,6 +547,21 @@ mod tests {
     }
 
     #[test]
+    fn one_shared_chinese_pair_does_not_tie_a_yes_to_a_save() {
+        let app = app("save-cjk-one-pair");
+        shop_with_mira(&app);
+        person_types(&app, "ev-1", "好的，就这样做吧");
+        // 样做 is the only telling pair the two share.
+        let saved = bot_call(
+            &app,
+            TOOL_SAVE,
+            json!({"kind": "habit", "title": "work.way", "body": "以后都这样做", "quote": "好的，就这样做吧"}),
+        )
+        .unwrap();
+        assert_eq!(saved["status"], "waiting");
+    }
+
+    #[test]
     fn words_in_a_woken_bots_prompt_are_not_the_persons() {
         let app = app("save-woken");
         let (_, bot_id) = shop_with_mira(&app);
