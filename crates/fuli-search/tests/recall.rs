@@ -228,6 +228,7 @@ fn raw_words_are_searched_only_when_asked_for() {
             "claude-code",
             "s1",
             "附加：限流配置文件 token ghp_zyxwvutsrqponmlkjihgfedcba9876543210",
+            "",
         )
         .unwrap();
     store

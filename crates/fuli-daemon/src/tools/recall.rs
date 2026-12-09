@@ -375,7 +375,9 @@ mod tests {
                 "read in: token ghp_zyxwvutsrqponmlkjihgfedcba9876543210 {}",
                 "d".repeat(20_000)
             );
-            store.add_to_open_episode("codex", "s1", &added).unwrap();
+            store
+                .add_to_open_episode("codex", "s1", &added, "")
+                .unwrap();
             store
                 .finish_episode("codex", "s1", &reply, &[], None)
                 .unwrap();

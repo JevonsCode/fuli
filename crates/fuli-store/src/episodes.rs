@@ -81,6 +81,9 @@ impl Default for EpisodeStart {
     }
 }
 
+/// The most text a turn keeps of what its client added while it ran (see
+/// [`Store::add_to_open_episode`]); a long agent turn must not pile up megabytes there.
+pub const MAX_ADDED_CHARS: usize = 16_000;
 impl Store {
     /// Stores the prompt of a new turn as the next one of its session.
     pub fn begin_episode(&self, start: &EpisodeStart) -> StoreResult<Episode> {
@@ -183,21 +186,30 @@ impl Store {
     /// Adds `text` to what the client put into the session's open turn while it ran: kept
     /// with the turn and searchable once it ends, but never as the person's words. `false`
     /// when the session has no open turn, and then nothing is written.
+    ///
+    /// Only a turn begun at `since` or later takes it: a turn whose end never came (an
+    /// interruption, a crash) does not swallow what the person types next. A turn holds at
+    /// most [`MAX_ADDED_CHARS`] of such text; once full it still takes the message (so it
+    /// is not kept as the person's words) but keeps no more of it.
     pub fn add_to_open_episode(
         &self,
         client_id: &str,
         session_id: &str,
         text: &str,
+        since: &str,
     ) -> StoreResult<bool> {
         let client = normalize_client_id(client_id);
         let session_id = require_text("session id", session_id)?;
         let changed = self.conn.execute(
             "UPDATE episodes
-             SET added = CASE WHEN added = '' THEN ?3 ELSE added || char(10) || char(10) || ?3 END
+             SET added = CASE WHEN length(added) >= ?5 THEN added
+                              WHEN added = '' THEN substr(?3, 1, ?5)
+                              ELSE substr(added || char(10) || char(10) || ?3, 1, ?5) END
              WHERE id = (SELECT id FROM episodes
                          WHERE client_id = ?1 AND session_id = ?2 AND ended_at = ''
+                           AND started_at >= ?4
                          ORDER BY seq DESC LIMIT 1)",
-            params![client, session_id, text],
+            params![client, session_id, text, since, MAX_ADDED_CHARS as i64],
         )?;
         Ok(changed > 0)
     }
@@ -728,9 +740,8 @@ mod tests {
     }
 
     #[test]
-    fn what_a_client_adds_to_an_open_turn_stays_apart_from_the_prompt() {
+    fn a_turn_whose_end_never_came_takes_no_more_and_what_it_takes_is_capped() {
         let s = store();
-        assert!(!s.add_to_open_episode("dsh", "s1", "too early").unwrap());
         s.begin_episode(&start(
             "s1",
             "fix the build",
@@ -738,9 +749,40 @@ mod tests {
             "2026-12-05T00:00:00Z",
         ))
         .unwrap();
-        assert!(s.add_to_open_episode("codex", "s1", "use pnpm").unwrap());
         assert!(
-            s.add_to_open_episode("codex", "s1", "goal: green tests")
+            !s.add_to_open_episode("codex", "s1", "typed much later", "2026-12-06T00:00:00Z")
+                .unwrap(),
+            "a turn begun before `since` takes nothing"
+        );
+        let long = "x".repeat(MAX_ADDED_CHARS);
+        assert!(s.add_to_open_episode("codex", "s1", &long, "").unwrap());
+        assert!(
+            s.add_to_open_episode("codex", "s1", "one more", "")
+                .unwrap(),
+            "a full turn still takes the message"
+        );
+        let done = s.finish_episode("codex", "s1", "", &[], None).unwrap();
+        assert_eq!(done.added.chars().count(), MAX_ADDED_CHARS);
+        assert!(!done.added.contains("one more"));
+    }
+
+    #[test]
+    fn what_a_client_adds_to_an_open_turn_stays_apart_from_the_prompt() {
+        let s = store();
+        assert!(!s.add_to_open_episode("dsh", "s1", "too early", "").unwrap());
+        s.begin_episode(&start(
+            "s1",
+            "fix the build",
+            EpisodeOrigin::User,
+            "2026-12-05T00:00:00Z",
+        ))
+        .unwrap();
+        assert!(
+            s.add_to_open_episode("codex", "s1", "use pnpm", "")
+                .unwrap()
+        );
+        assert!(
+            s.add_to_open_episode("codex", "s1", "goal: green tests", "")
                 .unwrap()
         );
         let done = s.finish_episode("codex", "s1", "", &[], None).unwrap();
@@ -750,7 +792,7 @@ mod tests {
         let hits = s.index_search("pnpm", &IndexFilter::default(), 10).unwrap();
         assert_eq!(hits.len(), 1, "searchable once the turn ends");
         assert!(
-            !s.add_to_open_episode("codex", "s1", "after the end")
+            !s.add_to_open_episode("codex", "s1", "after the end", "")
                 .unwrap(),
             "an ended turn takes nothing more"
         );
