@@ -5,8 +5,8 @@
 use serde_json::{Value, json};
 
 use fuli_domain::{
-    ApplyDecision, ApplyPolicy, EvidenceBasis, HabitClass, KnowledgeKind, ProposalOp, REDACTED,
-    contains_secret, decide_apply, redact_secrets,
+    ApplyDecision, ApplyPolicy, EvidenceBasis, HabitClass, HabitScope, HabitStatus, KnowledgeKind,
+    ProposalOp, REDACTED, contains_secret, decide_apply, redact_secrets,
 };
 use fuli_store::ProposalInput;
 use fuli_tidy::{BY_HUMAN, BY_POLICY, CheckLimits, apply_proposal};
@@ -174,7 +174,13 @@ pub(crate) struct Suggestion<'a> {
     pub payload: Value,
     /// The caller's own why; may be empty.
     pub reason: &'a str,
-    /// The person's words the caller says this rests on.
+    /// The person's words the caller says this rests on. They count only when FULI finds
+    /// them typed by the person in this conversation, they weigh at least
+    /// [`said::MIN_QUOTE_WEIGHT`], they do not read as a refusal ("don't", 不, wait…) and
+    /// they share a telling search word with what is saved (for an edit, or a habit that
+    /// replaces one of the same name, with what it changes); otherwise they stay in the
+    /// reason marked "(not checked)" and the save waits. A bot's retirement never checks
+    /// them: it always waits.
     pub quote: Option<&'a str>,
     /// What the answer calls it: knowledge, habit, workflow.
     pub what: &'a str,
@@ -186,10 +192,15 @@ pub(crate) struct Suggestion<'a> {
 pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
     let store = env.store;
     let is_global = s.project_id.is_none();
-    // The words are trusted only when FULI itself finds them in what the person typed.
-    let checked = match s.quote {
-        Some(quote) => said::typed_by_person(env, quote, None)?,
-        None => None,
+    // The words are trusted only when FULI itself finds them in what the person typed,
+    // and they say enough and say this: a bare "yes" or a stray "this" backs nothing.
+    let checked = match (s.op, s.quote) {
+        // A bot's retirement always waits for the person: its quote is only a claim.
+        (ProposalOp::RetireKnowledge, _) | (_, None) => None,
+        (_, Some(quote)) => match replaced(env, &s)? {
+            Some(before) => said::backs_the_change(env, quote, &before, &content_of(&s))?,
+            None => said::backs_the_content(env, quote, &content_of(&s))?,
+        },
     };
     let basis = match checked {
         Some(_) => EvidenceBasis::Stated,
@@ -218,9 +229,9 @@ pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
         .is_some_and(|b| b.permissions.read_only);
     let (decision, decided_by) = if env.source.is_person() {
         (ApplyDecision::ApplyNow, BY_HUMAN)
-    } else if is_hard_rule {
-        // A rule rides on every prompt from then on; the person sees it first, whatever
-        // words the bot found for it.
+    } else if is_hard_rule || s.op == ProposalOp::RetireKnowledge {
+        // A rule rides on every prompt from then on, and a retired piece stops being
+        // found; the person sees either first, whatever words the bot found for it.
         (ApplyDecision::AskPerson, BY_POLICY)
     } else {
         let policy = match read_only_bot {
@@ -249,8 +260,60 @@ pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
     ))
 }
 
-/// The caller's why, and the person's words a bot gave that FULI could not find (a
-/// client that records no turns, say), plainly marked so the person can judge them when
+/// What a suggestion says, for checking that the person's words are about it: the title
+/// and body of knowledge, a habit's name and content, a workflow's title, summary and
+/// steps.
+fn content_of(s: &Suggestion<'_>) -> String {
+    let p = &s.payload;
+    let mut parts: Vec<String> = ["title", "body", "key", "content", "summary"]
+        .iter()
+        .filter_map(|field| p[*field].as_str().map(str::to_string))
+        .collect();
+    if let Some(steps) = p["steps"].as_array() {
+        parts.extend(steps.iter().filter_map(|x| x.as_str().map(str::to_string)));
+    }
+    parts.join(
+        "
+",
+    )
+}
+
+/// What a suggestion replaces, so that only what it changes is checked against the
+/// person's words: for an edit, the piece's old title and body (nothing when the piece is
+/// gone); for a habit whose name is already in use in the same place, the habit it
+/// replaces, as applying it switches that one off. `None` when the suggestion adds
+/// something new.
+fn replaced(env: &Env<'_>, s: &Suggestion<'_>) -> Result<Option<String>, ToolError> {
+    match s.op {
+        ProposalOp::UpdateKnowledge => {
+            let target = s.payload["target_id"].as_str().unwrap_or_default();
+            Ok(Some(
+                env.store
+                    .get_knowledge(target)?
+                    .map(|old| format!("{}\n{}", old.title, old.body))
+                    .unwrap_or_default(),
+            ))
+        }
+        ProposalOp::AddHabit => {
+            let key = s.payload["key"].as_str().unwrap_or_default();
+            let (scope, scope_id) = match &s.project_id {
+                Some(project) => (HabitScope::Project, Some(project.as_str())),
+                None => (HabitScope::Global, None),
+            };
+            Ok(env
+                .store
+                .list_habits(Some(scope), scope_id, Some(HabitStatus::Active))?
+                .into_iter()
+                .find(|old| old.key.eq_ignore_ascii_case(key.trim()))
+                .map(|old| format!("{}\n{}", old.key, old.content)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The caller's why, and the person's words a bot gave that FULI could not check (a
+/// client that records no turns, words too short to say anything, or words about
+/// something else), plainly marked so the person can judge them when
 /// deciding. They are never evidence, so nothing applies on their strength.
 fn reason_for_person(reason: &str, unchecked: Option<&str>) -> String {
     let mut out = reason.trim().to_string();
@@ -401,26 +464,117 @@ mod tests {
     }
 
     #[test]
-    fn a_few_letters_count_only_as_the_persons_whole_message() {
+    fn only_words_that_say_enough_and_say_this_let_a_save_apply() {
         let app = app("save-short");
         shop_with_mira(&app);
         person_types(&app, "ev-1", "please keep the run log short");
         person_types(&app, "ev-2", "yes");
+        person_types(&app, "ev-3", "the staging box moved to the green rack");
         let save = |title: &str, quote: &str| {
             bot_call(
                 &app,
                 TOOL_SAVE,
-                json!({"kind": "habit", "title": title, "body": "Short logs.", "quote": quote}),
+                json!({"kind": "habit", "title": title, "body": "Keep the run log short.", "quote": quote}),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            save("log.a", "run")["status"],
+            "waiting",
+            "a few letters from a longer message"
+        );
+        let yes = save("log.b", "yes");
+        assert_eq!(
+            yes["status"], "waiting",
+            "a lone yes, even as the whole message, ties to nothing"
+        );
+        let kept = app
+            .store()
+            .get_proposal(yes["proposal_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.basis, fuli_domain::EvidenceBasis::Inferred);
+        assert!(kept.quotes.is_empty());
+        assert_eq!(kept.reason, "bot says you said: \"yes\" (not checked)");
+        assert_eq!(
+            save("log.c", "the staging box moved to the green rack")["status"],
+            "waiting",
+            "the person's words, but about something else"
+        );
+        assert_eq!(
+            save("log.d", "keep the run log short")["status"],
+            "applied",
+            "enough words, and they say this"
+        );
+    }
+
+    #[test]
+    fn chinese_words_count_double_and_must_share_a_pair_with_the_save() {
+        let app = app("save-cjk");
+        shop_with_mira(&app);
+        person_types(&app, "ev-1", "好的");
+        person_types(&app, "ev-2", "以后提交前都要先跑测试");
+        let save = |title: &str, quote: &str| {
+            bot_call(
+                &app,
+                TOOL_SAVE,
+                json!({"kind": "habit", "title": title, "body": "提交前先跑测试。", "quote": quote}),
             )
             .unwrap()["status"]
                 .clone()
         };
-        assert_eq!(
-            save("log.a", "run"),
-            "waiting",
-            "found inside a longer message"
-        );
-        assert_eq!(save("log.b", "yes"), "applied", "the whole message");
+        assert_eq!(save("commit.a", "好的"), "waiting");
+        assert_eq!(save("commit.b", "提交前都要先跑测试"), "applied");
+    }
+
+    #[test]
+    fn words_that_refuse_back_no_save() {
+        let app = app("save-refusal");
+        shop_with_mira(&app);
+        person_types(&app, "ev-1", "stop running the nightly backup job");
+        let saved = bot_call(
+            &app,
+            TOOL_SAVE,
+            json!({"kind": "knowledge", "title": "Nightly backup", "body": "The nightly backup job runs at 2.", "quote": "stop running the nightly backup job"}),
+        )
+        .unwrap();
+        assert_eq!(saved["status"], "waiting");
+        let kept = app
+            .store()
+            .get_proposal(saved["proposal_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(kept.quotes.is_empty());
+        assert!(kept.reason.contains("(not checked)"), "{}", kept.reason);
+    }
+
+    #[test]
+    fn an_everyday_chinese_pair_does_not_tie_a_yes_to_a_save() {
+        let app = app("save-cjk-filler");
+        shop_with_mira(&app);
+        person_types(&app, "ev-1", "好的，就这样做吧");
+        let saved = bot_call(
+            &app,
+            TOOL_SAVE,
+            json!({"kind": "habit", "title": "commit.message", "body": "以后都这样写提交说明。", "quote": "好的，就这样做吧"}),
+        )
+        .unwrap();
+        assert_eq!(saved["status"], "waiting");
+    }
+
+    #[test]
+    fn one_shared_chinese_pair_does_not_tie_a_yes_to_a_save() {
+        let app = app("save-cjk-one-pair");
+        shop_with_mira(&app);
+        person_types(&app, "ev-1", "好的，就这样做吧");
+        // 样做 is the only telling pair the two share.
+        let saved = bot_call(
+            &app,
+            TOOL_SAVE,
+            json!({"kind": "habit", "title": "work.way", "body": "以后都这样做", "quote": "好的，就这样做吧"}),
+        )
+        .unwrap();
+        assert_eq!(saved["status"], "waiting");
     }
 
     #[test]
@@ -543,5 +697,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved["status"], "applied");
+    }
+
+    #[test]
+    fn a_habit_that_replaces_one_is_backed_only_by_words_about_what_changes() {
+        let app = app("save-habit-replace");
+        let (project_id, _) = shop_with_mira(&app);
+        window_call(
+            &app,
+            TOOL_SAVE,
+            json!({"kind": "habit", "title": "commit.size", "body": "Keep commits under 200 lines.", "project": project_id}),
+        )
+        .unwrap();
+        let replace = |quote: &str| {
+            bot_call(
+                &app,
+                TOOL_SAVE,
+                json!({"kind": "habit", "title": "commit.size", "body": "Commits may run to 800 lines.", "quote": quote}),
+            )
+            .unwrap()
+        };
+        person_types(&app, "ev-1", "don't change the commit size rule");
+        assert_eq!(
+            replace("don't change the commit size rule")["status"],
+            "waiting"
+        );
+        // It names the habit, but says nothing about what the replacement changes.
+        person_types(&app, "ev-2", "the commit size rule is under review");
+        let named = replace("the commit size rule is under review");
+        assert_eq!(named["status"], "waiting");
+        let habits = app
+            .store()
+            .list_habits(None, None, Some(HabitStatus::Active))
+            .unwrap();
+        assert_eq!(habits.len(), 1);
+        assert_eq!(habits[0].content, "Keep commits under 200 lines.");
+
+        person_types(&app, "ev-3", "commits may run to 800 lines from now on");
+        assert_eq!(
+            replace("commits may run to 800 lines from now on")["status"],
+            "applied"
+        );
     }
 }

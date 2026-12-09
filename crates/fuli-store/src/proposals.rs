@@ -185,11 +185,12 @@ impl Store {
         })
     }
 
-    /// A rejected proposal waits for the person again, as if it had not been answered.
+    /// A rejected proposal waits for the person again. It keeps the time it was turned
+    /// down, so a yes typed before that no can never put it into effect later.
     pub fn reopen_proposal(&self, id: &str) -> StoreResult<Proposal> {
         self.move_proposal(id, &[ProposalStatus::Rejected], |s| {
             s.conn.execute(
-                "UPDATE proposals SET status = 'pending', decided_by = '', decided_at = NULL WHERE id = ?1",
+                "UPDATE proposals SET status = 'pending', decided_by = '' WHERE id = ?1",
                 params![id],
             )
         })
@@ -314,5 +315,17 @@ mod tests {
             s.add_proposal(&input(Some("missing".into()))),
             Err(StoreError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn a_reopened_proposal_keeps_the_time_it_was_turned_down() {
+        let s = store();
+        let p = s.add_proposal(&input(None)).unwrap();
+        let rejected = s.reject_proposal(&p.id, "human").unwrap();
+        assert!(rejected.decided_at.is_some());
+        let waiting = s.reopen_proposal(&p.id).unwrap();
+        assert_eq!(waiting.status, ProposalStatus::Pending);
+        assert_eq!(waiting.decided_by, "");
+        assert_eq!(waiting.decided_at, rejected.decided_at);
     }
 }

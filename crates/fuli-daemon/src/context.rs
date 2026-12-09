@@ -51,8 +51,10 @@ pub fn resolve(
 /// project stays in none, since only the person makes projects.
 ///
 /// `hint` is the conversation id found in a tool server's environment. A tool call always
-/// happens inside a turn of its own conversation, so the hint is believed exactly when that
-/// conversation is in a turn now; an old id left over from a cleared conversation is not.
+/// happens inside a turn of its own conversation, so the hint is believed when that
+/// conversation is in a turn now and no other conversation of the client has begun a turn
+/// in its folder since. An old id left over from a cleared conversation is not believed,
+/// even when its last turn was broken off and so never ended.
 pub fn resolve_hinted(
     app: &App,
     store: &Store,
@@ -226,16 +228,21 @@ mod tests {
     fn a_hint_is_believed_only_while_its_conversation_is_in_a_turn() {
         let app = app();
         let store = app.store();
-        let turn = |session: &str| {
+        let minutes = std::cell::Cell::new(0);
+        let turn = |session: &str, cwd: &str| {
             store
-                .touch_session("claude-code", session, "/work/a", "", None, None)
+                .touch_session("claude-code", session, cwd, "", None, None)
                 .unwrap();
+            // Each turn begins a minute after the last, a little while ago.
+            minutes.set(minutes.get() + 1);
+            let at = chrono::Utc::now() - chrono::Duration::minutes(60 - minutes.get());
             store
                 .begin_episode(&EpisodeStart {
                     client_id: "claude-code".into(),
                     session_id: session.into(),
-                    cwd: "/work/a".into(),
+                    cwd: cwd.into(),
                     prompt: "hi".into(),
+                    started_at: Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
                     ..Default::default()
                 })
                 .unwrap()
@@ -243,9 +250,9 @@ mod tests {
         let ask = |hint: &str| {
             resolve_hinted(&app, &store, "claude-code", None, Some(hint), "/work/a").unwrap()
         };
-        // Two windows in one folder, both in a turn: each call lands in its own conversation.
-        turn("w-1");
-        turn("w-2");
+        // Two windows in two folders, both in a turn: each call lands in its own conversation.
+        turn("w-1", "/work/a");
+        turn("w-2", "/work/b");
         assert_eq!(ask("w-1").session_id(), "w-1");
         assert_eq!(ask("w-2").session_id(), "w-2");
         // The first window was cleared: its turn ended, a new conversation began, and the tool
@@ -253,11 +260,14 @@ mod tests {
         store
             .finish_episode("claude-code", "w-1", "done", &[], None)
             .unwrap();
-        store
-            .finish_episode("claude-code", "w-2", "done", &[], None)
-            .unwrap();
-        turn("w-3");
+        turn("w-3", "/work/a");
         assert_eq!(ask("w-1").session_id(), "w-3");
+        // The person broke a turn off with Esc (no end is ever recorded), then cleared the
+        // conversation. Once the new one starts in that folder, the old id is not believed.
+        turn("w-4", "/work/a");
+        assert_eq!(ask("w-4").session_id(), "w-4");
+        turn("w-5", "/work/a");
+        assert_eq!(ask("w-4").session_id(), "w-5");
         // A named session always wins over a hint.
         let named = resolve_hinted(
             &app,
