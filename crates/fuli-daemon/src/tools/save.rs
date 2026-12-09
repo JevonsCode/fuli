@@ -176,8 +176,10 @@ pub(crate) struct Suggestion<'a> {
     pub reason: &'a str,
     /// The person's words the caller says this rests on. They count only when FULI finds
     /// them typed by the person in this conversation, they weigh at least
-    /// [`said::MIN_QUOTE_WEIGHT`] and they share a search word with what is saved;
-    /// otherwise they stay in the reason marked "(not checked)" and the save waits.
+    /// [`said::MIN_QUOTE_WEIGHT`] and they share a telling search word with what is saved
+    /// (for an edit, with what it changes); otherwise they stay in the reason marked
+    /// "(not checked)" and the save waits. A bot's retirement never checks them: it
+    /// always waits.
     pub quote: Option<&'a str>,
     /// What the answer calls it: knowledge, habit, workflow.
     pub what: &'a str,
@@ -191,9 +193,13 @@ pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
     let is_global = s.project_id.is_none();
     // The words are trusted only when FULI itself finds them in what the person typed,
     // and they say enough and say this: a bare "yes" or a stray "this" backs nothing.
-    let checked = match s.quote {
-        Some(quote) => said::backs_the_content(env, quote, &content_of(env, &s)?)?,
-        None => None,
+    let checked = match (s.op, s.quote) {
+        // A bot's retirement always waits for the person: its quote is only a claim.
+        (ProposalOp::RetireKnowledge, _) | (_, None) => None,
+        (ProposalOp::UpdateKnowledge, Some(quote)) => {
+            said::backs_the_change(env, quote, &before_edit(env, &s)?, &content_of(&s))?
+        }
+        (_, Some(quote)) => said::backs_the_content(env, quote, &content_of(&s))?,
     };
     let basis = match checked {
         Some(_) => EvidenceBasis::Stated,
@@ -222,9 +228,9 @@ pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
         .is_some_and(|b| b.permissions.read_only);
     let (decision, decided_by) = if env.source.is_person() {
         (ApplyDecision::ApplyNow, BY_HUMAN)
-    } else if is_hard_rule {
-        // A rule rides on every prompt from then on; the person sees it first, whatever
-        // words the bot found for it.
+    } else if is_hard_rule || s.op == ProposalOp::RetireKnowledge {
+        // A rule rides on every prompt from then on, and a retired piece stops being
+        // found; the person sees either first, whatever words the bot found for it.
         (ApplyDecision::AskPerson, BY_POLICY)
     } else {
         let policy = match read_only_bot {
@@ -255,8 +261,8 @@ pub(crate) fn propose(env: &Env<'_>, s: Suggestion<'_>) -> ToolResult {
 
 /// What a suggestion says, for checking that the person's words are about it: the title
 /// and body of knowledge, a habit's name and content, a workflow's title, summary and
-/// steps. Retiring names no text of its own, so it is the retired piece's title and body.
-fn content_of(env: &Env<'_>, s: &Suggestion<'_>) -> Result<String, ToolError> {
+/// steps.
+fn content_of(s: &Suggestion<'_>) -> String {
     let p = &s.payload;
     let mut parts: Vec<String> = ["title", "body", "key", "content", "summary"]
         .iter()
@@ -265,14 +271,27 @@ fn content_of(env: &Env<'_>, s: &Suggestion<'_>) -> Result<String, ToolError> {
     if let Some(steps) = p["steps"].as_array() {
         parts.extend(steps.iter().filter_map(|x| x.as_str().map(str::to_string)));
     }
-    if s.op == ProposalOp::RetireKnowledge
-        && let Some(target) = p["target_id"].as_str()
-        && let Some(retired) = env.store.get_knowledge(target)?
-    {
-        parts.push(retired.title);
-        parts.push(retired.body);
-    }
-    Ok(parts.join("\n"))
+    parts.join(
+        "
+",
+    )
+}
+
+/// The title and body an edit replaces, so that only what it changes is checked against
+/// the person's words; nothing when the piece is gone.
+fn before_edit(env: &Env<'_>, s: &Suggestion<'_>) -> Result<String, ToolError> {
+    let target = s.payload["target_id"].as_str().unwrap_or_default();
+    Ok(env
+        .store
+        .get_knowledge(target)?
+        .map(|old| {
+            format!(
+                "{}
+{}",
+                old.title, old.body
+            )
+        })
+        .unwrap_or_default())
 }
 
 /// The caller's why, and the person's words a bot gave that FULI could not check (a

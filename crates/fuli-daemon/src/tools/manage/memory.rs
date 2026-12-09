@@ -34,14 +34,14 @@ pub const ACTIONS: &[Action] = &[
         name: "knowledge.edit",
         tier: Tier::Write,
         about: "Correct a piece of knowledge; the old wording is kept. A bot's correction is a suggestion, as with fuli_save.",
-        args: "id, title, body, reason, quote (the person's words it rests on)",
+        args: "id, title, body, reason, quote (the person's words about what the edit changes)",
         run: knowledge_edit,
     },
     Action {
         name: "knowledge.retire",
         tier: Tier::Write,
-        about: "Mark knowledge as no longer true; it stops being found. From a bot it waits for the person.",
-        args: "id, reason, quote (the person's words it rests on)",
+        about: "Mark knowledge as no longer true; it stops being found. From a bot it always waits for the person.",
+        args: "id, reason, quote (shown to the person as the bot's claim, not checked)",
         run: knowledge_retire,
     },
     Action {
@@ -463,16 +463,17 @@ mod tests {
         .unwrap();
         assert_eq!(guessed["status"], "waiting");
         assert_eq!(body_now(&app), "Open 9 to 5.");
-        // With the person's own words, it goes through like a save would.
-        person_types(&app, "ev-1", "we open at 10 and close at 6 from now on");
+        // With the person's own words about the change, it goes through like a save would.
+        person_types(&app, "ev-1", "we are closed on sundays from now on");
+        let new_body = "Open 9 to 5, closed on Sundays.";
         let stated = bot_call(
             &app,
             TOOL_MANAGE,
-            json!({"action": "knowledge.edit", "args": {"id": id, "body": "Open 10 to 6.", "quote": "we open at 10 and close at 6"}}),
+            json!({"action": "knowledge.edit", "args": {"id": id, "body": new_body, "quote": "we are closed on sundays"}}),
         )
         .unwrap();
         assert_eq!(stated["status"], "applied");
-        assert_eq!(body_now(&app), "Open 10 to 6.");
+        assert_eq!(body_now(&app), new_body);
         let history = bot_call(
             &app,
             TOOL_MANAGE,
@@ -511,6 +512,80 @@ mod tests {
         );
         let erased = window_call(&app, TOOL_MANAGE, forget).unwrap();
         assert_eq!(erased["erased"][0]["id"], id.as_str());
+    }
+
+    /// Shop hours as the person saved them from the window; returns the piece's id.
+    fn shop_hours(app: &crate::app::App) -> String {
+        let (project_id, _) = shop_with_mira(app);
+        window_call(
+            app,
+            TOOL_SAVE,
+            json!({"kind": "knowledge", "title": "Hours", "body": "Open 9 to 5.", "project": project_id}),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn an_edit_is_backed_only_by_words_about_what_it_changes() {
+        let app = app("memory-edit-change");
+        let id = shop_hours(&app);
+        // The quote shares "hours" with the unchanged title, but nothing with the change.
+        person_types(&app, "ev-1", "don't change the opening hours");
+        let edited = bot_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "knowledge.edit", "args": {"id": id, "body": "Open 10 to 6.", "quote": "don't change the opening hours"}}),
+        )
+        .unwrap();
+        assert_eq!(edited["status"], "waiting");
+        let store = app.store();
+        assert_eq!(
+            store.get_knowledge(&id).unwrap().unwrap().body,
+            "Open 9 to 5."
+        );
+        let kept = store
+            .get_proposal(edited["proposal_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(kept.quotes.is_empty());
+        assert!(kept.reason.contains("(not checked)"), "{}", kept.reason);
+    }
+
+    #[test]
+    fn a_bots_retirement_always_waits_and_its_quote_is_not_checked() {
+        let app = app("memory-retire-quote");
+        let id = shop_hours(&app);
+        person_types(
+            &app,
+            "ev-1",
+            "we closed the shop, those opening hours are gone",
+        );
+        let retired = bot_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "knowledge.retire", "args": {"id": id, "reason": "closed", "quote": "we closed the shop, those opening hours are gone"}}),
+        )
+        .unwrap();
+        assert_eq!(retired["status"], "waiting");
+        let store = app.store();
+        let kept = store
+            .get_proposal(retired["proposal_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.basis, fuli_domain::EvidenceBasis::Inferred);
+        assert!(kept.quotes.is_empty());
+        assert_eq!(
+            kept.reason,
+            "closed
+bot says you said: \"we closed the shop, those opening hours are gone\" (not checked)"
+        );
+        assert_eq!(
+            store.get_knowledge(&id).unwrap().unwrap().status,
+            fuli_domain::KnowledgeStatus::Active
+        );
     }
 
     #[test]

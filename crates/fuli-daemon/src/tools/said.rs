@@ -121,19 +121,47 @@ fn has_phrase(words: &[String], phrase: &str) -> bool {
             .any(|run| run == wanted.as_slice())
 }
 
-/// Words that back a new save or a bot's edit, where no question was asked first: the
-/// turn in which the person typed `quote` word for word, when the quote is substantial
-/// (at least [`MIN_QUOTE_WEIGHT`]) and carries the content (one of its search words, a
-/// word of three or more letters other than an everyday one like "the", or a pair of
-/// Chinese characters, also occurs in `content`, the save's title and body). A short "yes", "ok" or "好的" never
-/// counts here, since nothing ties it to this save. When this finds nothing, the caller
-/// keeps the quote only as the bot's unchecked claim and the save waits for the person.
+/// Words that back a new save, where no question was asked first: the turn in which
+/// the person typed `quote` word for word, when the quote is substantial (at least
+/// [`MIN_QUOTE_WEIGHT`]) and carries the content (one of its telling search words, see
+/// [`is_telling`], also occurs in `content`, the save's title and body). A short "yes",
+/// "ok" or "好的" never counts here, since nothing ties it to this save. When this finds
+/// nothing, the caller keeps the quote only as the bot's unchecked claim and the save
+/// waits for the person.
 pub fn backs_the_content(
     env: &Env<'_>,
     quote: &str,
     content: &str,
 ) -> Result<Option<QuoteRef>, ToolError> {
-    if quote_weight(quote) < MIN_QUOTE_WEIGHT || !shares_a_search_word(quote, content) {
+    backs(env, quote, &search_words(content))
+}
+
+/// Words that back a bot's edit: as [`backs_the_content`], but the telling word must be
+/// one the edit brings in, a search word of `after` (the new title and body) that is not
+/// in `before` (the old ones). "Don't change the opening hours" shares "hours" with a
+/// piece titled "Hours", yet says nothing for new opening times.
+pub fn backs_the_change(
+    env: &Env<'_>,
+    quote: &str,
+    before: &str,
+    after: &str,
+) -> Result<Option<QuoteRef>, ToolError> {
+    let before = search_words(before);
+    let changed = search_words(after)
+        .into_iter()
+        .filter(|word| !before.contains(word))
+        .collect();
+    backs(env, quote, &changed)
+}
+
+/// The turn that backs `words`: `quote` says enough, shares a telling word with them, and
+/// the person typed it.
+fn backs(
+    env: &Env<'_>,
+    quote: &str,
+    words: &HashSet<String>,
+) -> Result<Option<QuoteRef>, ToolError> {
+    if quote_weight(quote) < MIN_QUOTE_WEIGHT || !shares_a_telling_word(quote, words) {
         return Ok(None);
     }
     find_turn(env, quote, |turn| turn.person_said(quote))
@@ -170,17 +198,20 @@ fn quote_weight(quote: &str) -> usize {
         .sum()
 }
 
-/// Whether one telling search word of `quote`, as the search index splits text, also
-/// occurs in `content`.
-fn shares_a_search_word(quote: &str, content: &str) -> bool {
-    let said: HashSet<String> = tokenize_for_index(content)
+/// The search words of `text`, as the search index splits it.
+fn search_words(text: &str) -> HashSet<String> {
+    tokenize_for_index(text)
         .split_whitespace()
         .map(str::to_string)
-        .collect();
+        .collect()
+}
+
+/// Whether one telling search word of `quote` is among `words`.
+fn shares_a_telling_word(quote: &str, words: &HashSet<String>) -> bool {
     tokenize_query_terms(quote)
         .iter()
         .filter(|word| is_telling(word))
-        .any(|word| said.contains(word))
+        .any(|word| words.contains(word))
 }
 
 /// English words of three or more letters that turn up in almost any sentence, so
@@ -249,6 +280,10 @@ mod tests {
         assert_eq!(quote_weight("发布前跑测试"), 12);
         assert!(quote_weight("keep logs short") >= MIN_QUOTE_WEIGHT);
         assert!(quote_weight("fix this bug") < MIN_QUOTE_WEIGHT);
+    }
+
+    fn shares_a_search_word(quote: &str, content: &str) -> bool {
+        shares_a_telling_word(quote, &search_words(content))
     }
 
     #[test]
