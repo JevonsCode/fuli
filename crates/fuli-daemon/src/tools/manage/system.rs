@@ -19,7 +19,7 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "settings.set",
         tier: Tier::Write,
-        about: "Change a setting. Model address and key: the person only.",
+        about: "Change a setting. Model, tidying on/off and opt-ins, policy, promotion: the person or a bot allowed to manage.",
         args: "key, value (empty: back to the default)",
         run: settings_set,
     },
@@ -90,15 +90,25 @@ fn settings_set(env: &Env<'_>, a: &Value) -> ToolResult {
             "there is no setting {key}; settings.list shows them"
         )));
     }
-    // Where tidying sends the person's conversations is theirs alone to decide.
+    // Where tidying sends the person's conversations, whether it runs at all, and what
+    // may take effect without asking them are theirs alone to decide.
     let sends_data_elsewhere =
         key.starts_with("model.") || key.starts_with(settings::TIDY_OPT_IN_PREFIX);
+    let decides_what_needs_the_person = [
+        settings::TIDY_POLICY,
+        settings::TIDY_PROMOTE_AFTER,
+        settings::TIDY_ENABLED,
+    ]
+    .contains(&key);
     let caller_may_manage = env
         .ctx
         .bot
         .as_ref()
         .is_some_and(|b| b.permissions.can_manage);
-    if sends_data_elsewhere && env.source == Source::Bot && !caller_may_manage {
+    if (sends_data_elsewhere || decides_what_needs_the_person)
+        && env.source == Source::Bot
+        && !caller_may_manage
+    {
         return Err(ToolError::not_allowed(
             "the person sets this in the FULI window",
         ));
@@ -211,8 +221,13 @@ mod tests {
             )
         };
         assert_eq!(
-            set("mcp", "tidy.policy", "ask_all").unwrap()["value"],
+            set("ui", "tidy.policy", "ask_all").unwrap()["value"],
             "ask_all"
+        );
+        assert_eq!(
+            set("mcp", "tidy.max_wait_hours", "6").unwrap()["value"],
+            "6",
+            "a bot may tune how often tidying runs"
         );
         assert_eq!(
             set("mcp", "model.api_key", "sk-secret-value")
@@ -246,6 +261,48 @@ mod tests {
             let body = store.call_body(&call.id).unwrap().unwrap_or_default();
             assert!(!body.contains("sk-secret-value"), "{body}");
         }
+    }
+
+    #[test]
+    fn what_may_take_effect_without_the_person_is_set_only_by_them_or_a_managing_bot() {
+        let app = app("system-policy");
+        let (_, bot_id) = shop_with_mira(&app);
+        window_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "settings.set", "args": {"key": "tidy.policy", "value": "ask_all"}}),
+        )
+        .unwrap();
+        let bot_sets = |key: &str, value: &str| {
+            bot_call(
+                &app,
+                TOOL_MANAGE,
+                json!({"action": "settings.set", "args": {"key": key, "value": value}}),
+            )
+        };
+        for (key, value) in [
+            ("tidy.policy", ""),
+            ("tidy.policy", "auto_routine"),
+            ("tidy.promote_global_after", "1"),
+            ("tidy.enabled", "false"),
+        ] {
+            assert_eq!(bot_sets(key, value).unwrap_err().0, "not_allowed", "{key}");
+        }
+        assert_eq!(
+            crate::settings::text(&app.store(), "tidy.policy").unwrap(),
+            "ask_all"
+        );
+
+        window_call(
+            &app,
+            TOOL_MANAGE,
+            json!({"action": "bot.update", "args": {"bot": bot_id, "can_manage": true}}),
+        )
+        .unwrap();
+        assert_eq!(
+            bot_sets("tidy.promote_global_after", "2").unwrap()["value"],
+            "2"
+        );
     }
 
     #[test]
