@@ -64,7 +64,7 @@ pub fn parse_output(stdout: &str) -> Result<String, ClientError> {
         .map_err(|e| ClientError::BadOutput(format!("not JSON: {e}")))?;
     let result = v["result"].as_str().unwrap_or("");
     if v["is_error"].as_bool().unwrap_or(false) {
-        return Err(ClientError::BadOutput(result.to_string()));
+        return Err(ClientError::Reported(result.to_string()));
     }
     if let Some(s) = v.get("structured_output").filter(|s| !s.is_null()) {
         return Ok(value_text(s));
@@ -151,7 +151,10 @@ mod tests {
             parse_output(r#"{"type":"result","is_error":false,"result":"I can't"}"#),
             Err(ClientError::BadOutput(_))
         ));
-        assert!(parse_output(r#"{"is_error":true,"result":"Not logged in"}"#).is_err());
+        assert!(matches!(
+            parse_output(r#"{"is_error":true,"result":"Credit balance is too low"}"#),
+            Err(ClientError::Reported(m)) if m == "Credit balance is too low"
+        ));
         assert!(parse_output("plain text").is_err());
     }
 }

@@ -158,12 +158,14 @@ impl OneShotRunner for ClientRunner {
 
 /// Sorts a client's failure the way tidying retries it: trouble with this one batch (it
 /// answered without what was asked, or the prompt was too long to pass on) is tried
-/// again with fewer turns; anything else, a run that took too long included, means the
-/// client cannot be used right now.
+/// again with fewer turns; anything else, a run that took too long or a failure the
+/// client reported itself (a quota, say) included, means the client cannot be used
+/// right now.
 fn sort_client_error(err: ClientError) -> LlmError {
     match err {
         ClientError::Timeout { .. } => LlmError::Timeout,
         ClientError::BadOutput(what) => LlmError::BadOutput(what),
+        ClientError::Reported(said) => fuli_llm::refused("the client reported a failure", &said),
         ClientError::PromptTooLong { .. } => LlmError::Http {
             status: 413,
             body_snippet: err.to_string(),
@@ -250,6 +252,22 @@ mod tests {
             }),
             LlmError::Unavailable(_)
         ));
+    }
+
+    #[test]
+    fn a_failure_the_client_reports_itself_waits_for_the_source_unless_the_prompt_was_too_long() {
+        let quota = sort_client_error(ClientError::Reported("quota".into()));
+        assert!(matches!(quota, LlmError::Unavailable(_)), "{quota:?}");
+        assert!(
+            fuli_llm::is_source_trouble(&quota),
+            "a used-up quota never costs a project its turns"
+        );
+        let too_long = sort_client_error(ClientError::Reported("Prompt is too long".into()));
+        assert!(
+            matches!(too_long, LlmError::Http { status: 413, .. }),
+            "{too_long:?}"
+        );
+        assert!(!fuli_llm::is_source_trouble(&too_long));
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub use backoff::{PERMANENT_WAIT, is_permanent, is_source_trouble, next_attempt_
 pub use client_backed::{ClientBacked, OneShotRunner};
 pub use endpoint::ModelEndpoint;
 pub use extract::extract_json;
+pub use http::refused;
 pub use openai_compat::OpenAiCompatible;
 pub use port::{DecisionModel, DecisionRequest, DecisionResponse, LlmError};
 pub use presets::{PRESETS, Preset, preset};

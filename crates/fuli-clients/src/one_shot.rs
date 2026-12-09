@@ -77,7 +77,7 @@ pub(crate) fn run_and_parse(
             stderr_tail: tail(&out.stderr, 400),
         });
     }
-    if let Err(ClientError::BadOutput(msg)) = &parsed
+    if let Err(ClientError::BadOutput(msg) | ClientError::Reported(msg)) = &parsed
         && crate::policy::looks_like_login_problem(msg)
     {
         return Err(ClientError::NeedsLogin {
