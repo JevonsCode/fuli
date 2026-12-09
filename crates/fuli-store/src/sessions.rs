@@ -217,7 +217,13 @@ impl Store {
             .map_err(Into::into)
     }
 
-    /// This session, when it is in the middle of a turn begun since `since`.
+    /// This session, when it is in the middle of a turn begun since `since` and no other
+    /// conversation of the same client in the same folder has begun a turn since. A turn
+    /// the person broke off (Esc in Claude Code) never gets an end, so an open turn alone
+    /// does not show the conversation is still going: once another one starts in that
+    /// folder, the old one was most likely cleared. The cost: of two windows in one folder
+    /// both mid-turn, only the one that began later is believed, until the other begins
+    /// its next turn.
     pub fn session_if_in_a_turn(
         &self,
         client_id: &str,
@@ -231,7 +237,11 @@ impl Store {
                  WHERE e.client_id = ?1 AND e.session_id = ?2 AND e.ended_at = ''
                    AND e.started_at >= ?3
                    AND e.seq = (SELECT MAX(seq) FROM episodes
-                                WHERE client_id = e.client_id AND session_id = e.session_id))",
+                                WHERE client_id = e.client_id AND session_id = e.session_id)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM episodes o
+                       WHERE o.client_id = e.client_id AND o.session_id <> e.session_id
+                         AND o.cwd = e.cwd AND o.started_at > e.started_at))",
             params![client, session_id, since],
             |row| row.get(0),
         )?;
@@ -405,6 +415,40 @@ mod tests {
         s.touch_session("codex", "s2", "", "", None, None).unwrap();
         s.set_session_project("codex", "s2", Some(&p.id)).unwrap();
         assert_eq!(project_of(&late.id).as_deref(), Some(p.id.as_str()));
+    }
+
+    #[test]
+    fn a_broken_off_turn_is_not_believed_once_another_conversation_starts_in_its_folder() {
+        let s = store();
+        let begin = |session: &str, cwd: &str, at: &str| {
+            s.touch_session("claude-code", session, cwd, "", None, None)
+                .unwrap();
+            s.begin_episode(&crate::EpisodeStart {
+                client_id: "claude-code".into(),
+                session_id: session.into(),
+                cwd: cwd.into(),
+                prompt: "work on it".into(),
+                started_at: Some(at.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        };
+        let since = "2026-12-01T00:00:00Z";
+        let believed = |session: &str| {
+            s.session_if_in_a_turn("claude-code", session, since)
+                .unwrap()
+                .map(|x| x.session_id)
+        };
+        // The person breaks a turn off with Esc: it never ends.
+        begin("old", "/work/a", "2026-12-05T08:00:00Z");
+        assert_eq!(believed("old").as_deref(), Some("old"));
+        // A conversation in another folder changes nothing.
+        begin("elsewhere", "/work/b", "2026-12-05T08:05:00Z");
+        assert_eq!(believed("old").as_deref(), Some("old"));
+        // After /clear a new conversation starts in the same folder.
+        begin("new", "/work/a", "2026-12-05T08:10:00Z");
+        assert_eq!(believed("old"), None);
+        assert_eq!(believed("new").as_deref(), Some("new"));
     }
 
     #[test]
