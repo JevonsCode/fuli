@@ -3,32 +3,36 @@ resolver = "3"
 members = [
     "crates/fuli-domain",
     "crates/fuli-store",
-    "crates/fuli-delivery",
-    "crates/fuli-search",
-    "crates/fuli-dreaming",
-    "crates/fuli-roundtable",
-    "crates/fuli-adapters",
     "crates/fuli-ipc",
-    "crates/fuli-context",
+    "crates/fuli-clients",
+    "crates/fuli-llm",
+    "crates/fuli-tidy",
+    "crates/fuli-search",
+    "crates/fuli-daemon",
     "crates/fuli-cli",
+    "crates/fuli-wake",
+    "crates/fuli-connectors",
+    "crates/fuli-session-finder",
     "crates/fuli-ui-kit",
     "crates/fuli-ui",
 ]
 
 [workspace.package]
-version = "1.0.0-next.0"
+version = "1.0.0-next.11"
 edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
 fuli-domain = { path = "crates/fuli-domain" }
 fuli-store = { path = "crates/fuli-store" }
-fuli-delivery = { path = "crates/fuli-delivery" }
-fuli-search = { path = "crates/fuli-search" }
-fuli-dreaming = { path = "crates/fuli-dreaming" }
-fuli-roundtable = { path = "crates/fuli-roundtable" }
-fuli-adapters = { path = "crates/fuli-adapters" }
 fuli-ipc = { path = "crates/fuli-ipc" }
+fuli-clients = { path = "crates/fuli-clients" }
+fuli-llm = { path = "crates/fuli-llm" }
+fuli-tidy = { path = "crates/fuli-tidy" }
+fuli-search = { path = "crates/fuli-search" }
+fuli-wake = { path = "crates/fuli-wake" }
+fuli-connectors = { path = "crates/fuli-connectors" }
+fuli-session-finder = { path = "crates/fuli-session-finder" }
 fuli-ui-kit = { path = "crates/fuli-ui-kit" }
 interprocess = "2.4.10"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -41,6 +45,9 @@ tray-icon = "0.27.0"
 gpui-kit = "0.11.0"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Console",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",

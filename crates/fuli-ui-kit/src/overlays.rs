@@ -1,382 +1,285 @@
-//! Rich Overlay & Notification System with Apple-calibrated GPUI spring entrances & smooth scrim fades:
-//! - Top & Bottom auto-dismissing toast reminders (`ToastPlacement::Top | Bottom`) with countdown bar & undo slot
-//! - Alert / Confirmation dialogs (`alert_dialog`) with tone icon & synchronized backdrop fade
-//! - Guided step-by-step tour popovers (`guided_tour_popover`) with step dots & Next/Prev/Skip controls
+//! Things that float over the page: the right-hand drawer with details, the centred
+//! dialog (forms, and the one question asked before erasing), and the toast that names
+//! what just happened. All are panels of glass floating clear of the window edge, and
+//! spring in; none of them pushes page content.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyElement, BoxShadow, ElementId, IntoElement, ParentElement, SharedString, Styled, div, hsla,
-    point, px, rgb, rgba,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Styled, Window, div, px,
 };
 
-use crate::brand::fuli_icon;
-use crate::motion::{backdrop_fade, sheet_spring_entrance, spring_entrance, toast_countdown_bar};
-use crate::primitives::{BadgeTone, divider, status_badge};
-use crate::tokens::{colors, layout, typography};
+use crate::brand::icon;
+use crate::icons;
+use crate::motion::{backdrop_fade, countdown_bar, sheet_entrance, spring_entrance_fill};
+use crate::primitives::badges::Tone;
+use crate::primitives::surfaces::scroll_area;
+use crate::tokens::{colors, elevation, layout, typography};
 
-/// Screen placement for floating reminders / auto-dismiss toasts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToastPlacement {
-    TopCenter,
-    TopRight,
-    BottomCenter,
-    BottomRight,
+/// Called when the person clicks outside a drawer or dialog.
+pub type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The dim layer: clicking it dismisses, everything under it is out of reach.
+fn scrim(id: &ElementId, dismiss: Dismiss, content: gpui_kit::Div) -> AnyElement {
+    backdrop_fade(
+        ElementId::NamedChild(id.clone().into(), "scrim".into()),
+        colors::backdrop(),
+        content
+            .id(ElementId::NamedChild(id.clone().into(), "layer".into()))
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx)),
+    )
 }
 
-/// Rich floating toast / temporary reminder with Apple spring slide-in, optional action (e.g. 撤销 / 查看),
-/// close button, and smooth auto-dismiss countdown bar.
-#[allow(clippy::too_many_arguments)]
-pub fn floating_toast_overlay(
-    id: impl Into<ElementId>,
-    placement: ToastPlacement,
-    tone: BadgeTone,
-    title: impl Into<SharedString>,
-    detail: Option<SharedString>,
-    auto_dismiss: Option<Duration>,
-    action_slot: Option<AnyElement>,
-    close_slot: Option<AnyElement>,
-) -> AnyElement {
-    let elem_id: ElementId = id.into();
-    let (icon_name, accent, border_col) = match tone {
-        BadgeTone::Success => ("check", colors::success(), rgb(0xa7f3d0)),
-        BadgeTone::Warning => ("info", colors::warning(), rgb(0xfde68a)),
-        BadgeTone::Danger => ("shield", colors::danger(), colors::danger_border()),
-        BadgeTone::Gold => ("sparkles", colors::gold(), rgb(0xe5d5bd)),
-        BadgeTone::Neutral => ("info", colors::ink(), colors::border()),
-    };
+/// Keeps a click inside a panel from reaching the scrim behind it.
+fn keep_clicks<E: InteractiveElement>(el: E) -> E {
+    el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
 
-    let mut header_row = div()
+fn heading(title: SharedString, subtitle: Option<SharedString>) -> gpui_kit::Div {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(typography::page_title_size())
+                .font_weight(typography::WEIGHT_STRONG)
+                .text_color(colors::ink())
+                .child(title),
+        )
+        .children(subtitle.map(|s| {
+            div()
+                .text_size(typography::group_size())
+                .text_color(colors::muted())
+                .truncate()
+                .child(s)
+        }))
+}
+
+/// The parts of a drawer.
+pub struct DrawerParts {
+    pub title: SharedString,
+    pub subtitle: Option<SharedString>,
+    /// The close button (the caller owns what closing means).
+    pub close: AnyElement,
+    pub body: AnyElement,
+    /// Actions at the bottom, right-aligned. `None` for read-only details.
+    pub footer: Option<AnyElement>,
+}
+
+/// A panel of glass on the right with the details of one thing: its heading fixed at
+/// the top, the body scrolling under it.
+pub fn drawer(id: impl Into<ElementId>, parts: DrawerParts, dismiss: Dismiss) -> AnyElement {
+    let id: ElementId = id.into();
+    let header = div()
+        .flex_shrink_0()
+        .px(px(20.0))
+        .py(px(14.0))
+        .border_b_1()
+        .border_color(colors::border())
+        .flex()
+        .items_start()
+        .gap(px(10.0))
+        .child(heading(parts.title, parts.subtitle))
+        .child(parts.close);
+    let body = scroll_area(
+        ElementId::NamedChild(id.clone().into(), "body".into()),
+        div()
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(parts.body)
+            .into_any_element(),
+    );
+    let sheet = keep_clicks(
+        div()
+            .id(ElementId::NamedChild(id.clone().into(), "sheet".into()))
+            .w(layout::drawer_width())
+            .h_full()
+            .bg(colors::glass())
+            .border_1()
+            .border_color(colors::glass_border())
+            .rounded(layout::radius_sheet())
+            .shadow(elevation::float())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .children(parts.footer.map(|footer| {
+                div()
+                    .flex_shrink_0()
+                    .px(px(20.0))
+                    .py(px(12.0))
+                    .border_t_1()
+                    .border_color(colors::border())
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(footer)
+            })),
+    );
+    scrim(
+        &id,
+        dismiss,
+        div()
+            .flex()
+            .justify_end()
+            .p(layout::frame_gap())
+            .child(spring_entrance_fill(
+                ElementId::NamedChild(id.clone().into(), "in".into()),
+                36.0,
+                0.0,
+                sheet.into_any_element(),
+            )),
+    )
+}
+
+/// The parts of a dialog.
+pub struct DialogParts {
+    pub title: SharedString,
+    /// Shown with a crimson mark: the dialog asks before erasing.
+    pub erases: bool,
+    pub body: AnyElement,
+    pub footer: AnyElement,
+}
+
+/// A centred card for a short form, or for the one question asked before erasing.
+pub fn dialog(id: impl Into<ElementId>, parts: DialogParts, dismiss: Dismiss) -> AnyElement {
+    let id: ElementId = id.into();
+    let title_row = div()
         .flex()
         .items_center()
         .gap(px(10.0))
-        .child(
+        .children(parts.erases.then(|| {
             div()
-                .size(px(26.0))
+                .size(px(30.0))
                 .rounded(layout::radius_pill())
-                .bg(colors::subtle())
+                .bg(colors::danger_bg())
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(fuli_icon(icon_name, 14.0, accent)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(typography::control_size())
-                        .font_weight(typography::WEIGHT_MEDIUM)
-                        .text_color(colors::ink())
-                        .child(title.into()),
-                )
-                .children(detail.map(|d| {
-                    div()
-                        .text_size(typography::meta_size())
-                        .text_color(colors::muted())
-                        .child(d)
-                })),
-        );
+                .child(icon(icons::ALERT, 16.0, colors::danger()))
+        }))
+        .child(heading(parts.title, None));
+    let card = keep_clicks(
+        div()
+            .id(ElementId::NamedChild(id.clone().into(), "card".into()))
+            .w(px(500.0))
+            .max_h(relative_height())
+            .bg(colors::glass())
+            .border_1()
+            .border_color(colors::glass_border())
+            .rounded(layout::radius_dialog())
+            .shadow(elevation::float())
+            .p(px(22.0))
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(title_row)
+            .child(div().min_w(px(0.0)).child(parts.body))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(parts.footer),
+            ),
+    );
+    scrim(
+        &id,
+        dismiss,
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .child(spring_entrance(
+                ElementId::NamedChild(id.clone().into(), "in".into()),
+                card.into_any_element(),
+            )),
+    )
+}
 
-    if let Some(act) = action_slot {
-        header_row = header_row.child(act);
-    }
-    if let Some(close) = close_slot {
-        header_row = header_row.child(close);
-    }
+fn relative_height() -> gpui_kit::DefiniteLength {
+    gpui_kit::relative(0.9)
+}
 
-    let mut card = div()
-        .w(px(390.0))
-        .bg(rgba(0xfffffff8))
+fn spring_entrance(id: ElementId, child: AnyElement) -> AnyElement {
+    crate::motion::spring_entrance(id, 0.0, 14.0, child)
+}
+
+/// How long a toast stays: long enough to reach its undo button.
+pub const TOAST_DURATION: Duration = Duration::from_millis(6000);
+
+/// A toast naming what just happened ("已同意：提交前先跑测试"), floating on glass at
+/// the bottom centre, with an optional action (撤销) and a bar that runs out.
+pub fn toast(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    tone: Tone,
+    action: Option<AnyElement>,
+) -> AnyElement {
+    let id: ElementId = id.into();
+    let (icon_name, accent) = match tone {
+        Tone::Danger => (icons::ALERT, colors::danger()),
+        Tone::Warning => (icons::INFO, colors::warning()),
+        Tone::Gold => (icons::SPARKLES, colors::gold()),
+        Tone::Success | Tone::Neutral => (icons::CHECK, colors::success()),
+    };
+    let card = div()
+        .w(px(420.0))
+        .bg(colors::glass())
         .border_1()
-        .border_color(border_col)
-        .rounded(layout::radius_card())
-        .px(px(14.0))
-        .py(px(11.0))
+        .border_color(colors::glass_border())
+        .rounded(layout::radius_sheet())
+        .shadow(elevation::float())
+        .px(px(16.0))
+        .pt(px(12.0))
+        .pb(px(8.0))
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .shadow(vec![BoxShadow {
-            inset: false,
-            color: hsla(0.0, 0.0, 0.09, 0.13),
-            offset: point(px(0.0), px(8.0)),
-            blur_radius: px(24.0),
-            spread_radius: px(0.0),
-        }])
-        .child(header_row);
-
-    if let Some(dur) = auto_dismiss {
-        card = card.child(toast_countdown_bar(
-            ElementId::NamedChild(elem_id.clone().into(), "bar".into()),
-            dur,
-            accent,
-        ));
-    }
-
-    let from_y = match placement {
-        ToastPlacement::TopCenter | ToastPlacement::TopRight => -16.0,
-        ToastPlacement::BottomCenter | ToastPlacement::BottomRight => 16.0,
-    };
-
-    let animated = sheet_spring_entrance(elem_id, 0.0, from_y, card.into_any_element());
-
-    match placement {
-        ToastPlacement::TopCenter => div()
-            .absolute()
-            .top(px(62.0))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(animated)
-            .into_any_element(),
-        ToastPlacement::TopRight => div()
-            .absolute()
-            .top(px(62.0))
-            .right(px(24.0))
-            .child(animated)
-            .into_any_element(),
-        ToastPlacement::BottomCenter => div()
-            .absolute()
-            .bottom(px(20.0))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(animated)
-            .into_any_element(),
-        ToastPlacement::BottomRight => div()
-            .absolute()
-            .bottom(px(20.0))
-            .right(px(24.0))
-            .child(animated)
-            .into_any_element(),
-    }
-}
-
-/// Focused confirmation / reminder dialog with tone icon badge, smooth scrim fade & Apple spring settle.
-pub fn alert_dialog(
-    id: impl Into<ElementId>,
-    tone: BadgeTone,
-    title: impl Into<SharedString>,
-    message: impl Into<SharedString>,
-    footer: AnyElement,
-) -> AnyElement {
-    let elem_id: ElementId = id.into();
-    let scrim_id = ElementId::NamedChild(elem_id.clone().into(), "scrim".into());
-    let (icon_name, bg, fg) = match tone {
-        BadgeTone::Danger => ("shield", colors::danger_bg(), colors::danger()),
-        BadgeTone::Warning => ("info", colors::warning_bg(), colors::warning()),
-        BadgeTone::Success => ("check", colors::success_bg(), colors::success()),
-        _ => ("sparkles", colors::gold_soft(), colors::gold()),
-    };
-
-    let card = div()
-        .w(px(430.0))
-        .bg(colors::surface())
-        .border_1()
-        .border_color(colors::border())
-        .rounded(layout::radius_dialog())
-        .p(px(22.0))
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .shadow(vec![BoxShadow {
-            inset: false,
-            color: hsla(0.0, 0.0, 0.09, 0.18),
-            offset: point(px(0.0), px(14.0)),
-            blur_radius: px(36.0),
-            spread_radius: px(0.0),
-        }])
         .child(
             div()
                 .flex()
-                .items_start()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .size(px(36.0))
-                        .rounded(layout::radius_pill())
-                        .bg(bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .child(fuli_icon(icon_name, 18.0, fg)),
-                )
+                .items_center()
+                .gap(px(10.0))
+                .child(icon(icon_name, 16.0, accent))
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(typography::section_size())
-                                .font_weight(typography::WEIGHT_STRONG)
-                                .text_color(colors::ink())
-                                .child(title.into()),
-                        )
-                        .child(
-                            div()
-                                .text_size(typography::body_size())
-                                .text_color(colors::muted())
-                                .child(message.into()),
-                        ),
-                ),
+                        .text_size(typography::body_size())
+                        .font_weight(typography::WEIGHT_MEDIUM)
+                        .text_color(colors::ink())
+                        .child(text.into()),
+                )
+                .children(action),
         )
-        .child(divider())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(footer),
-        );
-
-    let wrapper = div()
+        .child(countdown_bar(
+            ElementId::NamedChild(id.clone().into(), "bar".into()),
+            TOAST_DURATION,
+            accent,
+        ));
+    div()
         .absolute()
-        .inset_0()
+        .bottom(px(20.0))
+        .left_0()
+        .right_0()
         .flex()
-        .items_center()
         .justify_center()
-        .p(px(24.0))
-        .child(spring_entrance(elem_id, 0.0, 14.0, card.into_any_element()));
-
-    backdrop_fade(scrim_id, colors::backdrop(), wrapper)
-}
-
-/// Anchor placement for step-by-step guided tour popovers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TourAnchor {
-    TopLeft,
-    TopRight,
-    BottomLeftAboveDock,
-    Center,
-}
-
-/// Interactive step-by-step guided onboarding / feature tour card (`引导式弹窗`)
-/// with progress dots (`1 / N`), golden highlight border, and fluid Apple sheet entrance.
-#[allow(clippy::too_many_arguments)]
-pub fn guided_tour_popover(
-    id: impl Into<ElementId>,
-    anchor: TourAnchor,
-    step_index: usize,
-    total_steps: usize,
-    badge_label: impl Into<SharedString>,
-    title: impl Into<SharedString>,
-    body: impl Into<SharedString>,
-    controls: AnyElement,
-) -> AnyElement {
-    let elem_id: ElementId = id.into();
-    let mut dots = div().flex().items_center().gap(px(5.0));
-    for i in 0..total_steps.max(1) {
-        let active = i == step_index;
-        dots = dots.child(
-            div()
-                .h(px(6.0))
-                .w(if active { px(18.0) } else { px(6.0) })
-                .rounded(layout::radius_pill())
-                .bg(if active {
-                    colors::gold()
-                } else {
-                    colors::border()
-                }),
-        );
-    }
-
-    let card = div()
-        .w(px(360.0))
-        .bg(colors::surface())
-        .border_1()
-        .border_color(rgb(0xe5d5bd))
-        .rounded(layout::radius_dialog())
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .shadow(vec![BoxShadow {
-            inset: false,
-            color: hsla(0.08, 0.20, 0.14, 0.18),
-            offset: point(px(0.0), px(12.0)),
-            blur_radius: px(32.0),
-            spread_radius: px(0.0),
-        }])
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(status_badge(badge_label, BadgeTone::Gold))
-                .child(
-                    div()
-                        .text_size(typography::meta_size())
-                        .text_color(colors::muted())
-                        .child(format!("{} / {}", step_index + 1, total_steps.max(1))),
-                ),
-        )
-        .child(
-            div()
-                .text_size(typography::section_size())
-                .font_weight(typography::WEIGHT_STRONG)
-                .text_color(colors::ink())
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .text_size(typography::control_size())
-                .text_color(colors::muted())
-                .child(body.into()),
-        )
-        .child(
-            div()
-                .pt(px(6.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(dots)
-                .child(controls),
-        );
-
-    let animated = sheet_spring_entrance(elem_id.clone(), 0.0, 12.0, card.into_any_element());
-
-    match anchor {
-        TourAnchor::TopLeft => div()
-            .absolute()
-            .top(px(66.0))
-            .left(px(32.0))
-            .child(animated)
-            .into_any_element(),
-        TourAnchor::TopRight => div()
-            .absolute()
-            .top(px(66.0))
-            .right(px(32.0))
-            .child(animated)
-            .into_any_element(),
-        TourAnchor::BottomLeftAboveDock => div()
-            .absolute()
-            .bottom(px(82.0))
-            .left(px(28.0))
-            .child(animated)
-            .into_any_element(),
-        TourAnchor::Center => {
-            let scrim_id = ElementId::NamedChild(elem_id.into(), "scrim".into());
-            let wrapper = div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(animated);
-            backdrop_fade(scrim_id, rgba(0x17171a26), wrapper)
-        }
-    }
+        .child(sheet_entrance(id, 14.0, card.into_any_element()))
+        .into_any_element()
 }

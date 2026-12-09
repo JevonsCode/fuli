@@ -8,7 +8,16 @@ license.workspace = true
 name = "fuli"
 path = "src/main.rs"
 
+# Never add rusqlite, fuli-store, gpui or tray-icon here: the command must start in
+# milliseconds and stay a few MiB.
 [dependencies]
-fuli-adapters.workspace = true
+fuli-clients.workspace = true
+fuli-domain.workspace = true
 fuli-ipc.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# Picks Chinese or English wording from the system language.
+
+# Only to stop the background service from inheriting the caller's output pipes.
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
