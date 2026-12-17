@@ -7,7 +7,11 @@ import { captureDecision, captureDisabled } from '../graphiti/capture-decision.j
 import { notRecordedEvent, skipTranscriptWhileOff } from './transcript-capture-gap.js';
 
 const pending = reason => ({ status: 'partial', entryBlocked: true, reason });
-const retryReason = 'Transcript handoff is pending. Retry task entry to continue its saved progress; no new Agent context was supplied';
+const retryReason = 'Transcript sync is incomplete. FULI will retry at the next hook';
+// A committed page or a durable scan cursor is normal progress. Still
+// block a premature handoff, but do not ask the person to resubmit a turn.
+const continuing = input => typeof input.prompt === 'string'
+  ? pending(retryReason) : { ...pending(retryReason), continuing: true };
 
 // What a host hook knows about the session whose transcript it would capture.
 // Every host works in some directory: a hook that does not report it cannot
@@ -113,10 +117,10 @@ export async function syncConversationTranscript(application, input, sourceAppli
         atPromptBoundary: Boolean(guard?.value || batch.atPromptBoundary || (typeof input.prompt === 'string' && !userMessages && !omitted && batch.completeRecord)),
         entryBlocked: Boolean(guard?.value && typeof input.prompt !== 'string'),
         coverage: 'supported_visible_events', parser: 'jsonl-v1', ...(guard?.value && typeof input.prompt !== 'string' ? { reason: retryReason } : {}) };
-      if (batch.cursor === (session.cursor ?? 0)) break;
+      if (result.status !== 'saved' || batch.cursor <= from) return pending(retryReason);
       session = { ...session, cursor: batch.cursor };
     }
-    return pending(retryReason);
+    return continuing(input);
   } catch {
     return { status: committedPages ? 'partial' : 'unsaved', entryBlocked: typeof input.prompt === 'string',
       ...(!ownershipKnown ? { code: 'current_task_lookup_failed' } : {}),
@@ -161,7 +165,7 @@ async function scanHandoffPrompt(guard, input, adapter) {
     if (!batch.hasMore) return pending('The current prompt could not be verified in native history. Retry after the host finishes writing; if it cannot record a blocked prompt, start a new host session and resume the intended Agent');
     if (batch.cursor === state.scanCursor) return pending(retryReason);
   }
-  return pending(retryReason);
+  return continuing(input);
 }
 
 // Finishes a handoff whose prompt already entered the current task, in a
@@ -216,6 +220,7 @@ export async function recordTranscriptTaskEntry(guard, context) {
 }
 
 export function withTranscriptNotice(output, sync) {
+  if (sync?.continuing) return output;
   if (!sync?.entryBlocked && !sync?.omitted && !['unsaved', 'partial'].includes(sync?.status)) return output;
   return { ...output, systemMessage: [output.systemMessage, `Fuli: ${sync.reason}.`].filter(Boolean).join('\n') };
 }

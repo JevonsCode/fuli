@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { codexStopLifecycleOutput, runCodexLifecycleCommand } from '../src/agents/codex/lifecycle-event.js';
+import { codexLifecycleEventLost, codexStopLifecycleOutput, runCodexLifecycleCommand } from '../src/agents/codex/lifecycle-event.js';
 import { codexHookTimeoutMs } from '../src/agents/codex/hook-contract.js';
 import { claudeLifecycleOutput } from '../src/agents/claude-code/lifecycle-event.js';
 import { cursorLifecycleOutput } from '../src/agents/cursor/lifecycle-hook.js';
@@ -54,6 +54,7 @@ test('Codex deadline releases opened resources even when a Provider ignores canc
     write: value => writes.push(value)
   });
   assert.equal(result.timedOut, true);
+  assert.deepEqual(JSON.parse(writes[0]), {});
   assert.deepEqual(closed.sort(), ['app', 'lease']);
   assert.equal(writes.length, 1);
   assert.notEqual(JSON.parse(writes[0]).decision, 'block');
@@ -121,7 +122,8 @@ test('Codex command deadline retains the parsed native session and emits fallbac
   const output = JSON.parse(writes[0]);
   assert.equal(output.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
   assert.match(output.hookSpecificOutput.additionalContext, /sessionId="synthetic-timeout-session"/);
-  assert.match(output.systemMessage, /no answer within 20 ms/);
+  assert.equal(output.systemMessage, undefined);
+  assert.match(output.hookSpecificOutput.additionalContext, /no answer within 20 ms/);
   assert.match(output.hookSpecificOutput.additionalContext, /checkpoint_task_knowledge/);
   assert.doesNotMatch(writes[0], /PRIVATE_PROMPT|private-project/);
   assert.notEqual(output.decision, 'block');
@@ -169,13 +171,28 @@ for (const [host, run, source] of [
   assert.equal('capture' in close.input, false);
 });
 
-test('Codex task entry waits up to 15 s for a cold start; other events keep 5 s; both stay under the host timeout', () => {
-  assert.equal(codexHookTimeoutMs(['--event', 'UserPromptSubmit']), 15_000);
-  assert.equal(codexHookTimeoutMs(['--event', 'UserPromptSubmit', '--timeout-ms', '60000']), 15_000);
+test('a late Codex reply keeps recovery in model context only for a known prompt', () => {
+  const timeout = Object.assign(new Error(), { code: 'lifecycle_forward_timeout' });
+  for (const event of ['Stop', 'SessionStart', 'PreCompact', 'UserPromptSubmit']) {
+    const input = { session_id: 'synthetic-session', prompt: 'PRIVATE_PROMPT' };
+    const result = codexLifecycleEventLost({ argv: ['--event', event, '--runtime-config', '/synthetic/runtime.json'],
+      stdin: [Buffer.from(JSON.stringify(input))] }, timeout);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.systemMessage, undefined);
+    if (event === 'UserPromptSubmit') {
+      assert.match(output.hookSpecificOutput.additionalContext, /get_collaboration_preferences/);
+      assert.doesNotMatch(result.stdout, /PRIVATE_PROMPT/);
+    } else assert.deepEqual(output, {});
+  }
+});
+
+test('Codex deadlines leave room for a busy console and the runner round trip', () => {
+  assert.equal(codexHookTimeoutMs(['--event', 'UserPromptSubmit']), 20_000);
+  assert.equal(codexHookTimeoutMs(['--event', 'UserPromptSubmit', '--timeout-ms', '60000']), 20_000);
   assert.equal(codexHookTimeoutMs(['--event', 'UserPromptSubmit', '--timeout-ms', '20']), 20);
   for (const event of ['Stop', 'SessionStart', 'PreCompact']) {
-    assert.equal(codexHookTimeoutMs(['--event', event]), 5_000);
-    assert.equal(codexHookTimeoutMs(['--event', event, '--timeout-ms', '9000']), 5_000);
+    assert.equal(codexHookTimeoutMs(['--event', event]), 7_000);
+    assert.equal(codexHookTimeoutMs(['--event', event, '--timeout-ms', '9000']), 7_000);
   }
-  assert.equal(codexHookTimeoutMs(['--event', 'Stop', '--timeout-ms', 'soon']), 5_000);
+  assert.equal(codexHookTimeoutMs(['--event', 'Stop', '--timeout-ms', 'soon']), 7_000);
 });
