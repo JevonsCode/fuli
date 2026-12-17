@@ -1,0 +1,11 @@
+{
+  "version": "0.29.0-beta.14",
+  "zh": [
+    "Codex 长对话会分批保存，无需重复发送请求。",
+    "Codex 忙时会多等几秒，超时后可自动尝试恢复上下文。"
+  ],
+  "en": [
+    "Codex saves long conversations in batches without asking you to resend your request.",
+    "Codex allows extra time on busy machines and can recover context after a timeout."
+  ]
+}

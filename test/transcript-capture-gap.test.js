@@ -515,6 +515,21 @@ for (const { when, duringEntry } of [
 const PAGE_EVENTS = 50;
 const assistantRows = (count, prefix) => Array.from({ length: count }, (_, index) => row('assistant', `${prefix} ${index}`));
 
+test('Stop silently resumes committed pages until a long turn is saved exactly once', async t => {
+  const s = await session(t);
+  await s.turn('begin', 'ready');
+  const before = s.contents().length;
+  const pageLimit = TRANSCRIPT_PAGES_PER_HOOK * PAGE_EVENTS;
+  const count = 2 * pageLimit + 1;
+  await appendFile(s.transcriptPath, assistantRows(count, 'reply').join(''));
+  for (const expected of [pageLimit, 2 * pageLimit, count, count]) {
+    const result = await s.hook('Stop');
+    assert.equal(s.contents().length - before, expected);
+    assert.doesNotMatch(result.systemMessage ?? '', /handoff|transcript sync|retry task entry/i);
+  }
+  assert.deepEqual(s.contents().slice(before), Array.from({ length: count }, (_, i) => `reply ${i}`));
+});
+
 // Both sides of an expired handoff need more pages than one hook reads: the
 // old task's unflushed tail the scan crosses, then the entered task's turn.
 // Each hook continues from the progress the guard and the cursor saved.
@@ -532,6 +547,7 @@ test('an expired handoff whose scan and import each span more than one hook\'s p
 
   await s.hook('Stop');
   const scanning = await guardState(s);
+  assert.doesNotMatch(hookNotices(s), /handoff is pending|transcript sync is incomplete/i);
   assert.equal(scanning.phase, 'scan', 'one hook\'s pages do not reach the prompt');
   assert.equal(scanning.scanPages, TRANSCRIPT_PAGES_PER_HOOK);
   assert.deepEqual(s.appended, [], 'nothing is written while the boundary is unknown');

@@ -3,11 +3,10 @@
 // nothing but Node built-ins (lifecycle-hook.js), and by the work it hands to
 // the console (lifecycle-event.js), so this module imports nothing.
 
-// Task entry gets longer: a warm entry already takes 2–4 s on a Mac and a cold
-// first one ran past 5 s, which costs the model two fallback requests. Both
-// stay well inside the host's 30 s hook timeout.
-const ENTRY_TIMEOUT_MS = 15_000;
-const OTHER_TIMEOUT_MS = 5_000;
+// Allow for a busy console while leaving room for both runner round trips
+// below and Codex's 30 s host deadline. Explicit shorter limits still win.
+const ENTRY_TIMEOUT_MS = 20_000;
+const OTHER_TIMEOUT_MS = 7_000;
 // On a runner the prompt and the turn's end go to the host (docs/runner.md),
 // whose hook keeps its own limit above: the runner waits for that and the trip
 // there, inside Codex's 30 s hook timeout.
