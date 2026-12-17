@@ -248,7 +248,11 @@ for (const client of Object.keys(CLIENTS)) test(`the installed ${client} hook an
     cwd: fixture.projectPath, prompt: 'Synthetic prompt' }), { client, timeoutMs: 2500 });
   assert.equal(result.exitCode, 0);
   assert.equal(silent.calls(), 1);
-  assert.match(JSON.parse(result.stdout).systemMessage, /not verified/);
+  const output = JSON.parse(result.stdout);
+  if (client === 'codex') {
+    assert.equal(output.systemMessage, undefined);
+    assert.match(output.hookSpecificOutput.additionalContext, /not verified/);
+  } else assert.match(output.systemMessage, /not verified/);
   assert.match(result.stdout, /sessionId=\\"synthetic-lost-session\\"/);
   assert.equal(provider.requests(), 0, 'the hook must not run the call it handed over');
 });

@@ -9,13 +9,13 @@ const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 // attempt when the server answers a range request. The caller verifies the
 // pinned checksum; nothing here trusts the bytes. `what` names the asset in the
 // error, e.g. "Neo4j".
-export async function downloadResumable(url, destination, { what, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch } = {}) {
+export async function downloadResumable(url, destination, { what, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch, signal } = {}) {
   const partial = `${destination}.partial`;
   let existingBytes = 0;
   try { existingBytes = (await stat(partial)).size; } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const response = await fetchImpl(url, {
     headers: existingBytes > 0 ? { range: `bytes=${existingBytes}-` } : {},
-    signal: AbortSignal.timeout(timeoutMs)
+    signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok || !response.body) throw new Error(`${what} download failed with HTTP ${response.status}.`);
   const resumed = existingBytes > 0 && response.status === 206;
