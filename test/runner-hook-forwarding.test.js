@@ -95,6 +95,6 @@ test('a runner client\'s turn end closes its task on the host; other hooks stay 
   assert.equal(await forwardHookToHost({ dataDir, client: 'codex', event: 'SessionStart', env: {},
     stdin: hookStdin(root), deadlineAt: Date.now() + 20_000 }), null);
   assert.deepEqual(calls, ['Stop']);
-  // The host's Codex Stop runs within its 5 s; the runner waits for that and the trip.
+  // The host's Codex Stop runs within its own deadline; the runner waits for that and the trip.
   assert.ok(CODEX_RUNNER_STOP_TIMEOUT_MS > codexHookTimeoutMs(['--event', 'Stop']) + 2_000);
 });

@@ -234,7 +234,10 @@ async function closeQuietly(resource) {
 
 // The cause says whether the hook ran out of time or failed, so a report can
 // tell a slow first start from a broken install without exposing details.
-function codexLifecycleUnavailable(event, input, cause, incomplete = '', recovery = '') {
+function codexLifecycleUnavailable(event, input, cause, incomplete = '', recovery = '', timedOut = false) {
+  // Background events never enter a new task. A slow reply there cannot
+  // say whether a prompt got its context. Keep failures in diagnostics.
+  if (timedOut && (event === 'Stop' || PREFERENCE_RESET_EVENTS.includes(event))) return {};
   const warning = `Fuli context is unavailable (${cause}). Continue with the user request; saved context and checkpoint were not verified.${recovery}`;
   // A refresh turn is never told to begin a task for "the current user request".
   if (codexRefreshTurn(event, input)) return { systemMessage: warning, hookSpecificOutput: {
@@ -246,7 +249,9 @@ function codexLifecycleUnavailable(event, input, cause, incomplete = '', recover
   // The host supplied this identity before the failure. A process-local MCP
   // session cannot replace it when the Agent falls back to the preferences tool.
   const fallback = ` No valid Hook task context was supplied. First call get_collaboration_preferences with sessionId=${JSON.stringify(sessionId)}, projectPath=current working directory and taskPrompt=current user request. Follow checkpoint_required and checkpoint_guidance; use its fresh taskContextToken for checkpoint_task_knowledge with a truthful workLog when there is something to record. Native transcript capture remains unverified; do not reuse an old token or claim this Hook delivered task context.`;
-  return { systemMessage: warning, hookSpecificOutput: {
+  // Codex can recover a known prompt through MCP. Send the instructions
+  // to the model once, without also printing them in the conversation.
+  return { ...(timedOut ? {} : { systemMessage: warning }), hookSpecificOutput: {
     hookEventName: event, additionalContext: warning + fallback + incomplete
   } };
 }
@@ -257,7 +262,7 @@ function codexEntryDeadlineOutput(event, input, budget, cause, recovery = '') {
   const partial = event === 'UserPromptSubmit' ? partialEntryText(budget) : null;
   const output = partial ? { systemMessage: `Fuli task context is partial (${cause}).`,
     hookSpecificOutput: { hookEventName: event, additionalContext: partial } }
-    : codexLifecycleUnavailable(event, input, cause, NO_TASK_AT_DEADLINE, recovery);
+    : codexLifecycleUnavailable(event, input, cause, NO_TASK_AT_DEADLINE, recovery, true);
   return event === 'UserPromptSubmit' ? withOutdatedMcpNotice(output, entryNotice(budget)) : output;
 }
 
@@ -290,11 +295,20 @@ export async function runCodexLifecycleCommand(args, dependencies = {}) {
   const expired = new Promise(resolve => {
     deadline = setTimeout(async () => {
       controller.abort();
+      recordHookFailure({ runtimeConfigPath, client: 'codex', event, sessionId: input?.session_id, startedAt,
+        error: Object.assign(new Error(), { code: 'lifecycle_deadline' }) });
       write(`${JSON.stringify(codexEntryDeadlineOutput(event, input, budget, `no answer within ${timeoutMs} ms`, recovery()))}\n`);
       // A broken dependency must not hold the host open. Give opened leases
       // and connections a bounded chance to close before the process exits.
+      const closing = cleanup();
+      // A forwarded answer must leave before the 250 ms return margin.
+      // The resident console continues tracking the work through onSettled.
+      if (dependencies.onSettled) {
+        resolve({ timedOut: true });
+        return;
+      }
       let grace;
-      await Promise.race([cleanup(), new Promise(done => { grace = setTimeout(done, 250); })]);
+      await Promise.race([closing, new Promise(done => { grace = setTimeout(done, 250); })]);
       clearTimeout(grace);
       resolve({ timedOut: true });
     }, timeoutMs);
@@ -305,6 +319,7 @@ export async function runCodexLifecycleCommand(args, dependencies = {}) {
       captureTimeoutMs: Math.max(1, Math.min(750, Math.floor(timeoutMs / 4))),
       readInput: async () => { input = await readInput(); return input; },
       onCleanup: close => { cleanup = close; } })).then(() => ({ timedOut: false }), (error) => {
+      if (controller.signal.aborted) return { timedOut: true };
       // Never print prompts, transcripts, paths or credentials.
       write(unavailable(hookFailureCause(error)));
       recordHookFailure({ runtimeConfigPath, client: 'codex', event, error, sessionId: input?.session_id, startedAt });
@@ -345,6 +360,7 @@ export function codexLifecycleEventLost({ argv, env, cwd, stdin }, error) {
   try { input = parseHookInput(Buffer.concat(stdin)); } catch { /* answered without a session */ }
   const runtimeConfigPath = runtimeConfigPathOf(args, env, cwd);
   recordHookFailure({ runtimeConfigPath, client: 'codex', event, error, sessionId: input?.session_id });
-  const output = codexLifecycleUnavailable(event, input, hookFailureCause(error), '', consoleRecoveryNotice(runtimeConfigPath));
+  const output = codexLifecycleUnavailable(event, input, hookFailureCause(error), '', consoleRecoveryNotice(runtimeConfigPath),
+    error?.code === 'lifecycle_forward_timeout');
   return { stdout: `${JSON.stringify(output)}\n`, stderr: '', exitCode: 0 };
 }
