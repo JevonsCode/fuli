@@ -1,0 +1,9 @@
+{
+  "version": "0.27.20",
+  "zh": [
+    "在 Codex 长对话后马上追问，FULI 现在会先把能核实的上一轮消息记回原任务。"
+  ],
+  "en": [
+    "A quick follow-up in Codex now keeps verified messages from a long reply with the original task."
+  ]
+}
