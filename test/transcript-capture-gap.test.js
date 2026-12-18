@@ -515,6 +515,59 @@ for (const { when, duringEntry } of [
 const PAGE_EVENTS = 50;
 const assistantRows = (count, prefix) => Array.from({ length: count }, (_, index) => row('assistant', `${prefix} ${index}`));
 
+// Give the test Provider the same native-session proof as the real one.
+// Otherwise a failed handoff cannot write its omission marker in this test.
+async function nativeSession(t) {
+  const s = await session(t, { newTaskPerEntry: true });
+  const current = s.app.personal.currentTaskContext;
+  s.app.personal.currentTaskContext = async () => ({ ...await current(), session_id: 'session',
+    source_application: 'codex', personal_space_id: 'space' });
+  await s.turn('first', 'ready');
+  return s;
+}
+
+for (const [count, promptWritten] of [[400, false], [401, false], [800, false],
+  [801, false], [801, true], [1601, true]]) {
+  test(`one Stop then immediate entry preserves ${count} rows (prompt already written: ${promptWritten})`, async t => {
+    const s = await nativeSession(t);
+    const before = s.appended.length;
+    await appendFile(s.transcriptPath, assistantRows(count, 'old').join(''));
+    await s.hook('Stop');
+    assert.equal(s.appended.length - before, Math.min(count, TRANSCRIPT_PAGES_PER_HOOK * PAGE_EVENTS));
+
+    const incoming = row('user', 'second');
+    if (promptWritten) await appendFile(s.transcriptPath, incoming);
+    const result = await s.hook('UserPromptSubmit', 'second');
+    assert.match(result.hookSpecificOutput.additionalContext, /task-2/);
+    assert.equal(s.tasks.entered, 2);
+    assert.equal(s.appended.filter(e => e.event_id.endsWith(':fallback')).length, 0);
+    assert.equal(result.systemMessage, undefined);
+    assert.equal(await guardState(s), null);
+    if (!promptWritten) await appendFile(s.transcriptPath, incoming);
+    await appendFile(s.transcriptPath, row('assistant', 'new answer'));
+    await s.hook('Stop');
+    await s.hook('Stop');
+    const saved = s.appended.slice(before);
+    assert.equal(saved.length, count + 2);
+    assert.deepEqual(saved.map(e => [e.content, e.token]), [
+      ...Array.from({ length: count }, (_, i) => [`old ${i}`, 'task-1']),
+      ['second', 'task-2'], ['new answer', 'task-2']]);
+  });
+}
+
+test('a different prompt beyond the first batch still prevents an unverified handoff', async t => {
+  const s = await nativeSession(t);
+  const before = s.appended.length;
+  await appendFile(s.transcriptPath, assistantRows(401, 'old').join('') + row('user', 'unmatched'));
+  const result = await s.hook('UserPromptSubmit', 'second');
+  assert.match(result.hookSpecificOutput.additionalContext, /task-2/);
+  assert.match(result.systemMessage, /not imported/);
+  const tail = s.appended.slice(before);
+  assert.equal(tail.length, 1);
+  assert.match(tail[0].event_id, /:fallback$/);
+  assert.doesNotMatch(tail[0].content, /unmatched/);
+});
+
 test('Stop silently resumes committed pages until a long turn is saved exactly once', async t => {
   const s = await session(t);
   await s.turn('begin', 'ready');

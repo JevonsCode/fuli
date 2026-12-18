@@ -9,7 +9,7 @@ import { acquireTranscriptGuardLock, isTranscriptGuardBusy } from './transcript-
 export const transcriptDigest = value => createHash('sha256').update(value).digest('hex');
 export const TRANSCRIPT_GUARD_TTL_MS = 60_000;
 export const TRANSCRIPT_SCAN_PAGE_LIMIT = 64;
-// Transcript pages one hook reads; the rest waits for the next hook.
+// Normal batch size. A guarded task entry can drain more before ownership changes.
 export const TRANSCRIPT_PAGES_PER_HOOK = 8;
 
 // Only opaque hashes and byte offsets are stored locally. The per-session lock

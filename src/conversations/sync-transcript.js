@@ -42,7 +42,12 @@ async function skippedTaskTranscript(application, input, sourceApplication, adap
 // a skip while capture is denied applies it before its own marker. onTask
 // learns the task this sync would import under, as soon as it is known.
 export async function syncConversationTranscript(application, input, sourceApplication, adapter, guard = null,
-  { notRecorded = null, unsynced = null, onTask = null } = {}) {
+  { beforeEntry = false, notRecorded = null, unsynced = null, onTask = null } = {}) {
+  // Stop can resume later. Once entry switches the task, the old owner
+  // cannot append again. Finish verified pages inside the same capture
+  // window, still bounded by the guard's cumulative scan limit.
+  const pageLimit = beforeEntry && guard && typeof input.prompt === 'string'
+    ? TRANSCRIPT_SCAN_PAGE_LIMIT : TRANSCRIPT_PAGES_PER_HOOK;
   const capture = await captureDecision(application, transcriptCaptureScope(input, sourceApplication));
   if (!capture.allowed) return skipTranscriptWhileOff(application, input, sourceApplication, adapter, capture, unsynced);
   if (!input?.transcript_path) return { status: 'partial', reason: 'Host did not supply a visible transcript' };
@@ -74,7 +79,7 @@ export async function syncConversationTranscript(application, input, sourceAppli
     }
     if (enteredHandoff(guard?.value)) {
       const handoff = await finishEnteredHandoff(application, { ...scope, session_id: input.session_id,
-        task_context_token: task.token }, input, adapter, guard, session.cursor ?? 0);
+        task_context_token: task.token }, input, adapter, guard, session.cursor ?? 0, pageLimit);
       if (handoff.pending) return handoff.pending;
       session = { ...session, cursor: handoff.cursor };
     }
@@ -87,12 +92,12 @@ export async function syncConversationTranscript(application, input, sourceAppli
     }
     if (guard?.value?.phase === 'beginning') return pending('Task entry was interrupted before its new ownership was recorded. Start a new host session and resume the intended Agent; this uncertain native tail was not imported');
     if (guard?.value?.phase === 'scan') {
-      const scanning = await scanHandoffPrompt(guard, input, adapter);
+      const scanning = await scanHandoffPrompt(guard, input, adapter, pageLimit);
       if (scanning) return scanning;
     }
     if (guard?.value && (session.cursor ?? 0) > guard.value.boundary) return pending('Transcript cursor moved beyond the verified handoff boundary; no scope was changed');
     let result, userMessages = 0, omitted = false;
-    for (let page = 0; page < TRANSCRIPT_PAGES_PER_HOOK; page += 1) {
+    for (let page = 0; page < pageLimit; page += 1) {
       const batch = await readTranscriptBatch(input.transcript_path, input.session_id, session.cursor ?? 0, adapter,
         guard?.value ? { stopAtCursor: Math.max(session.cursor ?? 0, guard.value.ambiguousFrom ?? guard.value.boundary) } : { stopBeforePrompt: input.prompt ?? null });
       userMessages += batch.userMessages ?? 0; omitted ||= batch.omitted === true;
@@ -135,8 +140,8 @@ export async function syncConversationTranscript(application, input, sourceAppli
 // native EOF its entry hook measured after task entry returned (see
 // keepEnteredHandoff), so the entered task's own turn after it can never hide
 // the prompt.
-async function scanHandoffPrompt(guard, input, adapter) {
-  for (let page = 0; page < TRANSCRIPT_PAGES_PER_HOOK; page++) {
+async function scanHandoffPrompt(guard, input, adapter, pageLimit) {
+  for (let page = 0; page < pageLimit; page++) {
     const state = guard.value;
     if ((state.scanPages ?? 0) >= TRANSCRIPT_SCAN_PAGE_LIMIT) {
       return pending('Transcript scan budget limit reached; this unverified interval was not imported');
@@ -174,9 +179,9 @@ async function scanHandoffPrompt(guard, input, adapter) {
 // old task the entry did not flush cannot be written under that task any
 // more; the Provider records it as omitted (content-free) while it hands the
 // transcript over. Returns the cursor the entered task starts at, or pending.
-async function finishEnteredHandoff(application, claim, input, adapter, guard, from) {
+async function finishEnteredHandoff(application, claim, input, adapter, guard, from, pageLimit) {
   if (guard.value.phase === 'scan') {
-    const scanning = await scanHandoffPrompt(guard, input, adapter);
+    const scanning = await scanHandoffPrompt(guard, input, adapter, pageLimit);
     if (scanning) return { pending: scanning };
   }
   const { boundary } = guard.value;

@@ -76,7 +76,8 @@ async function hookTranscriptLifecycle({ application, runtimeConfigPath, input, 
       };
       let owner = null;
       let sync = await capture((app, held) => syncConversationTranscript(app, input, sourceApplication, adapter, held,
-        { notRecorded, unsynced: ledger?.unsyncedSpan() ?? null, onTask: task => { owner = transcriptDigest(task.token); } }));
+        { beforeEntry: entry, notRecorded, unsynced: ledger?.unsyncedSpan() ?? null,
+          onTask: task => { owner = transcriptDigest(task.token); } }));
       const skipped = sync.skipped ?? null;
       // A Stop cut short keeps what it decided for the bytes it saw, so a hook
       // while capture is then denied does not call them off (rec#16).
