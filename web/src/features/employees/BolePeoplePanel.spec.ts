@@ -480,11 +480,13 @@ describe('Bole people panel', () => {
     const temporary = (seed: string, at: string) => ({ project_id: `temporary-${digest(seed)}`, personal_space_id: 'space-a',
       scope_type: 'temporary', profile: { name: '' }, updated_at: at })
     const wrapper = mount(BolePeoplePanel, { attachTo: document.body, props: { personalSpaceId: 'space-a', projects: [
-      ...projects, temporary('a', '2026-10-01T00:00:00Z'), temporary('b', '2026-11-01T00:00:00Z')] }, global: { plugins: [router] } })
+      { ...projects[0], profile: { name: 'Zulu' } },
+      { ...projects[1], profile: { name: 'Alpha' } },
+      temporary('a', '2026-10-01T00:00:00Z'), temporary('b', '2026-11-01T00:00:00Z')] }, global: { plugins: [router] } })
     await flushPromises()
     const filter = wrapper.get('.bole-project-filter')
     await openCombobox(filter)
-    expect(optionLabels(filter)).toEqual(['复利', '第二项目', '未归属项目'])
+    expect(optionLabels(filter)).toEqual(['Alpha', 'Zulu', '未归属项目'])
     document.querySelector<HTMLElement>('[data-option-fold]')!.click()
     await flushPromises()
     // Newest first: b was used last.

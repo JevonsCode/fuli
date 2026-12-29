@@ -135,7 +135,8 @@ test('notices filter by kind, project, FLA and the words they name', async () =>
   assert.deepEqual(await read({ kinds: ['update_available'], projectIds: ['garden'] }), []);
 });
 
-test('the notices route keeps the workbench answer and refuses a query it cannot use', async () => {
+test('the notices route keeps the workbench answer and refuses a query it cannot use', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const call = async (search) => {
     let status; let body;
     const response = { setHeader() {}, writeHead(code) { status = code; }, end(text) { body = JSON.parse(text); } };
