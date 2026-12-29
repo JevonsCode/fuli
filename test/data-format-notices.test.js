@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
-import { dataFormatNoticeLine, dataFormatNotices, latestNotices } from '../src/data-format/format-notices.js';
+import { consoleFormatNotices, dataFormatNoticeLine, dataFormatNotices, latestNotices } from '../src/data-format/format-notices.js';
+import { inspectLocalStores } from '../src/data-format/local-stores.js';
 import { handleApiRequest } from '../src/http/api-router.js';
 import { createServer } from '../src/server.js';
 
@@ -36,6 +37,40 @@ test('a store waiting for a person is named with its step, read only and cached 
     + 'is pending_confirmation; steps agent-apps/7-identity-keys. Run `fuli migrate status` for details.');
   assert.deepEqual(dataFormatNotices(root)(), [{ store: 'judgment', label: 'judgment.sqlite',
     state: 'newer_format', steps: [] }]);
+});
+
+test('receipt checks skip session directories that cannot require confirmation', t => {
+  const root = mkdtempSync(join(tmpdir(), 'fuli-format-receipt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'preference-delivery'));
+  writeFileSync(join(root, 'preference-delivery', 'one.json'), '{"version":999}');
+  const hasSessions = stores => stores.some(store => store.label === 'preference-delivery');
+  assert.ok(hasSessions(inspectLocalStores(root)));
+  assert.ok(!hasSessions(inspectLocalStores(root, { pendingOnly: true })));
+});
+
+test('background format checks reuse record states and invalidate rewrites, intents and deletions', t => {
+  const root = mkdtempSync(join(tmpdir(), 'fuli-format-records-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, 'preference-delivery');
+  mkdirSync(directory);
+  const file = join(directory, 'one.json');
+  const recordCache = new Map();
+  const inspect = () => inspectLocalStores(root, { recordCache }).find(s => s.label === 'preference-delivery');
+  writeFileSync(file, '{"version":1}');
+  assert.equal(inspect().state, 'current');
+  const first = recordCache.get(directory).get('one.json');
+  assert.equal(inspect().state, 'current');
+  assert.equal(recordCache.get(directory).get('one.json'), first);
+  writeFileSync(file, '{"version":9}');
+  assert.equal(inspect().state, 'newer_format');
+  writeFileSync(file + '.format-intent.json', '{"version":1}');
+  inspect();
+  assert.ok(!recordCache.get(directory).has('one.json'));
+  rmSync(file + '.format-intent.json');
+  rmSync(file);
+  assert.equal(inspect().state, 'empty');
+  assert.equal(recordCache.get(directory).size, 0);
 });
 
 test('console health lists the stores this FULI cannot use as they are', async () => {
@@ -73,8 +108,18 @@ test('a store another process is writing keeps the inspection waiting past the s
     rmSync(root, { recursive: true, force: true });
   });
   await once(writer.stdout, 'data');
+  // The console inspects that same locked file without delaying even the
+  // first health response. Hundreds of polls share one inspection.
+  const initial = Promise.withResolvers();
   const started = performance.now();
+  const snapshot = consoleFormatNotices({}, root, { onInitial: initial.resolve });
+  t.after(() => snapshot.close());
+  for (let i = 0; i < 200; i++) assert.deepEqual(snapshot(), []);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(performance.now() - started < 2500);
   const notices = dataFormatNotices(root)();
+  assert.deepEqual(await initial.promise, notices);
+  assert.deepEqual(snapshot(), notices);
   assert.ok(performance.now() - started > 2500, 'the inspection waited on the lock longer than the stop waits for an answer');
   assert.deepEqual(notices.map(({ store, state }) => [store, state]), [['judgment', 'unavailable']]);
 });

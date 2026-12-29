@@ -33,7 +33,7 @@ export function codexPromptFiles(entries) {
     description: utf8Preview(entry.description, DESCRIPTION_LIMIT, text => text.length), body: entry.text }));
 }
 
-// read(): the menu entries for Codex now (fla-menu-reader.js); [] when off.
+// read(): the menu entries for Codex now (fla-menu-reader.js); [] when off, null while asleep.
 export function createCodexFlaPromptSync({ read, everyMs = CHECK_EVERY_MS, retryDisconnectedMs = RETRY_DISCONNECTED_MS,
   now = Date.now, onError = warnOnce() }) {
   let current = null;
@@ -43,7 +43,9 @@ export function createCodexFlaPromptSync({ read, everyMs = CHECK_EVERY_MS, retry
   // installer: the client installer port (client-installer.js). True when
   // this list is now Codex's; a list not yet applied is tried again.
   async function sync(installer) {
-    const wanted = codexPromptFiles(await read());
+    const entries = await read();
+    if (entries === null) return false;
+    const wanted = codexPromptFiles(entries);
     const digest = JSON.stringify([...wanted].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)));
     if (digest === applied) return false;
     current = wanted;

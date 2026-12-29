@@ -442,11 +442,13 @@ the new version) for that installation's own data, on macOS the package inside F
 installation. A source checkout or build folder never starts anything. Sessions share one lock and one
 record, `console-autostart.json` in the data directory, so only one of them starts it.
 
-A console whose process is alive but has not answered its health check once in 5 minutes counts as
-stopped, and so does one whose address has refused the connection for about 40 seconds (nothing listens
-there: a busy console still listens): the start ends it (only when the system shows FULI's server running this data directory's
-runtime config) and starts a new one. A shorter silence is a busy computer, not a broken FULI: a busy
-console still answers every few minutes, and replacing it only adds a start to the load. `fuli start`
+Automatic recovery waits for 5 minutes without a health answer from the same process or about
+40 seconds of consecutive connection refusals. A timeout does not count towards those 40 seconds.
+It checks again after inspecting the data and before replacing the process. If the console answers
+again it keeps running with the same LAN access code. Only a process verified as FULI's server for
+this data directory can be ended. The runtime log distinguishes a recovery request, a cancellation,
+a shutdown signal, an exit code and a successful start by timestamp and PID. A forced kill can leave
+no exit record. The commands `fuli start`
 and `fuli restart` replace such a console at once, after giving it 10 more seconds to answer, and say so. The console itself exits within 10 seconds of SIGTERM or SIGINT, even when a request or a
 resource would keep a graceful close waiting.
 

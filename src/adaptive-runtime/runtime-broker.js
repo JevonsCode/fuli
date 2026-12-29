@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { recordRuntimeEvent } from '../local-runtime/runtime-events.js';
 import { createExecutorPool } from './executor-pool.js';
 import { createGraphServices } from './graph-services.js';
 import { normalizeAdaptiveRuntimeSettings } from './settings.js';
@@ -199,6 +200,7 @@ export function createAdaptiveRuntimeBroker({
 
   async function sleepProvider() {
     if (!['awake', 'degraded'].includes(state.stage)) return;
+    recordRuntimeEvent(paths.logPath, 'idle-stop target=provider');
     await services.stopProviders();
     persist('provider-sleeping');
     scheduleIdle();
@@ -206,6 +208,7 @@ export function createAdaptiveRuntimeBroker({
 
   async function sleepDatabase() {
     if (state.stage === 'sleeping') return;
+    recordRuntimeEvent(paths.logPath, 'idle-stop target=database');
     await services.stopDatabases();
     persist('sleeping');
     clearIdleTimers();
@@ -250,8 +253,10 @@ export function createAdaptiveRuntimeBroker({
       now: new Date(now())
     });
     if (!configured.enabled) return persistValue({ ...initial, stage: 'always-on' });
-    if (initial.stage === 'always-on' || initial.stage === 'waking') {
-      return persistValue({ ...initial, stage: 'awake' });
+    // The setup timestamp predates graph setup and console startup. Starting
+    // a slow console must not immediately put its new graph back to sleep.
+    if (saved && ['awake', 'always-on', 'waking'].includes(initial.stage)) {
+      return persistValue({ ...initial, stage: 'awake', lastActivityAt: isoNow() });
     }
     return initial;
   }
@@ -261,6 +266,7 @@ export function createAdaptiveRuntimeBroker({
   }
 
   function persist(stage, lastError = null) {
+    if (stage !== state.stage) recordRuntimeEvent(paths.logPath, `graph-stage from=${state.stage} to=${stage}`);
     state = persistValue({ ...state, stage, lastError });
   }
 

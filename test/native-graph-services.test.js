@@ -223,7 +223,7 @@ function compatibilityFixture(health, options = {}) {
       neo4jHome: PATHS.nativeNeo4jHome, providerPython: '/synthetic/python' }, personalOnly: true,
     readText: () => ENVIRONMENT, writeText: async () => {}, pathExists: () => true,
     readSettings: () => DEFAULT_RUNTIME_SETTINGS, waitForDatabase: async () => {},
-    readProcessState: () => state, writeProcessState: (_path, value) => { state = value; },
+    readProcessState: () => state, writeProcessState: (_path, value) => { state = value; options.onWrite?.(structuredClone(value)); },
     processMatches: async pid => !(options.staleProvider && pid === 4500), stopProcess: async pid => stopped.push(pid),
     spawnProvider: () => { spawned.push('provider'); return { pid: 4600 }; },
     spawnDatabase: () => { spawned.push('database'); return { pid: 4700 }; },
@@ -232,6 +232,14 @@ function compatibilityFixture(health, options = {}) {
   });
   return { services, initial, stopped, spawned, waits, state: () => state };
 }
+
+test('checking the database never drops a live Provider from the process record', async () => {
+  const writes = [];
+  const f = compatibilityFixture({ status: 'ok' }, { onWrite: state => writes.push(state) });
+  await assert.rejects(f.services.start(), /incompatible/i);
+  assert.ok(writes.length > 1);
+  for (const state of writes) assert.equal(state.providers.personal?.pid, 4500);
+});
 
 test('a native start failure is recorded once with its fixed code, after cleanup', async () => {
   const recorded = [];

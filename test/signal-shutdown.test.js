@@ -13,19 +13,28 @@ import { exitOnSignals } from '../src/server/signal-shutdown.js';
 
 const FAST = Object.freeze({ dropConnectionsMs: 30, exitMs: 120 });
 
-function harness({ close }) {
+function harness({ close, log = () => {} }) {
   const target = new EventEmitter();
   const exits = [];
   const server = { dropped: 0, closeAllConnections() { this.dropped += 1; } };
-  exitOnSignals({ server, close, target, exit: code => exits.push(code), log: () => {}, limits: FAST });
+  exitOnSignals({ server, close, target, exit: code => exits.push(code), log, limits: FAST });
   return { target, exits, server };
 }
 
 test('a signal closes the console and exits once it has closed', async () => {
-  const { target, exits } = harness({ close: async () => {} });
+  const messages = [];
+  const { target, exits } = harness({ close: async () => {}, log: message => messages.push(message) });
   target.emit('SIGTERM', 'SIGTERM');
   await delay(0);
   assert.deepEqual(exits, [0]);
+  assert.match(messages[0], /T[0-9:.]+Z .*pid=\d+ .*SIGTERM/);
+});
+
+test('a console exit without a shutdown request records its code and PID', () => {
+  const messages = [];
+  const { target } = harness({ close: async () => {}, log: message => messages.push(message) });
+  target.emit('exit', 1);
+  assert.match(messages[0], /T[0-9:.]+Z .*pid=\d+ console-exit code=1 signal=none/);
 });
 
 test('a close that never finishes cuts open connections, then exits at the deadline (rec#94)', async () => {

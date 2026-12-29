@@ -89,6 +89,10 @@ is not running, and again within about 15 seconds after it exits, unless the per
 stopped it, 3 automatic starts in 10 minutes did not keep it up, or a data format
 step waits for the person (docs/client-connections.md, "FULI starts with your sessions").
 
+A page already open stays in the window during a short timeout on the same port.
+The hidden window keeps the last tray counts while the graph sleeps. It refreshes
+them when the graph wakes or the person opens the window again.
+
 When the console holds its port but does not answer in time, the window says the
 computer is busy and FULI is slow, and waits: it asks for the heavy health check
 (体检) less and less often (skipping 1, 3, then 7 checks), polls less often, and

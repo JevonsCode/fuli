@@ -1,3 +1,5 @@
+import { runtimeEventLine } from '../local-runtime/runtime-events.js';
+
 // SIGINT and SIGTERM end the console process within a bounded time (rec#94).
 // A graceful close waits for every open request and every resource; an
 // in-flight request or a resource that never finishes closing left the
@@ -9,14 +11,16 @@ const SIGNAL_SHUTDOWN_LIMITS = Object.freeze({ dropConnectionsMs: 3_000, exitMs:
 
 export function exitOnSignals({ server, close, target = process, exit = code => process.exit(code),
   log = message => console.error(message), limits = SIGNAL_SHUTDOWN_LIMITS }) {
-  let shuttingDown = false;
+  let shutdownSignal = null;
+  target.once('exit', code => log(runtimeEventLine(`console-exit code=${code} signal=${shutdownSignal ?? 'none'}`)));
   const handler = (signal) => {
-    if (shuttingDown) {
+    if (shutdownSignal) {
       log(`${signal} received again; exiting now.`);
       exit(1);
       return;
     }
-    shuttingDown = true;
+    shutdownSignal = signal;
+    log(runtimeEventLine(`console-shutdown signal=${signal}`));
     setTimeout(() => server.closeAllConnections?.(), limits.dropConnectionsMs).unref();
     setTimeout(() => {
       log(`Server shutdown did not finish within ${limits.exitMs / 1000} s; exiting.`);

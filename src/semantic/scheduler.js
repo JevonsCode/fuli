@@ -41,10 +41,11 @@ export function startSemanticIndexer({ app, withLease = (_owner, run) => run(), 
 
 // What the top bar and the model page show: how much of the index is done for
 // the connected model, and whether a pass is filling it now.
-export async function semanticIndexStatus(app, indexer) {
+export async function semanticIndexStatus(app, indexer, withLease = (_owner, run) => run()) {
   const model = semanticModel(app);
   if (!model) return { model: null, total: 0, done: 0, running: false };
-  const status = await app.personal.semanticStatus({ personalSpaceId: app.config.personal.spaceId, model });
+  const status = await withLease('semantic-status',
+    () => app.personal.semanticStatus({ personalSpaceId: app.config.personal.spaceId, model }));
   return { model, total: status.total ?? 0, done: status.done ?? 0, running: Boolean(indexer?.state.running),
     lastRun: indexer?.state.lastRun ?? null };
 }

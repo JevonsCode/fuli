@@ -215,7 +215,8 @@ export async function handleApiRequest({
   if (await handleNoticesRequest({ request, response, url, app, delegation: agentDelegation, system })) return true;
   if (await handleStatementRequest({ request, response, url, app, ownerReads: knowledgeOwnerReads })) return true;
   if (await handleRetrospectivesRequest({ request, response, url, app })) return true;
-  if (await handleSemanticRequest({ request, response, url, app, indexer: app.semanticIndexer ?? null })) return true;
+  if (await handleSemanticRequest({ request, response, url, app, indexer: app.semanticIndexer ?? null,
+    withLease: system?.withGraphRuntimeLease })) return true;
   if (await handleEmbeddingModelsRequest({ request, response, url, embeddingModels: app.embeddingModels ?? null })) return true;
   if (await handleRetrievalTermsRequest({ request, response, url, app, runner: app.retrievalTerms ?? null })) return true;
   if (await handleDebugTurnsRequest({ request, response, url, debugTurns: system?.debugTurns ?? null, modelCapture: system?.modelCapture ?? null })) return true;

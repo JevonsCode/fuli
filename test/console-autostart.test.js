@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -152,6 +152,18 @@ test('a stop the person makes while a session decides wins over that session', a
   const { launcher, autostart } = harness(t, { dataDir, waitsForPerson: () => { recordPersonStop(dataDir); return false; } });
   assert.equal(await autostart.check(), 'stopped_by_person');
   assert.equal(launcher.starts, 0);
+});
+
+test('automatic startup checks every store without blocking the client event loop', async t => {
+  const dataDir = dataDirectory(t);
+  mkdirSync(join(dataDir, 'session-clients'));
+  writeFileSync(join(dataDir, 'session-clients', 'sample.json'), '{"version":999}');
+  const launcher = { start: () => assert.fail('newer data requires a person') };
+  const autostart = consoleAutostart({ dataDir, launcher, consoleState: async () => 'down' });
+  let yielded = false;
+  setImmediate(() => { yielded = true; });
+  assert.equal(await autostart.check(), 'needs_person');
+  assert.equal(yielded, true);
 });
 
 test('data waiting for the person is not started, and says so', async t => {
@@ -360,6 +372,65 @@ test('a busy console that answers again in time is left alone, and its wait star
   clock.at += CONSOLE_AUTOSTART_LIMITS.checkEveryMs;
   assert.equal(await autostart.check(), 'unanswered');
   assert.equal(launcher.starts, 0);
+});
+
+test('the runtime log distinguishes a refused restart request from a confirmed start', async t => {
+  const { dataDir, autostart, runtime, clock } = harness(t);
+  mkdirSync(join(dataDir, 'logs'));
+  runtime.state = 'refused';
+  await autostart.check();
+  clock.at += CONSOLE_AUTOSTART_LIMITS.refusedMs;
+  assert.equal(await autostart.check(), 'started');
+  const log = readFileSync(join(dataDir, 'logs', 'runtime.log'), 'utf8');
+  assert.match(log, /T[0-9:.]+Z .*pid=\d+ .*automatic-request reason=refused/);
+  assert.doesNotMatch(log, /started|http|token/);
+});
+
+test('one refusal after a slow response gets its own grace period', async t => {
+  const { autostart, runtime, clock, launcher } = harness(t);
+  runtime.state = 'unanswered';
+  assert.equal(await autostart.check(), 'unanswered');
+  clock.at += 60_000;
+  runtime.state = 'refused';
+  assert.equal(await autostart.check(), 'unanswered');
+  assert.equal(launcher.starts, 0);
+});
+
+test('a new console process does not inherit timeouts from its predecessor', async t => {
+  const { autostart, runtime, clock, launcher } = harness(t);
+  runtime.state = { state: 'refused', instance: 'first' };
+  assert.equal(await autostart.check(), 'unanswered');
+  clock.at += CONSOLE_AUTOSTART_LIMITS.refusedMs;
+  runtime.state = { state: 'refused', instance: 'second' };
+  assert.equal(await autostart.check(), 'unanswered');
+  assert.equal(launcher.starts, 0);
+});
+
+test('a new listener under the start lock gets the full grace period', async t => {
+  const states = ['down', 'unanswered'];
+  const { autostart, launcher } = harness(t, { consoleState: async () => states.shift() });
+  assert.equal(await autostart.check(), 'unanswered');
+  assert.equal(launcher.starts, 0);
+});
+
+test('a slow data check cannot launch over a console that recovered during the check', async t => {
+  const { autostart, runtime, launcher, dataDir } = harness(t, { waitsForPerson() {
+    runtime.state = 'ready';
+    return false;
+  } });
+  assert.equal(await autostart.check(), 'running');
+  assert.equal(launcher.starts, 0);
+  assert.equal(readConsoleAutostart(dataDir).starts.length, 0);
+});
+
+test('an automatic start stays automatic all the way to the runtime', async t => {
+  const dataDir = dataDirectory(t);
+  const paths = { dataDir, graphRuntimeConfigPath: join(dataDir, 'graph-runtime.json') };
+  await startLocalRuntime({ paths, automatic: true }, { readConfig: () => ({}), fileExists: () => true,
+    ensureRuntime: async input => {
+      assert.equal(input.automatic, true);
+      return { status: 'running', url: 'http://127.0.0.1:1' };
+    } });
 });
 
 test('a refused console is replaced after the old short wait, a slow one only after the long one', async t => {

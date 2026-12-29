@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -148,6 +151,31 @@ test('MCP prompts list the menu and expand a pick to #FLA; the client hears of a
     app.settings = { enabled: false, language: 'en-US' };
     await waitFor(() => changes.length === 3);
     assert.deepEqual((await client.listPrompts()).prompts, []);
+  } finally { await close(); }
+});
+
+test('background checks leave a sleeping graph and the current menu alone', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'fuli-menu-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const app = application();
+  app.runtimeConfigPath = join(root, 'graph-runtime.json');
+  writeFileSync(join(root, 'adaptive-runtime-settings.json'), JSON.stringify({ version: 1, enabled: true }));
+  const at = new Date().toISOString();
+  const stage = value => writeFileSync(join(root, 'adaptive-runtime-state.json'),
+    JSON.stringify({ version: 1, stage: value, lastActivityAt: at, updatedAt: at, lastError: null }));
+  stage('provider-sleeping');
+  let reads = 0;
+  const list = app.personal.listProjectAgents;
+  app.personal.listProjectAgents = async () => { reads++; return list(); };
+  const { client, changes, close } = await connect(app, { settingsEveryMs: 5, rosterEvery: 1 });
+  try {
+    assert.ok((await client.listPrompts()).prompts.length > 0, 'a direct request still reads through its lease');
+    app.roster = [];
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(reads, 1);
+    assert.equal(changes.length, 0);
+    stage('awake');
+    await waitFor(() => changes.length === 1);
   } finally { await close(); }
 });
 

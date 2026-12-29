@@ -225,7 +225,13 @@ export function dataFormatMigrations(dataDir, { graph, restore = null, graphBack
     startRestore: (body) => startGraphJob('graph_restore_running', () => graphBackup.startRestore(body)) };
   return {
     // With the retention budget, so the console says the one `fuli migrate prune` uses.
-    preview: async () => ({ ...await previewMigrations({ dataDir, graph }), retention: retentionPolicyOrNull(), notice: notice() }),
+    // Only the passive doctor check can skip a sleeping graph. Interactive
+    // previews and all confirmations still include it.
+    preview: async ({ skipGraph = false } = {}) => ({
+      ...await previewMigrations({ dataDir, graph: skipGraph ? null : graph }),
+      ...(skipGraph ? { graphSkipped: true } : {}),
+      retention: retentionPolicyOrNull(), notice: notice()
+    }),
     dismissNotices: (ids) => {
       dismissAppliedFormatNotices(dataDir, readFormatOperations(dataDir), ids, now().getTime());
       return { notice: notice() };

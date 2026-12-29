@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 import { refusedConnection } from '../app/fuli-not-running.js';
 import { inspectLocalStores } from '../data-format/local-stores.js';
@@ -8,6 +9,7 @@ import { readJsonFile } from '../storage/json-file.js';
 import { recordedConsoleAnswer } from './console-health.js';
 import { acquireConsoleStartLock, readConsoleAutostart, updateConsoleAutostart } from './console-autostart-record.js';
 import { installedConsoleLauncher } from './installed-console-launcher.js';
+import { recordRuntimeEvent } from './runtime-events.js';
 import { isOwnProcessRunning } from './processes.js';
 
 // A client session's MCP process starts the FULI console when it is not
@@ -48,19 +50,33 @@ const WAITING_STORE_STATES = new Set(['pending_confirmation', 'half_applied', 'n
 // check() → running | unanswered | stopped_by_person | not_configured
 //   | unreadable | busy | starting | gave_up | needs_person | started. It reads
 // small files, asks the recorded console's health and spawns at most one
-// detached process. consoleState() → ready | unanswered | refused | down.
+// detached process. consoleState() returns ready, unanswered, refused or
+// down, optionally with the identity of the process that was checked.
 export function consoleAutostart({ dataDir, launcher, now = Date.now, limits = CONSOLE_AUTOSTART_LIMITS,
   consoleState = () => recordedConsoleState(dataDir), configured = () => existsSync(join(dataDir, 'graph-runtime.json')),
-  lock = () => acquireConsoleStartLock(dataDir), waitsForPerson = () => dataWaitsForPerson(dataDir) }) {
-  let unansweredSince = null;
+  lock = () => acquireConsoleStartLock(dataDir), waitsForPerson = () => checkBeforeStart(dataDir) }) {
+  const elapsed = now === Date.now ? () => performance.now() : now;
+  let failure = null;
+  async function probe() {
+    const answer = await consoleState();
+    const { state, instance } = typeof answer === 'string' ? { state: answer } : answer;
+    if (state === 'ready' || state === 'down') {
+      failure = null;
+      return state === 'ready' ? 'running' : 'down';
+    }
+    // Neither a previous process nor a timeout is evidence that this
+    // listener has been refusing connections for the entire grace period.
+    const at = elapsed();
+    if (!failure || instance !== failure.instance) failure = { instance, since: at };
+    failure.refusedSince = state === 'refused' ? failure.refusedSince ?? at : null;
+    if (failure.refusedSince !== null && at - failure.refusedSince >= limits.refusedMs) return 'down';
+    return at - failure.since >= limits.stuckMs ? 'down' : 'unanswered';
+  }
+
   return {
     async check() {
-      const state = await consoleState();
-      if (state === 'ready') { unansweredSince = null; return 'running'; }
-      if (state === 'unanswered' || state === 'refused') {
-        unansweredSince ??= now();
-        if (now() - unansweredSince < (state === 'refused' ? limits.refusedMs : limits.stuckMs)) return 'unanswered';
-      } else unansweredSince = null;
+      const state = await probe();
+      if (state !== 'down') return state;
       const seen = readConsoleAutostart(dataDir);
       if (seen.unreadable) return 'unreadable';
       if (seen.stoppedAt) return 'stopped_by_person';
@@ -72,13 +88,14 @@ export function consoleAutostart({ dataDir, launcher, now = Date.now, limits = C
       }
       try {
         // Another session may have started it while this one waited.
-        if (await consoleState() === 'ready') return 'running';
-        return startUnderLock();
+        const checked = await probe();
+        if (checked !== 'down') return checked;
+        return await startUnderLock();
       } finally { release(); }
     }
   };
 
-  function startUnderLock() {
+  async function startUnderLock() {
     const at = now();
     const record = readConsoleAutostart(dataDir);
     if (record.unreadable) return 'unreadable';
@@ -90,14 +107,19 @@ export function consoleAutostart({ dataDir, launcher, now = Date.now, limits = C
       hold('gave_up', at);
       return 'gave_up';
     }
-    if (waitsForPerson()) {
+    if (await waitsForPerson()) {
       hold('data_format', at);
       return 'needs_person';
     }
+    // Checking a large data directory can take longer than a health timeout.
+    const checked = await probe();
+    if (checked !== 'down') return checked;
     // Written inside the record's own lock: a person's stop saved meanwhile wins.
     const written = updateConsoleAutostart(dataDir, current => current.stoppedAt ? undefined
-      : { ...current, starts: [...recent, new Date(at).toISOString()], held: null });
+      : { ...current, starts: [...recent, new Date(now()).toISOString()], held: null });
     if (written.stoppedAt) return 'stopped_by_person';
+    const reason = !failure ? 'down' : failure.refusedSince === null ? 'unanswered' : 'refused';
+    recordRuntimeEvent(join(dataDir, 'logs', 'runtime.log'), `automatic-request reason=${reason}`);
     launcher.start();
     return 'started';
   }
@@ -133,12 +155,24 @@ async function recordedConsoleState(dataDir) {
   let state;
   try { state = readJsonFile(join(dataDir, 'graph-runtime-state.json'), null); } catch { return 'down'; }
   if (!Number.isInteger(state?.pid) || !isOwnProcessRunning(state.pid)) return 'down';
-  if (typeof state.url !== 'string') return 'unanswered';
+  const instance = `${state.pid}:${state.startedAt ?? ''}:${state.url}`;
+  if (typeof state.url !== 'string') return { state: 'unanswered', instance };
   try {
-    return await recordedConsoleAnswer(state, CONSOLE_HEALTH_CHECK_MS);
+    return { state: await recordedConsoleAnswer(state, CONSOLE_HEALTH_CHECK_MS), instance };
   } catch (error) {
-    return refusedConnection(error) ? 'refused' : 'unanswered';
+    return { state: refusedConnection(error) ? 'refused' : 'unanswered', instance };
   }
+}
+
+// A recovery still needs a fresh inspection of every record. Only the
+// session holding the lock performs it; its MCP transport stays responsive.
+async function checkBeforeStart(dataDir) {
+  const worker = new Worker(new URL('./console-preflight.js', import.meta.url), { workerData: dataDir, execArgv: [] });
+  return new Promise(resolve => {
+    worker.once('message', waiting => resolve(waiting !== false));
+    worker.once('error', () => resolve(true));
+    worker.once('exit', () => resolve(true));
+  });
 }
 
 // Whether a whole-store restore holds the data or a format step waits for the person:

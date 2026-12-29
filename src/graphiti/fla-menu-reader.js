@@ -1,3 +1,8 @@
+import { dirname } from 'node:path';
+
+import { readAdaptiveRuntimeSettings } from '../adaptive-runtime/settings.js';
+import { readAdaptiveRuntimeState } from '../adaptive-runtime/state.js';
+import { resolveSetupPaths } from '../setup/paths.js';
 import { flaMenuEntries, menuLanguage, occupationNameMap } from './fla-menu.js';
 import { menuCandidates } from './task-entry-named-fla.js';
 
@@ -13,10 +18,20 @@ export function flaMenuSettings(application) {
   catch { return { enabled: true, language: '' }; }
 }
 
-// The entries this client shows, or none while the setting is off.
-export async function readFlaMenuEntries(application, sourceApplication) {
+// Background checks have no lease. While the Provider is asleep, keep
+// the last list (null); an explicitly disabled menu still clears it ([]).
+function graphSleeping(runtimeConfigPath) {
+  if (!runtimeConfigPath) return false;
+  const paths = resolveSetupPaths({ dataDir: dirname(runtimeConfigPath) });
+  const stage = readAdaptiveRuntimeState(paths.adaptiveRuntimeStatePath)?.stage;
+  return ['provider-sleeping', 'sleeping', 'waking'].includes(stage) &&
+    readAdaptiveRuntimeSettings(paths.adaptiveRuntimeSettingsPath).enabled;
+}
+
+export async function readFlaMenuEntries(application, sourceApplication, { background = false } = {}) {
   const { enabled, language } = flaMenuSettings(application);
   if (!enabled) return [];
+  if (background && graphSleeping(application.runtimeConfigPath)) return null;
   const [candidates, catalog] = await Promise.all([menuCandidates(application),
     application.personal.occupationCatalog('list', { personal_space_id: application.config.personal.spaceId })
       .catch(() => null)]);

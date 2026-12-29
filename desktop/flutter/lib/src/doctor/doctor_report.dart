@@ -46,11 +46,12 @@ class DoctorItem {
 }
 
 class DoctorReport {
-  const DoctorReport({required this.overall, required this.items, this.version});
+  const DoctorReport({required this.overall, required this.items, this.version, this.graphSleeping = false});
 
   final DoctorOverall overall;
   final List<DoctorItem> items;
   final String? version;
+  final bool graphSleeping;
 
   static DoctorReport fromJson(Object? json) {
     if (json is! Map) throw const FormatException('The doctor answer is not a JSON object.');
@@ -64,6 +65,7 @@ class DoctorReport {
     }
     items.sort((a, b) => b.severity.index.compareTo(a.severity.index));
     final version = json['version'];
+    final unchecked = json['uncheckedReasons'];
     return DoctorReport(
       overall: switch (json['overall']) {
         'ok' => DoctorOverall.ok,
@@ -72,6 +74,7 @@ class DoctorReport {
         _ => DoctorOverall.needsPerson,
       },
       items: List.unmodifiable(items),
+      graphSleeping: unchecked is Map && unchecked['graph_format'] == 'graph_sleeping',
       version: version is String ? version : null,
     );
   }

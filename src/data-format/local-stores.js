@@ -1,5 +1,5 @@
 import { CLIENT_PACK_FORMAT } from '../setup/agents/client-pack-store.js';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { COORDINATOR_FORMAT } from '../../packages/roundtable/src/peer/coordinator-store.js';
@@ -51,7 +51,7 @@ import { ROLE_WORK_FORMAT } from '../model-backends/role-work-store.js';
 import { MODEL_SETTINGS_HISTORY_FORMAT } from '../model-backends/settings-history.js';
 import { ROLE_SUGGESTIONS_FORMAT } from '../model-backends/suggestion-log.js';
 import { MODEL_USAGE_FORMAT } from '../model-backends/usage-ledger.js';
-import { inspectJsonStore } from '../storage/json-format.js';
+import { inspectJsonStore, jsonIntentPath } from '../storage/json-format.js';
 import { APPLY_RECEIPTS_FORMAT } from './apply-receipts.js';
 import { FORMAT_OPERATIONS_FORMAT } from './operations-log.js';
 import { FORMAT_NOTICE_DELIVERY_FORMAT } from './notice-delivery.js';
@@ -251,27 +251,56 @@ export function localStoreFiles(dataDir) {
 }
 
 // What each store would be on open, read without changing a byte.
-export function inspectLocalStores(dataDir) {
+export function inspectLocalStores(dataDir, { pendingOnly = false, recordCache = null } = {}) {
+  // Receipts only show steps that require confirmation. A versioned JSON
+  // store without a pending step and an append-only log cannot have one.
+  const relevant = ([, format]) => !pendingOnly || format.pendingFrom != null;
   return [
     ...[...sqliteStores(), ...projectGateStores(dataDir)].map(([label, format]) => ({ label, ...inspectSqliteStore(join(dataDir, label), format) })),
-    ...jsonStores().map(([label, format]) => ({ label, ...inspectJsonStore(join(dataDir, label), format) })),
-    ...jsonDirectories().map(([label, format]) => ({ label, ...inspectJsonDirectory(join(dataDir, label), format) })),
-    ...logStores().map(([label, inspect]) => ({ label, ...inspect(dataDir) }))
+    ...jsonStores().filter(relevant).map(([label, format]) => ({ label, ...inspectJsonStore(join(dataDir, label), format) })),
+    ...jsonDirectories().filter(relevant).map(([label, format]) => ({ label, ...inspectJsonDirectory(join(dataDir, label), format, recordCache) })),
+    ...(pendingOnly ? [] : logStores()).map(([label, inspect]) => ({ label, ...inspect(dataDir) }))
   ];
 }
 
-function inspectJsonDirectory(directory, format) {
+// Only the background notice reader supplies a cache. A command deciding
+// whether a store can be used always reads it afresh. Keep no record content.
+function recordState(path, format, name, previous, next) {
+  let signature;
+  if (next) {
+    try {
+      const stat = statSync(path, { bigint: true });
+      signature = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    } catch { /* inspectJsonStore reports absent or unavailable */ }
+    const cached = previous?.get(name);
+    if (signature && cached?.signature === signature) {
+      next.set(name, cached);
+      return cached.state;
+    }
+  }
+  const { state } = inspectJsonStore(path, format);
+  if (signature && state !== 'absent' && state !== 'unavailable') next.set(name, { signature, state });
+  return state;
+}
+
+function inspectJsonDirectory(directory, format, cache) {
   let names;
   try {
     names = readdirSync(directory).filter((name) => name.endsWith('.json'));
   } catch (error) {
+    cache?.delete(directory);
     if (error?.code === 'ENOENT') return { store: format.store, kind: 'json', target: format.supported,
       version: null, ledger: [], steps: [], state: 'absent' };
     return { store: format.store, kind: 'json', target: format.supported, version: null, ledger: [],
       steps: [], state: 'unavailable', note: `cannot be listed (${error.code ?? error.message})` };
   }
-  const records = names.map((name) => inspectJsonStore(join(directory, name), format));
-  const counts = Object.fromEntries(STATE_ORDER.map((state) => [state, records.filter((r) => r.state === state).length])
+  const previous = cache?.get(directory);
+  const next = cache ? new Map() : null;
+  const files = cache ? new Set(names) : null;
+  const records = names.map(name => recordState(join(directory, name), format, name, previous,
+    files?.has(jsonIntentPath(name)) ? null : next));
+  cache?.set(directory, next);
+  const counts = Object.fromEntries(STATE_ORDER.map((state) => [state, records.filter(record => record === state).length])
     .filter(([, count]) => count));
   const state = STATE_ORDER.find((candidate) => counts[candidate]) ?? 'empty';
   return { store: format.store, kind: 'json-records', target: format.supported, version: null,

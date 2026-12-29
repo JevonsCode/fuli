@@ -140,6 +140,11 @@ export function createNativeGraphServices({
     const providers = {};
     const startedDatabases = {};
     const startedProviders = {};
+    // A readiness probe can be interrupted. Keep the identities we have yet
+    // to check until the complete replacement record is ready.
+    const saveProgress = () => persistProcessState(
+      { ...previousState.databases, ...databases }, { ...previousState.providers, ...providers });
+
     try {
       onStage('graph_start');
       for (const spec of specs) {
@@ -169,7 +174,7 @@ export function createNativeGraphServices({
           };
           startedDatabases[spec.id] = databases[spec.id];
         }
-        persistProcessState(databases, providers);
+        saveProgress();
         onStage('database_wait');
         await waitForDatabase('127.0.0.1', spec.boltPort, databases[spec.id]);
         await verifyPortOwner(databases[spec.id], spec.boltPort);
@@ -179,7 +184,7 @@ export function createNativeGraphServices({
         }
       }
       if (!startProviders) {
-        persistProcessState(databases, providers);
+        saveProgress();
         return;
       }
       for (const spec of specs) {
@@ -204,6 +209,7 @@ export function createNativeGraphServices({
             startedAt: now().toISOString()
           };
           startedProviders[spec.id] = providers[spec.id];
+          saveProgress();
         }
       }
       persistProcessState(databases, providers);

@@ -25,6 +25,7 @@ class FuliSnapshot {
     this.items = const [],
     this.version,
     this.doctorUnsupported = false,
+    this.graphSleeping = false,
     this.problem,
     this.reached = true,
     this.crashed = false,
@@ -41,6 +42,7 @@ class FuliSnapshot {
   final String? version;
   // The console answered, but this FULI version has no doctor.
   final bool doctorUnsupported;
+  final bool graphSleeping;
   // Why FULI cannot be used, in a sentence, when the console did not help.
   final String? problem;
   // Whether the console answered at all.

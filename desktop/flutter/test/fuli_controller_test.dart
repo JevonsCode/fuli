@@ -41,6 +41,21 @@ class _GatedDoctorApi extends DemoFuliApi {
   }
 }
 
+class _SleepingGraphApi extends DemoFuliApi {
+  bool sleeping = true;
+
+  @override
+  Future<DoctorReport> doctor() async => DoctorReport.fromJson({
+        'overall': 'ok',
+        if (sleeping) 'uncheckedReasons': {'graph_format': 'graph_sleeping'},
+      });
+}
+
+class _ResetDoctorApi extends DemoFuliApi {
+  @override
+  Future<DoctorReport> doctor() async => throw const FuliUnreachable('Connection reset by peer');
+}
+
 class _RecordingCheckLog implements CheckLog {
   final kinds = <String>[];
 
@@ -147,6 +162,27 @@ void main() {
     expect(snapshot.items.single.kind, 'update_available');
     expect(snapshot.items.single.data['latest'], '0.23.0');
     expect(api.requests, ['doctor', 'health', 'version', 'attention', 'glance']);
+  });
+
+  test('a hidden window does not wake a sleeping graph for tray counts', () async {
+    final api = _SleepingGraphApi();
+    final runtime = FixedRuntime(const RuntimeReport(RuntimeState.running));
+    final controller = controllerFor(api, runtime)..setVisible(false);
+    await controller.refresh();
+    expect(api.requests, isEmpty);
+    api.sleeping = false;
+    await controller.refresh();
+    expect(api.requests, ['attention', 'glance']);
+  });
+
+  test('a reset doctor connection is verified with a fresh health request', () async {
+    final api = _ResetDoctorApi();
+    final runtime = FixedRuntime(const RuntimeReport(RuntimeState.running));
+    final controller = controllerFor(api, runtime);
+    await controller.refresh();
+    expect(controller.snapshot!.reached, isTrue);
+    expect(runtime.calls, isEmpty);
+    expect(api.requests.first, 'health');
   });
 
   test('an unreachable console is told apart by the runtime', () async {

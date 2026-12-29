@@ -150,6 +150,27 @@ void main() {
     expect(find.text('有 3 件事需要你'), findsNothing);
   });
 
+  testWidgets('a slow console stays mounted until it recovers or stops', (tester) async {
+    final (api, controller) = await showScenario(tester, 'ok', consoleView: console);
+    await tester.pumpAndSettle();
+    final view = find.text('console ${controller.consoleUri}');
+    final original = tester.element(view);
+    api.slow = true;
+    await controller.refresh();
+    await tester.pump();
+    expect(find.text(zh.statusBusy), findsOneWidget);
+    expect(tester.element(view), same(original));
+    api.slow = false;
+    await controller.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text(zh.statusBusy), findsNothing);
+    expect(tester.element(view), same(original));
+    api.reachable = false;
+    await controller.refresh();
+    await tester.pumpAndSettle();
+    expect(view, findsNothing);
+  });
+
   testWidgets('with a WebView, a stopped FULI shows the status page until it is started', (tester) async {
     final (_, controller) = await showScenario(tester, 'stopped', consoleView: console);
 

@@ -273,7 +273,11 @@ class FuliController extends ChangeNotifier {
     final snapshot = await _inspect();
     if (_disposed) return;
     _show(snapshot);
-    await _readWork(snapshot.reached && snapshot.running ? apiFor(snapshot.port) : null);
+    // Both tray reads take a graph lease. A hidden window would wake the
+    // Provider every two minutes just to refresh counts, then let it sleep.
+    if (_visible || !snapshot.graphSleeping) {
+      await _readWork(snapshot.reached && snapshot.running ? apiFor(snapshot.port) : null);
+    }
     _schedule();
     _startIfWanted(snapshot);
   }
@@ -286,7 +290,7 @@ class FuliController extends ChangeNotifier {
     // The graph can run with no console process (a first open, a console that went away, rec issue 70):
     // starting brings the console up. A console that runs but answers slowly is left alone.
     final consoleDown = _consoleDown;
-    if ((snapshot.condition != FuliCondition.notRunning && !consoleDown) || _pending != null) return;
+    if (snapshot.reached || (snapshot.condition != FuliCondition.notRunning && !consoleDown) || _pending != null) return;
     if (!opened) {
       if (!(snapshot.crashed || consoleDown) || _stoppedByPerson) return;
       final now = _now();
@@ -377,6 +381,7 @@ class FuliController extends ChangeNotifier {
         installed: installed,
         running: true,
         items: report.items,
+        graphSleeping: report.graphSleeping,
         version: report.version,
       );
     } on FuliHttpError catch (error) {
@@ -390,7 +395,15 @@ class FuliController extends ChangeNotifier {
     } on FuliUnreachable catch (error) {
       final timedOut = error.reason == 'timeout';
       _checkLog.failed(_now(), timedOut ? 'doctor-timeout' : 'unreachable', error.reason);
-      if (!timedOut) return _fromRuntime(port, installed, retried);
+      // A pooled HTTP connection can close while the listener is healthy.
+      // Check it independently before discarding the current WebView.
+      if (!timedOut) {
+        final reason = error.reason.toLowerCase();
+        if (reason.contains('connection reset') || reason.contains('connection closed')) {
+          return _withoutDoctor(api, port, installed, retried);
+        }
+        return _fromRuntime(port, installed, retried);
+      }
       _doctorTimeouts++;
       _doctorSkips = (1 << (_doctorTimeouts - 1)).clamp(1, _maxBackoff) - 1;
       return _withoutDoctor(api, port, installed, retried);
@@ -413,6 +426,7 @@ class FuliController extends ChangeNotifier {
   Future<FuliSnapshot> _withoutDoctor(FuliApi api, int port, bool installed, bool retried) async {
     try {
       final health = await api.health();
+      _consoleDown = false;
       _unansweredSince = null;
       final last = _snapshot;
       if (last != null && last.reached && last.port == port) return last;

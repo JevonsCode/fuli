@@ -89,14 +89,20 @@ export function createDoctor({ observeClients, previewDataFormats = null, format
     const clients = await read('clients', observeClients);
     // Clients are read through agent-installer (client-detection.js); without it nothing is known.
     if (clients?.available === false) notChecked('clients', 'client_detection_unavailable');
-    const formats = previewDataFormats ? await read('data_format', previewDataFormats) : null;
+    let stage = null;
+    // If the idle state is unknown the preview itself tells us whether the
+    // graph answers. Only a missing preview makes that check incomplete.
+    if (previewDataFormats) {
+      try { stage = await graphStage(); } catch { /* try the preview */ }
+    }
+    const formats = previewDataFormats ? await read('data_format',
+      () => previewDataFormats({ skipGraph: GRAPH_SLEEPING.has(stage) })) : null;
     let rememberedGraph = [];
     if (formats) {
       const graph = graphAnswer(formats);
       if (graph.answered) {
         lastGraph = { waiting: graph.waiting, seenAt: checkedAt };
       } else {
-        const stage = await read('graph_format', graphStage);
         notChecked('graph_format', GRAPH_SLEEPING.has(stage) ? 'graph_sleeping' : 'graph_not_answering');
         lastGraph = await stillWaiting(lastGraph, () => read('graph_format', formatOperations));
         if (lastGraph?.waiting) rememberedGraph = [waitingItem(lastGraph.waiting, { lastSeenAt: lastGraph.seenAt })];
@@ -211,7 +217,7 @@ const waitingItem = (plan, extra = {}) => item(`data_format_waiting:${plan.label
 // The personal graph's part of the plan: whether its provider answered, and
 // the step it waits on for a confirmation, or null.
 function graphAnswer(formats) {
-  if (formats.blocked.some((plan) => plan.label === PERSONAL_GRAPH_LABEL && plan.action === 'unavailable')) {
+  if (formats.graphSkipped || formats.blocked.some((plan) => plan.label === PERSONAL_GRAPH_LABEL && plan.action === 'unavailable')) {
     return { answered: false };
   }
   return { answered: true, waiting: formats.stores.find((plan) => plan.label === PERSONAL_GRAPH_LABEL) ?? null };

@@ -1,4 +1,5 @@
 import { dirname } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { markdownLink } from '../text/markdown-link.js';
 
 import { receiptConsoleUrl } from '../agents/identity-receipt.js';
@@ -28,11 +29,8 @@ export function dataFormatNotices(dataDir, { inspect = inspectLocalStores, now =
   };
 }
 
-// The console's answer: the latest notices at once, refreshed right after.
-// Inspecting opens every store read-only and waits up to its busy timeout on
-// another process's write lock, synchronously; on the request path that froze
-// /api/health past `fuli stop`'s ownership check, so the stop left the console
-// running and Update-Fuli refused to switch.
+// For an injected in-memory source only. Disk-backed notices use
+// consoleFormatNotices below, including the first inspection.
 export function latestNotices(notices, { schedule = setImmediate } = {}) {
   let latest = notices();
   let scheduled = false;
@@ -66,7 +64,8 @@ const GRAPH_STATE_TTL_MS = 60_000;
 // for a person, or a migration claimed for this task. null — no bytes at
 // all — when there is neither. graphState() resolves the personal graph's
 // format state from its provider health ({ state, pending }) or null.
-export function dataFormatReceiptNotice(dataDir, { notices = dataFormatNotices(dataDir),
+export function dataFormatReceiptNotice(dataDir, { notices = dataFormatNotices(dataDir,
+  { inspect: dir => inspectLocalStores(dir, { pendingOnly: true }) }),
   operations = () => readFormatOperations(dataDir), graphState = async () => null, now = Date.now } = {}) {
   let graphCache = null;
   const graphPending = async () => {
@@ -107,11 +106,60 @@ function several(ids) {
 // none for an application without a data directory.
 const APPLICATION_NOTICES = new WeakMap();
 
-function applicationFormatNotice(application) {
+// setImmediate still runs synchronous file reads on the HTTP event loop.
+// The console and its task receipts share one in-flight inspection and the
+// last completed result. A failed inspection never clears a previous warning.
+export function consoleFormatNotices(application, dataDir, { now = Date.now,
+  onInitial = notices => notices.forEach(notice => console.warn(dataFormatNoticeLine(notice))) } = {}) {
+  let worker = null;
+  let latest = [];
+  let initial = true;
+  let nextRead = 0;
+  let closed = false;
+  function schedule() {
+    const reader = new Worker(new URL('./notice-worker.js', import.meta.url), { workerData: dataDir, execArgv: [] });
+    reader.on('message', notices => {
+      if (closed || reader !== worker) return;
+      nextRead = now() + NOTICE_TTL_MS;
+      if (!notices) return;
+      latest = notices;
+      if (initial) onInitial(notices);
+      initial = false;
+    });
+    reader.on('error', () => { /* exit schedules another attempt */ });
+    reader.on('exit', () => {
+      if (reader !== worker) return;
+      worker = null;
+      nextRead = now() + NOTICE_TTL_MS;
+    });
+    reader.unref();
+    return reader;
+  }
+  function snapshot() {
+    if (!closed && now() >= nextRead) {
+      nextRead = Infinity;
+      try {
+        worker ??= schedule();
+        worker.postMessage('inspect');
+      } catch { nextRead = now() + NOTICE_TTL_MS; }
+    }
+    return latest;
+  }
+  snapshot.close = () => {
+    closed = true;
+    if (APPLICATION_NOTICES.get(application) === receipt) APPLICATION_NOTICES.delete(application);
+    return worker?.terminate();
+  };
+  const receipt = applicationFormatNotice(application, snapshot);
+  snapshot();
+  return snapshot;
+}
+
+function applicationFormatNotice(application, notices) {
   if (!application.runtimeConfigPath) return null;
-  if (!APPLICATION_NOTICES.has(application)) {
+  if (notices || !APPLICATION_NOTICES.has(application)) {
     APPLICATION_NOTICES.set(application, dataFormatReceiptNotice(dirname(application.runtimeConfigPath),
-      { graphState: async () => (await application.personal.health())?.data_format ?? null }));
+      { notices, graphState: async () => (await application.personal.health())?.data_format ?? null }));
   }
   return APPLICATION_NOTICES.get(application);
 }

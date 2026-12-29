@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { recordRuntimeEvent } from '../local-runtime/runtime-events.js';
 import { openChildProcessLog } from '../local-runtime/child-process-log.js';
 import { withoutStageMarkers } from '../local-runtime/startup-stage.js';
 import {
@@ -97,6 +98,13 @@ export async function ensureGraphRuntime(input, dependencies = {}) {
   const lan = requestedSettings.lanAccess;
   const runtimeMode = input.runtimeMode ?? requestedSettings.graphRuntimeMode;
   const activeRuntimeState = deps.readState(input.paths.graphRuntimeStatePath);
+  // A queued recovery can arrive after the console has answered again.
+  // Only an explicit LAN start should rotate its in-memory access code.
+  if (input.automatic === true && isGraphRuntimeState(activeRuntimeState) &&
+      deps.isProcessAlive(activeRuntimeState.pid) &&
+      await deps.webHealth(activeRuntimeState.url, activeRuntimeState.pid, activeRuntimeState.version)) {
+    return recoveredConsole(activeRuntimeState, input.paths.logPath);
+  }
   // The desktop app's console is the one service of its data: another copy
   // (npm, a checkout) joins it at the same version and otherwise leaves it
   // alone, before anything is written or started. The app replaces any other's.
@@ -264,7 +272,13 @@ export async function ensureGraphRuntime(input, dependencies = {}) {
   if (input.noStart) return { status: 'initialized', url: null, pid: null, ...reportedMoves };
   stage('console_start');
   const existing = activeRuntimeState;
-  const consoleStop = { signal: deps.stopProcess, isAlive: deps.isProcessAlive, health: deps.webHealth,
+  const source = input.automatic ? 'automatic' : 'start';
+  let reason = 'unresponsive';
+  const signal = (pid, name) => {
+    recordRuntimeEvent(input.paths.logPath, `console-replace source=${source} reason=${reason} target=${pid} signal=${name}`);
+    return deps.stopProcess(pid, name);
+  };
+  const consoleStop = { signal, isAlive: deps.isProcessAlive, health: deps.webHealth,
     owned: deps.consoleProcessOwned, waitForExit: deps.waitForExit, wait: deps.wait, now: deps.now };
   let replacedConsole = null;
   if (isGraphRuntimeState(existing) && deps.isProcessAlive(existing.pid)) {
@@ -281,6 +295,8 @@ export async function ensureGraphRuntime(input, dependencies = {}) {
         throw new Error(`The Fuli console process ${existing.pid} stopped answering and did not end when asked to.`);
       } else if (ended === 'stopped') replacedConsole = existing.pid;
     }
+    // The graph checks and the last identity probe can take minutes.
+    if (healthy && input.automatic === true) return recoveredConsole(existing, input.paths.logPath);
     // A console left running by an older install keeps serving old code until replaced.
     if (
       healthy &&
@@ -294,6 +310,8 @@ export async function ensureGraphRuntime(input, dependencies = {}) {
       }
       return runtimeResult('running', existing);
     }
+    reason = portMoves.length || existing.port !== runtimeSettings.ports.console ? 'port'
+      : !exposureMatches(existing, { lan }) ? 'lan' : 'version';
     if (healthy && !await terminateConsole(existing.pid, consoleStop)) {
       throw new Error('Fuli Graphiti console did not stop before restarting');
     }
@@ -314,6 +332,7 @@ export async function ensureGraphRuntime(input, dependencies = {}) {
     // This console was never recorded, so no stop will find it: the start
     // returns only once it is gone (SIGTERM, then SIGKILL, bounded), and says
     // so when it could not be confirmed gone.
+    recordRuntimeEvent(input.paths.logPath, `console-start-failed source=${source} result=${consoleStart}`);
     const ended = !Number.isInteger(child.pid) || !deps.isProcessAlive(child.pid) || await terminateConsole(child.pid,
       { signal: deps.stopProcess, isAlive: deps.isProcessAlive, wait: deps.wait, now: deps.now });
     throw consoleStartFailure(consoleStart, {
@@ -345,6 +364,7 @@ export async function ensureGraphRuntime(input, dependencies = {}) {
   };
   deps.writeState(input.paths.graphRuntimeStatePath, state);
   deps.secureFile(input.paths.graphRuntimeStatePath);
+  recordRuntimeEvent(input.paths.logPath, `console-started source=${source} target=${state.pid}`);
   return { ...runtimeResult('started', state, lanAccessToken), ...reportedMoves,
     ...(replacedConsole === null ? {} : { replacedConsole }) };
 }
@@ -768,6 +788,11 @@ function exposureMatches(state, { lan }) {
   if (!lan) return true;
   // A repeated explicit LAN start rotates the in-memory access code.
   return false;
+}
+
+function recoveredConsole({ url, pid }, logPath) {
+  recordRuntimeEvent(logPath, `automatic-cancel reason=recovered target=${pid}`);
+  return { status: 'running', url, pid };
 }
 
 function runtimeResult(status, state, lanAccessToken = null) {

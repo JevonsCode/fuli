@@ -683,19 +683,22 @@ test('repeating LAN start restarts the console and rotates its in-memory access 
   assert.equal(result.lanAccess.accessCode, 'rotated-access-code');
 });
 
-function runningConsoleCase(runningVersion, { packageRoot, paths = PATHS, desktopApp = () => false } = {}) {
+function runningConsoleCase(runningVersion, { packageRoot, paths = PATHS, desktopApp = () => false, automatic = false, lan = false, recoverLate = false } = {}) {
   const stopped = [];
   let spawned = 0;
   let written = null;
-  const existing = { version: 4, pid: 2727, url: 'http://127.0.0.1:2727', port: 2727, ...(packageRoot ? { packageRoot } : {}) };
+  let probes = 0;
+  const existing = { version: 4, pid: 2727, lan, url: 'http://127.0.0.1:2727', port: 2727, ...(packageRoot ? { packageRoot } : {}) };
   const run = ensureGraphRuntime({
     paths,
     personalSpaceName: '我',
     personalOnly: true,
     port: 2727,
-    lan: false,
+    lan,
+    automatic,
     noStart: false
   }, dependencies({
+    discoverLanAddresses: () => ['192.168.31.8'],
     readConfig: configuredGraph,
     readState: () => existing,
     async fetch(url) {
@@ -710,13 +713,23 @@ function runningConsoleCase(runningVersion, { packageRoot, paths = PATHS, deskto
       spawned += 1;
       return { pid: 2728 };
     },
-    webHealth: async (url, pid) => url === existing.url && [2727, 2728].includes(pid),
+    webHealth: async (url, pid) => url === existing.url && [2727, 2728].includes(pid) && (!recoverLate || ++probes > 1),
     isProcessAlive: (pid) => pid === 2727 || pid === 2728,
     desktopApp,
     writeState(_path, state) { written = state; }
   }));
   return run.then((result) => ({ result, stopped, spawned, written }), (error) => ({ error, stopped, spawned }));
 }
+
+test('a queued automatic start leaves a responding LAN console and its access code alone', async () => {
+  for (const recoverLate of [false, true]) {
+    const { result, stopped, spawned, error } = await runningConsoleCase(null, { automatic: true, lan: true, recoverLate });
+    assert.ifError(error);
+    assert.deepEqual(stopped, []);
+    assert.equal(spawned, 0);
+    assert.deepEqual(result, { status: 'running', pid: 2727, url: 'http://127.0.0.1:2727' });
+  }
+});
 
 test('setup keeps a console that already runs this version', async () => {
   const { result, stopped, spawned } = await runningConsoleCase(FULI_VERSION);

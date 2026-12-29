@@ -43,6 +43,29 @@ test('graph leases wake cold services and stage Provider then database sleep', a
   broker.close();
 });
 
+test('time spent starting the console does not consume its first idle window', async () => {
+  const clock = fakeClock();
+  const calls = [];
+  const broker = createAdaptiveRuntimeBroker({
+    paths: PATHS, settings: enabledSettings(),
+    services: {
+      stopProviders: async () => calls.push('stop-providers'),
+      stopDatabases: async () => calls.push('stop-databases')
+    },
+    readState: () => stateAt(clock.now() - 185_000, 'awake'),
+    writeState: (_path, state) => structuredClone(state),
+    ...clock.dependencies
+  });
+  try {
+    await clock.advance(59_000);
+    assert.deepEqual(calls, []);
+    await clock.advance(1_000);
+    assert.deepEqual(calls, ['stop-providers']);
+    await clock.advance(120_000);
+    assert.deepEqual(calls, ['stop-providers', 'stop-databases']);
+  } finally { await broker.close(); }
+});
+
 test('managed executors are shared by lease and stop only after their idle window', async () => {
   const clock = fakeClock();
   const adapterCalls = [];

@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { handleApiRequest } from '../src/http/api-router.js';
+
 import { fillSemanticIndex, queryVector, semanticModel } from '../src/semantic/semantic-index.js';
 import { semanticIndexStatus, startSemanticIndexer } from '../src/semantic/scheduler.js';
 
@@ -71,6 +73,21 @@ test('a query is embedded once for its project, kept a while, and not at all for
   assert.equal(calls.embedded.length, 1, 'the second ask is served from the cache');
   assert.equal(await queryVector(application, { personalProjectId: 'beta', query: 'secret plan' }), null);
   assert.equal(calls.embedded.length, 1);
+});
+
+test('the console waits for the graph before querying index progress, only with a model', async () => {
+  const seen = [];
+  const system = { async withGraphRuntimeLease(owner, work) { seen.push('lease'); return work(); } };
+  const check = async application => {
+    const response = { setHeader() {}, writeHead() { return this; }, end(body) { seen.push(JSON.parse(body).model); } };
+    await handleApiRequest({ request: { method: 'GET', url: '/api/semantic/status', headers: {},
+      socket: { remoteAddress: '127.0.0.1' } }, response, app: application, system });
+  };
+  await check(app({ model: null }).application);
+  const { application } = app();
+  application.personal.semanticStatus = async () => { seen.push('query'); return { total: 10, done: 4 }; };
+  await check(application);
+  assert.deepEqual(seen, [null, 'lease', 'query', 'synthetic-embed']);
 });
 
 test('the status names the model, the share done and whether a pass runs now', async () => {

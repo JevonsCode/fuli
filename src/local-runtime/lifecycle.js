@@ -14,6 +14,7 @@ import {
 } from '../system/runtime-settings.js';
 import { FULI_VERSION } from '../package-metadata.js';
 import { compareSemanticVersions, parseSemanticVersion } from '../semantic-version.js';
+import { recordRuntimeEvent } from './runtime-events.js';
 import { checkLocalConsoleHealth } from './console-health.js';
 import { isOwnProcessRunning, stopProcess, waitForExit } from './processes.js';
 import { CONSOLE_STOP_LIMITS, consoleProcessOwned, endUnresponsiveConsole, terminateConsole } from './unresponsive-console.js';
@@ -77,6 +78,7 @@ async function startUnlocked(input, deps) {
     previousRuntimeMode: input.previousRuntimeMode,
     personalOnly: !managesDevelopmentWorkspace,
     buildProviders,
+    ...(input.automatic === true ? { automatic: true } : {}),
     noStart: false,
     allowProviderDowngrade: input.allowProviderDowngrade === true,
     ...(input.endOrphanedServices === true ? { endOrphanedServices: true } : {}),
@@ -100,6 +102,7 @@ export async function stopLocalRuntime(input, dependencies = {}) {
   // Recorded first, so no client session starts it again while it stops. A
   // restart is not the person stopping FULI: it holds the start lock instead.
   if (input.restarting !== true) deps.recordStop(dataDirOf(input.paths));
+  recordRuntimeEvent(input.paths.logPath, input.restarting ? 'restart-request' : 'stop-request');
   const consoleResult = await stopRecordedConsole(state, input.paths, deps);
   const managesDevelopmentWorkspace = state?.managedProviders?.includes(
     'development-workspace'

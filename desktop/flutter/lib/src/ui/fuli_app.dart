@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../app/app_services.dart';
+import '../app/fuli_condition.dart';
 import '../app/fuli_controller.dart';
 import 'brand.dart';
 import 'home_page.dart';
@@ -64,15 +65,25 @@ class _WindowState extends State<_Window> {
   }
 
   // A console that stops answering leaves the window; the next one loads anew.
+  // Keep this WebView and its navigation state through transient timeouts.
+  // A first open, a port change or a confirmed stop still needs the status page.
+  bool get _keepConsole {
+    final controller = _services.controller;
+    final snapshot = controller.snapshot;
+    return snapshot != null && (snapshot.reached ||
+        (snapshot.condition == FuliCondition.busy && snapshot.running &&
+            controller.bringingUp == null && _loaded == controller.consoleUri));
+  }
+
   void _forgetClosedConsole() {
-    if (_services.controller.snapshot?.reached != true) {
+    if (!_keepConsole) {
       _loaded = null;
       _generation++;
     }
   }
 
-  void _consoleLoaded(Uri console) {
-    if (mounted && _loaded != console) setState(() => _loaded = console);
+  void _consoleLoaded(Uri console, int generation) {
+    if (mounted && _generation == generation && _loaded != console) setState(() => _loaded = console);
   }
 
   @override
@@ -85,7 +96,8 @@ class _WindowState extends State<_Window> {
       listenable: controller,
       builder: (context, _) {
         final snapshot = controller.snapshot;
-        if (consoleView != null && snapshot?.reached == true) {
+        if (consoleView != null && _keepConsole) {
+          final generation = _generation;
           final console = controller.consoleUri;
           final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
           return Scaffold(
@@ -94,7 +106,7 @@ class _WindowState extends State<_Window> {
               children: [
                 Positioned.fill(
                     child: KeyedSubtree(
-                        key: ValueKey(_generation), child: consoleView(console, () => _consoleLoaded(console)))),
+                        key: ValueKey(_generation), child: consoleView(console, () => _consoleLoaded(console, generation)))),
                 Positioned.fill(
                   child: AnimatedSwitcher(
                     duration: still ? Duration.zero : FuliMotion.medium,
@@ -103,9 +115,21 @@ class _WindowState extends State<_Window> {
                         : _ConsoleCover(
                             key: ValueKey(_generation),
                             label: strings.openingConsole,
-                            onGiveUp: () => _consoleLoaded(console)),
+                            onGiveUp: () => _consoleLoaded(console, generation)),
                   ),
                 ),
+                if (snapshot?.condition == FuliCondition.busy)
+                  Positioned(
+                    right: 16,
+                    bottom: 16,
+                    child: IgnorePointer(
+                      child: Material(
+                        elevation: 2,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Padding(padding: const EdgeInsets.all(12), child: Text(strings.statusBusy)),
+                      ),
+                    ),
+                  ),
               ],
             ),
           );

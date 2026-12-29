@@ -54,6 +54,16 @@ test('a description is cut by UTF-16 code units between whole characters (emoji 
   }
 });
 
+test('a sleeping graph leaves the last prompt files in place', async () => {
+  let roster = [ENTRY];
+  const { port } = installer();
+  const sync = createCodexFlaPromptSync({ read: async () => roster });
+  assert.equal(await sync.sync(port), true);
+  roster = null;
+  assert.equal(await sync.sync(port), false);
+  assert.deepEqual(sync.prompts(), codexPromptFiles([ENTRY]));
+});
+
 test('the list is unknown until read; a connected Codex is applied once per change, and off writes an empty list', async () => {
   let entries = [ENTRY];
   const sync = createCodexFlaPromptSync({ read: async () => entries });

@@ -41,7 +41,7 @@ void main() {
     expect(tester.getRect(action).left, place.left);
     expect(find.descendant(of: primary, matching: find.text('启动 FULI')), findsOneWidget);
     await tester.tap(action);
-    expect(opener.opened.single.toFilePath(), '/fuli-data/logs/');
+    expect(opener.opened.single, Uri.directory('/fuli-data/logs'));
   });
 
   const unfinished = StartupFailure('graph_import_unfinished', {'mode': 'native', 'graphs': ['personal'], 'way': 'copy', 'readable': true,

@@ -38,7 +38,7 @@ import { startSemanticIndexer } from './semantic/scheduler.js';
 import { startDuplicateMerger } from './knowledge-duplicates/scheduler.js';
 import { createTermsRunner } from './retrieval-terms/runner.js';
 import { startJudgmentScheduler } from './judgment/scheduler.js';
-import { dataFormatNoticeLine, dataFormatNotices, latestNotices } from './data-format/format-notices.js';
+import { consoleFormatNotices, dataFormatNoticeLine, latestNotices } from './data-format/format-notices.js';
 import { personalGraphFormat } from './data-format/graph-format-client.js';
 import { holdDataDirectory } from './data-format/maintenance-lock.js';
 import { dataFormatMigrations as createDataFormatMigrations } from './data-format/migration-operations.js';
@@ -64,6 +64,7 @@ import { createEmbeddingModelStore, embeddingModelsDirectory } from './embedding
 import { createAgentDelegation } from './agent-delegation/port.js';
 import { createCodexFlaPromptSync } from './agents/codex/fla-prompts.js';
 import { readFlaMenuEntries } from './graphiti/fla-menu-reader.js';
+import { runtimeEventLine } from './local-runtime/runtime-events.js';
 import { liveSourceConsoleUrl } from './graphiti/source-marker.js';
 
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -108,11 +109,11 @@ export async function createServer(options = {}) {
   const application = runtime.application;
   // The console, not every hook or MCP process, reports the local stores this
   // FULI cannot use as they are, named with their steps (rec#17).
-  // /api/health answers them without waiting on a store (latestNotices).
-  const formatNotices = options.dataFormatNotices ?? (localOptions.runtimeConfigPath
-    ? dataFormatNotices(dirname(localOptions.runtimeConfigPath)) : null);
-  const dataFormats = formatNotices ? latestNotices(formatNotices) : null;
-  for (const notice of dataFormats?.() ?? []) console.warn(dataFormatNoticeLine(notice));
+  const dataFormats = options.dataFormatNotices ? latestNotices(options.dataFormatNotices)
+    : localOptions.runtimeConfigPath ? consoleFormatNotices(application, dirname(localOptions.runtimeConfigPath)) : null;
+  if (options.dataFormatNotices) {
+    for (const notice of dataFormats()) console.warn(dataFormatNoticeLine(notice));
+  }
   // A person's confirmed migrations, the same operations as `fuli migrate`.
   const dataFormatMigrations = options.dataFormatMigrations ?? (localOptions.runtimeConfigPath
     ? createDataFormatMigrations(dirname(localOptions.runtimeConfigPath),
@@ -196,7 +197,7 @@ export async function createServer(options = {}) {
   function closeResources() {
     resourcesClosing ??= (async () => {
       const failures = [];
-      for (const close of [() => stopJudgment(), () => stopDreaming(), () => stopRetrospectives(), () => stopToolSuggestions(), () => stopDuplicateMerger(), () => semanticIndexer?.stop(), () => retrievalTerms?.close(), () => stopClientLinkUpdates(), () => stopEmbeddingModelUpdates(), () => stopOccupationPluginUpdates(), () => peer?.close(), () => guestAccess?.close(), () => runnerHost?.close(), () => system?.close?.(), () => agentDelegation?.close(), () => runtime.close(),
+      for (const close of [() => dataFormats?.close?.(), () => stopJudgment(), () => stopDreaming(), () => stopRetrospectives(), () => stopToolSuggestions(), () => stopDuplicateMerger(), () => semanticIndexer?.stop(), () => retrievalTerms?.close(), () => stopClientLinkUpdates(), () => stopEmbeddingModelUpdates(), () => stopOccupationPluginUpdates(), () => peer?.close(), () => guestAccess?.close(), () => runnerHost?.close(), () => system?.close?.(), () => agentDelegation?.close(), () => runtime.close(),
         () => releaseDataDirectory()]) {
         try {
           const pending = close();
@@ -234,8 +235,8 @@ export async function createServer(options = {}) {
           activeLan: lanEnabled,
           executorAdapters: options.executorAdapters,
           // The Codex app's /fla menu: prompt files from the roster (src/agents/codex/fla-prompts.js).
-          codexFlaPrompts: createCodexFlaPromptSync({ read: () => readFlaMenuEntries(application, 'codex') }),
-          previewDataFormats: dataFormatMigrations ? () => dataFormatMigrations.preview() : null
+          codexFlaPrompts: createCodexFlaPromptSync({ read: () => readFlaMenuEntries(application, 'codex', { background: true }) }),
+          previewDataFormats: dataFormatMigrations ? options => dataFormatMigrations.preview(options) : null
         })
       : null);
   } catch (error) {
@@ -517,6 +518,7 @@ async function runProgram(args) {
     lanAccessToken: lan ? process.env.FULI_LAN_ACCESS_TOKEN : null
   });
   exitOnSignals({ server, close });
+  console.log(runtimeEventLine('console-listening'));
   console.log(`复利工作台 running at ${url}`);
   for (const lanUrl of lanUrls) console.log(`复利工作台 LAN at ${lanUrl}`);
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { dataFormatMigrations } from '../src/data-format/migration-operations.js';
 import { previewMigrations } from '../src/data-format/migration-plan.js';
 import { handleApiRequest } from '../src/http/api-router.js';
 import { rejectRequestOutsidePolicy } from '../src/http/request-policy.js';
@@ -211,6 +212,22 @@ test('the console reads the moved ports from its runtime state', async (t) => {
 const SLEEPING_GRAPH = { store: 'graph', kind: 'neo4j', action: 'unavailable', steps: [], reason: 'its provider is not answering' };
 const WAITING_GRAPH = { store: 'graph', kind: 'neo4j', action: 'apply', automatic: [],
   step: { id: 'graph/12-builtin-occupations', count: 4 }, digest: 'b'.repeat(64) };
+
+test('the doctor checks local stores without calling a sleeping Provider', async t => {
+  let calls = 0;
+  const migrations = dataFormatMigrations(dataDir(t), { graph: {
+    async preview() { calls++; return { plan: null, undoable: [] }; }
+  } });
+  let stage = 'provider-sleeping';
+  const checkup = doctor(t, { graphStage: () => stage, previewDataFormats: options => migrations.preview(options) });
+  assert.deepEqual((await checkup.check()).uncheckedReasons, { graph_format: 'graph_sleeping' });
+  assert.equal(calls, 0);
+  stage = 'awake';
+  assert.deepEqual((await checkup.check()).uncheckedReasons, {});
+  assert.equal(calls, 1);
+  await migrations.preview();
+  assert.equal(calls, 2);
+});
 
 test('info alone leaves FULI ok; a graph never seen answering is unchecked with why; a failing source is named', async (t) => {
   const quiet = doctor(t, {

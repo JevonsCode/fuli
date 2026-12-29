@@ -10,7 +10,7 @@ import { flaMenuSettings, readFlaMenuEntries } from '../graphiti/fla-menu-reader
 // every minute, and a change tells the client to read the list again. Off
 // in the settings, the list is empty. Nothing is written into the client.
 // The client's own requests hold a runtime lease; the background check does
-// not, so an idle graph runtime is never kept awake by it (it just fails).
+// not, so an idle graph runtime is never kept awake by it.
 
 const SETTINGS_EVERY_MS = 5_000;
 const ROSTER_EVERY = 12;
@@ -50,7 +50,9 @@ export function registerFlaMenuPrompts(server, application, { sourceApplication,
     checking = true;
     try {
       const previous = shown;
-      remember(await read());
+      const entries = await readFlaMenuEntries(application, sourceApplication, { background: true });
+      if (entries === null) return;
+      remember(entries);
       if (shown !== previous) await server.server.sendPromptListChanged();
     } catch (error) { onError(error); }
     finally { checking = false; }
