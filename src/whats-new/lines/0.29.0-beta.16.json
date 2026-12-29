@@ -1,0 +1,11 @@
+{
+  "version": "0.29.0-beta.16",
+  "zh": [
+    "控制台一时没回应？现在会保留你正在看的页面，等它缓过来。",
+    "窗口藏到托盘后，后台刷新会让休眠中的服务多睡一会儿。"
+  ],
+  "en": [
+    "If the console goes quiet for a moment, it now keeps your page open while it catches up.",
+    "When the window is hidden, background refreshes let sleeping services rest."
+  ]
+}
